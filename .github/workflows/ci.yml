@@ -89,8 +89,10 @@ jobs:
           node scripts/test-progress.js
       - name: Package version
         run: node scripts/version-check.js
-      - name: Skill and command frontmatter
+      - name: Skill frontmatter
         run: node scripts/skills-check.js
+      - name: Hook and commit message tests
+        run: for t in tests/hooks/*.sh; do bash "$t" || exit 1; done
 
   ui:
     # Headless Chrome drives the served UI through the same assertions a TV run uses.

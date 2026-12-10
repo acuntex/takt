@@ -2,10 +2,13 @@
   "name": "takt-webos",
   "private": true,
   "devDependencies": {
+    "editorconfig-checker": "7.0.0",
+    "lefthook": "2.3.2",
     "prettier": "3.9.10"
   },
   "scripts": {
     "format": "prettier --write .",
     "format:check": "prettier --check ."
-  }
+  },
+  "packageManager": "pnpm@12.28.0"
 }

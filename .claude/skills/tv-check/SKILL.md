@@ -1,5 +1,7 @@
 ---
-description: Inspect the running TV UI and measure frame rate
+name: tv-check
+description: Inspect the running TV UI and measure the frame rate. Start it with /tv-check.
+disable-model-invocation: true
 ---
 
 Inspect the running app on the TV and summarize:

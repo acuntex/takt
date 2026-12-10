@@ -1,5 +1,7 @@
 ---
-description: Build the ARM binary and IPK and install it on the TV
+name: deploy-tv
+description: Build the ARM binary and IPK and install it on the TV. Start it with /deploy-tv.
+disable-model-invocation: true
 ---
 
 Build and deploy $ARGUMENTS (default: the current tree) to the TV:
@@ -12,7 +14,7 @@ Build and deploy $ARGUMENTS (default: the current tree) to the TV:
    and body class.
 
 The full procedure, including the evidence a device check needs, is
-[`docs/release-process.md`](../../docs/release-process.md).
+[`docs/release-process.md`](../../../docs/release-process.md).
 
 Never reboot or relaunch the app while the user is watching something. If the TV is in use, stop
 after step 2 and report that the install is pending.

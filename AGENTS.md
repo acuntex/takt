@@ -1,9 +1,12 @@
 # Takt
 
 Takt is a native Music Assistant client for LG webOS 4 TVs: a Rust daemon (Noise-encrypted Sendspin,
-GStreamer, PulseAudio) plus a dependency-free ES5 TV UI served by the daemon. What is deployed, open
-items and next steps: `.work/HANDOFF.md` — local scratch, git-ignored, so the published tree carries
-no LAN addresses or home paths. Keep it current.
+GStreamer, PulseAudio) plus a dependency-free ES5 TV UI served by the daemon. What is deployed and
+what comes next: `.work/HANDOFF.md` - local, git-ignored scratch. Keep it current.
+
+This file is for agents and contributors working in this repository.
+
+Language: everything in the repository, issues, pull requests and commits is English.
 
 ## Layout
 
@@ -14,17 +17,21 @@ no LAN addresses or home paths. Keep it current.
 | `web/`          | TV UI (ES5, no build step), `include_str!`-embedded into the binary     |
 | `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                             |
 | `scripts/`      | Host harnesses: TV SSH, CDP inspect/fps/shots, MA CLI, headless UI test |
-| `.opencode/`    | Project skills and commands; read the relevant skill before the work    |
+| `.claude/`      | Agent settings, skills, the reviewer agent and small hooks              |
+| `tests/hooks/`  | Tests of the hooks and the commit message check                         |
+
+Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant one before the work.
 
 ## Build, test, deploy
 
 ```sh
-# local checks (same order as /verify); everything here is TV-free
+# local checks (same order as the skill verify); everything here is TV-free
 node --check web/app.js && node --check web/visual.js && node --check web/progress.js
 node scripts/test-visual.js && node scripts/test-progress.js
 node scripts/version-check.js          # appinfo.json, Cargo.toml, Cargo.lock, setup.sh, ls2 manifest
-node scripts/skills-check.js            # validates .opencode skill/command frontmatter
-npx prettier --check .                  # pinned prettier 3.9.10
+node scripts/skills-check.js            # validates the skill frontmatter
+pnpm exec prettier --check .            # pinned prettier 3.9.10
+(for t in tests/hooks/*.sh; do bash "$t" || exit 1; done) # hook tests
 node scripts/tv/ui-test.js              # headless Chrome; needs google-chrome + Node 22
 
 (cd daemon && cargo fmt --check && cargo test --locked && cargo clippy --all-targets --all-features --locked -- -D warnings)
@@ -35,27 +42,18 @@ TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/deploy.sh  # binary + service files
 TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/install-tv.sh [--reboot]
 ```
 
-Both scripts require `TV_HOST`; there is no built-in host. `TV_HELPER` defaults to
-`$PWD/scripts/tv-ssh.sh`, which reads `TV_PASSWORD` or `TV_ASKPASS`; `install-tv.sh` needs an
-executable helper and has no password handling of its own. `deploy.sh` builds its own askpass from
-`TV_PASSWORD` only when the helper is not executable. A reboot is only needed for a new or renamed
-app entry (launcher registration). `packaging/build-ipk.sh` and `scripts/deploy.sh` need
-`cargo-zigbuild`, a `zig` binary (they look in `PATH` and `~/zig/zig`) and Python 3 (the version
-read in `build-ipk.sh`); `install-tv.sh` only needs `ar`, an IPK and the SSH helper.
+Both scripts require `TV_HOST` and use `scripts/tv-ssh.sh` with `TV_PASSWORD`; a reboot is only
+needed for a new or renamed app entry. Packaging needs `cargo-zigbuild`, `zig` and Python 3.
+Details: skill `webos-tv-manual-install`.
 
 Before ticking the device box, follow `docs/release-process.md`; it holds the evidence a device
 check needs.
 
 ## CI
 
-`.github/workflows/ci.yml` runs the gates that need no hardware, on every pull request: `lint`
-(`cargo fmt`, `cargo clippy --all-targets --all-features --locked`), `test` (`cargo test --locked`),
-`arm` (the ARMv7 cross-build for the TV's glibc 2.24), `web` (syntax, helper tests, version check,
-skills-check), `ui` (headless Chrome), `format` (pinned Prettier) and `secrets` (gitleaks over
-history). The `build-ipk.sh` packaging step, a deploy and the Channel check stay local.
-
-Working notes (designs, plans, ledgers) live in `.work/`, which is git-ignored: they are scratch,
-not project documentation. `docs/README.md` indexes what is committed.
+`.github/workflows/ci.yml` runs the gates that need no hardware on every pull request: `lint`,
+`test`, `arm` (ARMv7 against the TV's glibc 2.24), `web`, `ui`, `format` and `secrets`. `pr title`
+checks the pull request title. Packaging, a deploy and the Channel check stay local.
 
 ## Public repository
 
@@ -68,6 +66,18 @@ not project documentation. `docs/README.md` indexes what is committed.
 - If a value is needed for a test, use the TEST-NET ranges (`192.0.2.0/24`, `198.51.100.0/24`,
   `203.0.113.0/24`).
 - When porting code or docs from anywhere else, rewrite the details instead of copying them.
+
+## Hard constraints
+
+- **ES5 / Chromium 53.** No modules, classes, optional chaining or modern CSS. Icons are inline SVG.
+  Verify with `node --check`. See `.claude/skills/webos-chromium53-ui`.
+- **Encrypted Sendspin only** (Noise `KKpsk2`, Sentinel guest). No plaintext fallback.
+- **Keep `/media/internal/takt.json`.** A new keypair means MA sees a new player and needs a manual
+  re-approval.
+- **Volume:** any change up to 40 is allowed; above 40 at most +20 per MA command, and the applied
+  value must be reported back. Details in `.claude/skills/sendspin-player-runtime`.
+- **Performance:** animate only `transform`/`opacity`; no masks or transitions on large layers.
+  Measure with `node scripts/tv/fps.js 4` before and after a UI change.
 
 ## Things that bite
 
@@ -87,47 +97,140 @@ not project documentation. `docs/README.md` indexes what is committed.
   `/media/developer/apps/usr/palm/services/com.github.acuntex.takt.service`, init script
   `90-start_takt`, log `/tmp/takt.log`, identity + config `/media/internal/takt.json`.
 
-## Hard constraints
-
-- **ES5 / Chromium 53.** No modules, classes, optional chaining or modern CSS. Icons are inline SVG.
-  Verify with `node --check`. See `.opencode/skills/webos-chromium53-ui`.
-- **Encrypted Sendspin only** (Noise `KKpsk2`, Sentinel guest). No plaintext fallback.
-- **Keep `/media/internal/takt.json`.** A new keypair means MA sees a new player and needs a manual
-  re-approval.
-- **Volume:** any change up to 40 is allowed; above 40 at most +20 per MA command, and the applied
-  value must be reported back. Details in `.opencode/skills/sendspin-player-runtime`.
-- **Performance:** animate only `transform`/`opacity`; no masks or transitions on large layers.
-  Measure with `node scripts/tv/fps.js 4` before and after a UI change.
-
 ## Working agreements
 
 - The TV is shared. Do not launch, close, reboot or change volume while the user is watching; ask
   before a reboot.
 - Leave the TV in the state the user had it (app open, volume restored) after manual tests.
 - Keep tests hermetic: no test may bind the TV, start audio processes or need the network.
-- Conventional Commits; small, verified steps. Pre-commit (`.pre-commit-config.yaml`: gitleaks,
-  rustfmt, clippy, Prettier, shellcheck) and `/verify` are the local gates; CI runs the jobs in
-  `.github/workflows/ci.yml` on every PR, and `shellcheck` stays a pre-commit hook. Never commit
-  `TV_PASSWORD`, the MA token or a local token file. Include the IPK hash when deploying.
+- Never commit `TV_PASSWORD`, the MA token or a local token file. Include the IPK hash when
+  deploying.
 
-## OpenCode assets
+## Music Assistant
 
-- Skills: `.opencode/skills/<id>/SKILL.md`, discovered automatically.
-- Commands: `.opencode/commands/` (`/verify`, `/deploy-tv`, `/tv-check`).
-- Project MCP `music-assistant` is configured in a local, git-ignored `opencode.jsonc` (template:
-  `opencode.example.jsonc`) and in a global config; on-demand `search_tools` discovery, control
-  permissions enabled on the MA side so writes reach MA. Its bearer comes from a local 0600 file
-  holding the token. MA writes go through `scripts/ma/ma.mjs`.
-- Process skills (`brainstorming`, `systematic-debugging`, `test-driven-development`,
-  `writing-plans`, `verification-before-completion`, ...) come from a globally pinned plugin. Do not
-  vendor or duplicate them here.
+The project MCP `music-assistant` is configured in a local, git-ignored `opencode.jsonc` (template:
+`opencode.example.jsonc`) or in a global config. Control permissions are enabled on the MA side, so
+writes reach MA; they go through `scripts/ma/ma.mjs`.
 
-## Skills
+## Autonomy: level 4 (approver) at most
 
-- `webos-tv-manual-install` - unsigned IPK, manual install, launcher registration/reboot.
-- `takt-device-check` - device check before the PR box is ticked, and the evidence it needs.
-- `takt-release` - version bump, release, Channel repo and the update test.
-- `webos-chromium53-ui` - renderer limits, measured animation costs, theme architecture.
-- `webos-tv-debugging` - CDP harnesses, stale-UI checklist, fps interpretation.
-- `sendspin-player-runtime` - protocol, volume/mute, sink, app-leave pause.
-- `music-assistant-ops` - MA player/queue CLI and test conventions.
+Levels as in Feng et al., "Levels of Autonomy for AI Agents". Work at most up to the pull request.
+The maintainer reviews and merges.
+
+- Never merge, never approve (also not with `gh pr review` or `gh api`), never push to `main`, never
+  change protection rules or settings of the repository. Comment with `gh pr comment`.
+
+## Plans
+
+- Anything beyond a cheap fix gets a plan (`superpowers:writing-plans`) before code. A cheap fix is
+  at most about 30 changed lines in one component (the daemon, the UI, packaging, the docs or the
+  harness), with no change to the HTTP API, protocol behaviour, volume rules or key handling.
+- Plans and brainstorming notes live in the ignored `docs/superpowers/` and are never committed. The
+  issue and the pull request are the public record.
+- While a plan is executed, commits on the local branch need no question. The review loop runs on
+  the whole branch before the first push. Reviews inside a superpowers skill do not replace it, and
+  use Sonnet.
+
+## Tasks, issues and priorities
+
+- Tasks are GitHub issues. An issue text you write goes through the skill `review-loop` ("Issue
+  texts") before it is posted. Issue titles are short phrases without type or scope.
+- `/propose-feature` takes an idea to an issue and, if wanted, to a pull request. `/triage-tasks`
+  sets the labels `value:`, `effort:` and the derived `priority:`.
+- Cut work into small, architecturally coherent tasks (one component or responsibility, defined
+  interfaces) so that implementer and reviewer are not overloaded. Split a task that touches several
+  components before starting.
+
+## Formats
+
+- Commit message and pull request title: Conventional Commits, checked by
+  `scripts/check-commit-msg.sh`.
+- Branch: `<type>/<short-description>`. No commit goes to `main` directly; `main` requires its CI
+  checks, also for administrators.
+- Create pull requests as draft. `gh pr create --body` does not apply the template, so copy the
+  headings and order of `.github/pull_request_template.md` into the description, filled in.
+- A change that affects behaviour on the TV is checked on the device before merge (skill
+  `takt-device-check`), or is named as unchecked in the pull request.
+- Check CI at sensible intervals until it finishes. Fix failures under the review loop rules; stop
+  and ask the user if a fix needs a new review round and none is left (a hanging pipeline: see
+  Security). When it is green, ask the user whether the pull request may leave draft. On no, it
+  stays draft: ask what is missing, change it (review loop) and ask again once green; on "not yet",
+  ask in the next message, no polling. Only on their yes in chat, mark it ready (`gh pr ready`). The
+  maintainer merges (squash); set no reviewers.
+
+## Review loop
+
+- Procedure: skill `review-loop` (`.claude/skills/review-loop/`), reviewer agent `reviewer`
+  (`.claude/agents/`).
+- The author agent never reviews its own work. Each round uses a fresh reviewer subagent (Sonnet at
+  most; Opus only on the user's explicit wish). At most 3 rounds. Never push or open a pull request
+  on a state that no reviewer has seen.
+
+## Proportion (no over-engineering)
+
+- Do the minimum the task or plan asks for. No extra files, abstractions, options or configuration
+  "for later" (YAGNI). YAGNI applies to features and options, not to foundations: encryption, the
+  HTTP API, protocol behaviour, error handling and input validation are done properly now, because
+  they are expensive to fix later.
+- Real enforcement lives in branch protection, CI and human review. Local guards (settings rules,
+  hooks) are a convenience: never build or harden a script to model the shell, and never grow a
+  guard beyond a few lines.
+- Reviewer scope: the diff against its plan only. A finding needs a concrete failure a real user or
+  maintainer would hit, with the failing input. Hypothetical attacks, "could be more robust" and
+  style ideas are nits or dropped. Put this into every reviewer prompt.
+- Triage findings as the skill `review-loop` says. For findings about encryption, key material,
+  protocol behaviour or secrets the cost cutoff never applies: fix them or ask the user.
+- A new dependency needs a one-line reason in the pull request; a significant one is a question for
+  the user.
+- Say so when a requested change adds more complexity than it removes.
+
+## Quality gates
+
+- Test-driven development for code changes: write the test first and see it fail for the right
+  reason (red), then write the minimum code that passes (green), then refactor. A bug fix starts
+  with a failing test. In `daemon/` follow the skill `superpowers:test-driven-development`;
+  docs-only and harness-only changes do not need it.
+- Before fixing a bug, a failing test or a red pipeline, find the cause with the skill
+  `superpowers:systematic-debugging`.
+- Run the quick checks of what you changed before every commit; CI runs the full set. Never weaken a
+  test or a lint to get green. Never claim red, green or a passed check without running it. Follow
+  the skill `superpowers:verification-before-completion` before such a claim, before a commit and
+  before a pull request leaves draft (every kind of change).
+
+## Asking the user
+
+- Use the question dialog (AskUserQuestion) with options, explanations and a recommendation for
+  every question to the user, including how to go on after a denied action; plain text only for a
+  question the dialog cannot hold. Ask about architecture, scope and anything touching the HTTP API,
+  protocol behaviour, volume rules or key handling; decide everything else within the plan yourself,
+  including naming and file or module layout.
+- Before creating a new skill, agent, hook, review procedure, CI job or tool setup (a new file or a
+  new entry in an existing file; changes to existing ones are exempt), ask once in the question
+  dialog whether to research best practices online first. Yes: research (official docs, web search),
+  report the sources and what conflicts with the plan, then write. No: write.
+
+## Local development and tools
+
+- Set up once per clone: `pnpm install --frozen-lockfile`, then `pnpm exec lefthook install`.
+- Missing tool: if a needed tool is missing (also when a command fails with "not found"), tell the
+  user, offer the installation and install only after agreement. No silent installs, no `sudo`
+  without asking, no pipe-to-shell installers.
+- Context hygiene: keep this file under about 250 lines and link to skills and docs for details.
+  Personal notes go to the ignored `CLAUDE.local.md`. Open work goes to GitHub issues, local agent
+  memory is for personal preferences only.
+- Skills and plugins: keep the set small. `superpowers` is the base (do not vendor its skills). Add
+  further plugins only through a reviewed pull request, because every installed skill costs context.
+- Process diagrams: [`docs/processes.md`](docs/processes.md); keep them current.
+
+## Security
+
+- Never use, print, store or commit real credentials, tokens or keys. Use placeholders in examples
+  and tests.
+- A secret was committed: stop and tell the user. If it exists only in local commits, rewrite them
+  and do not push it. If it was pushed, it counts as leaked: tell the user so the value is revoked
+  (force pushes are denied; the maintainer decides how to clean the branch).
+- A failing secret scan is a stop sign: never bypass it, also not with `[ci skip]` or `--no-verify`.
+- Hanging pipeline (pending, no runner, infrastructure error): stop and ask the user. Never disable
+  a required check or any other protection to get past it.
+- Push only as `git push [-u] <remote> <branch>`; never force. `.claude/settings.json` blocks the
+  risky forms as a convenience; branch protection of `main` is the enforcement.

@@ -3,8 +3,8 @@
 Two cycles, one page. Before a change is merged it is checked on the TV; after a release the user
 path is checked through the Homebrew Channel. The user-facing install path stays
 [`install.md`](install.md) — the scripts named here are maintainer tools, not a supported install
-path. The two skills that fire on these tasks are `.opencode/skills/takt-device-check/` and
-`.opencode/skills/takt-release/`.
+path. The two skills that fire on these tasks are `.claude/skills/takt-device-check/` and
+`.claude/skills/takt-release/`.
 
 ## What "checked on the device" means
 
@@ -338,10 +338,10 @@ CI runs `lint` (`cargo fmt`, `cargo clippy --all-targets --all-features --locked
 (`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (syntax, helper tests, skills-check,
 version check), `ui` (headless Chrome), `format` (pinned Prettier) and `secrets` (gitleaks).
 
-Local and only local: `shellcheck` (a pre-commit hook, not a CI job), the `build-ipk.sh` packaging
-step, a deploy and the Channel check.
+Local and only local: `shellcheck` (a lefthook pre-commit check, not a CI job), the `build-ipk.sh`
+packaging step, a deploy and the Channel check.
 
-Every script path named here exists in `scripts/`, `packaging/` or `.opencode/commands/`. Inline
+Every script path named here exists in `scripts/`, `packaging/` or `.claude/skills/`. Inline
 commands stay close to their owners: the TV shell (`luna-send`, `curl`), `gh`, `git`, `sha256sum`,
 `stat`, `rm`, `node` for the two harnesses, the one Python check, and plain shell glue (`grep`,
 `seq`, `sleep`, `unset`, `[`, `echo`).
