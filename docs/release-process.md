@@ -187,12 +187,12 @@ resolve relative to it.
    git commit -m "chore(release): v<version>"
    git push -u origin release/v<version>
    gh pr create -R acuntex/takt --draft --title "chore(release): v<version>" --body-file <filled-template>
-   gh pr checks --watch -R acuntex/takt
+   gh pr checks release/v<version> --watch -R acuntex/takt
    ```
 
    When CI is green, an agent asks whether the PR may leave draft (`gh pr ready`) and then stops:
    the maintainer merges (squash) and deletes the branch. An agent never merges. Go on only once
-   `gh pr view -R acuntex/takt --json state` shows `MERGED`.
+   `gh pr view release/v<version> -R acuntex/takt --json state` shows `MERGED`.
 
    If `gh pr checks` answers "no checks reported", the workflows have not started yet: wait a few
    seconds and run `gh pr checks` again.
@@ -253,7 +253,7 @@ resolve relative to it.
    git push -u origin release/index-v<version>
    gh pr create -R acuntex/takt --draft --title "chore(release): point the Channel repo at v<version>" \
      --body-file <filled-template>
-   gh pr checks --watch -R acuntex/takt
+   gh pr checks release/index-v<version> --watch -R acuntex/takt
    ```
 
    Same as in step 1: green CI, the maintainer merges, then `git switch main && git pull --ff-only`.
