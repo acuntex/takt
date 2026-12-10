@@ -1,23 +1,21 @@
 #!/usr/bin/env node
 "use strict";
 
-// Validate the committed OpenCode assets: every skill needs a discoverable description and a
-// kebab-case ID, every command needs a description. Broken frontmatter silently hides a skill
-// from the model, so this runs in /verify.
+// Validate the committed skills: each needs a discoverable description and a kebab-case ID, and one
+// the model may start itself says "Use when". Broken frontmatter silently hides a skill
+// from the model, so this runs in the verify skill.
 
 const fs = require("fs");
 const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
-const SKILLS = path.join(ROOT, ".opencode", "skills");
-const COMMANDS = path.join(ROOT, ".opencode", "commands");
+const SKILLS = path.join(ROOT, ".claude", "skills");
 const MAX_DESCRIPTION = 1024;
 const MAX_LINES = 250;
 
 const errors = [];
 const warnings = [];
 let skills = 0;
-let commands = 0;
 
 function frontmatter(text) {
   const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
@@ -61,7 +59,7 @@ function checkSkills() {
       continue;
     }
     const file = path.join(directory, "SKILL.md");
-    const label = `.opencode/skills/${entry}`;
+    const label = `.claude/skills/${entry}`;
     if (!fs.existsSync(file)) {
       errors.push(`${label}: missing SKILL.md`);
       continue;
@@ -77,8 +75,8 @@ function checkSkills() {
     if (!fields.description) {
       errors.push(`${label}: frontmatter description is missing (skill is not advertised)`);
     } else {
-      if (!fields.description.startsWith("Use when")) {
-        errors.push(`${label}: description must start with "Use when"`);
+      if (!fields["disable-model-invocation"] && !fields.description.includes("Use when")) {
+        errors.push(`${label}: description must say "Use when"`);
       }
       if (fields.description.length > MAX_DESCRIPTION) {
         errors.push(`${label}: description exceeds ${MAX_DESCRIPTION} characters`);
@@ -90,34 +88,13 @@ function checkSkills() {
   }
 }
 
-function checkCommands() {
-  if (!fs.existsSync(COMMANDS)) {
-    return;
-  }
-  for (const entry of fs.readdirSync(COMMANDS)) {
-    if (!entry.endsWith(".md")) {
-      continue;
-    }
-    commands += 1;
-    const label = `.opencode/commands/${entry}`;
-    const { fields, body } = checkFile(path.join(COMMANDS, entry), label);
-    if (!fields.description) {
-      errors.push(`${label}: frontmatter description is missing`);
-    }
-    if (!body.trim()) {
-      errors.push(`${label}: body is empty`);
-    }
-  }
-}
-
 checkSkills();
-checkCommands();
 
 warnings.forEach((warning) => console.log(`WARN ${warning}`));
 if (errors.length) {
   errors.forEach((error) => console.log(`FAIL ${error}`));
-  console.log(`\n${errors.length} error(s), ${skills} skills, ${commands} commands`);
+  console.log(`\n${errors.length} error(s), ${skills} skills`);
   process.exitCode = 1;
 } else {
-  console.log(`skills-check: ${skills} skills, ${commands} commands OK`);
+  console.log(`skills-check: ${skills} skills OK`);
 }

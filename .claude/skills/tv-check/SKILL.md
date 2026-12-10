@@ -1,5 +1,7 @@
 ---
-description: Inspect the running TV UI and measure frame rate
+name: tv-check
+description: Inspect the running TV UI and measure the frame rate. Start it with /tv-check.
+disable-model-invocation: true
 ---
 
 Inspect the running app on the TV and summarize:
@@ -11,5 +13,5 @@ Inspect the running app on the TV and summarize:
    screenshots.
 
 Report: asset version, state/palette, animated true/false, both fps numbers, and anything that looks
-stale (version mismatch, old binary, missing elements). Read-only - do not relaunch or reboot the
-TV.
+stale (version mismatch, old binary, missing elements). Do not relaunch or reboot the TV. `fps.js`
+hides the artwork plate and reloads the page, so ask first if someone is watching.

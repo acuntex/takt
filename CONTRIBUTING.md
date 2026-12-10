@@ -7,9 +7,11 @@ rewrites.
 
 - The daemon depends on `syncspin-client` from crates.io, pinned to `=0.5.0`; a local `syncspin`
   checkout is not needed.
-- Tools: Rust stable with the `armv7-unknown-linux-gnueabi` target, Node 22, `npx`, Python 3 (read
-  by `build-ipk.sh` and the release generator), and for builds and deploys `cargo-zigbuild` plus a
-  `zig` binary.
+- Tools: Rust stable with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm, `gitleaks`,
+  `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for builds and
+  deploys `cargo-zigbuild` plus a `zig` binary.
+- Once per clone: `pnpm install --frozen-lockfile`, then `pnpm exec lefthook install`. A clone that
+  used pre-commit before runs `pre-commit uninstall` first.
 - `TV_PASSWORD` and the MA token files live outside the repository and are never committed.
 
 ## Gates
@@ -21,7 +23,8 @@ node --check web/app.js && node --check web/visual.js && node --check web/progre
 node scripts/test-visual.js && node scripts/test-progress.js
 node scripts/version-check.js
 node scripts/skills-check.js
-npx prettier --check .
+pnpm exec prettier --check .
+(for t in tests/hooks/*.sh; do bash "$t" || exit 1; done)
 node scripts/tv/ui-test.js            # headless Chrome
 
 cd daemon && cargo fmt --check && cargo test --locked \
@@ -37,13 +40,15 @@ device check and the release follow [`docs/release-process.md`](docs/release-pro
 - No deploy, reboot or volume change while someone is watching TV — ask first.
 - No secrets in the repository: neither tokens nor passwords nor the player's identity file.
 - No private paths, device names or hostnames in docs or commits that could be published. Working
-  notes belong in `.work/` (git-ignored), not in the tree.
+  notes belong in `.work/` or `docs/superpowers/` (both git-ignored), not in the tree.
 - No change to `web/` without bumping the `?v=` query in `web/index.html` and
   `packaging/app-index.html`: the assets are embedded in the binary and the TV caches. The device
   check is described in [`docs/release-process.md`](docs/release-process.md).
 
 ## Commits
 
-Conventional Commits (`fix(ui):`, `docs:`, `build:` …), one topic per commit, verification
-documented in the commit message or the handoff. `.pre-commit-config.yaml` checks gitleaks, rustfmt,
-clippy, Prettier and shellcheck locally.
+Conventional Commits (`fix(ui):`, `docs:`, `build:` …), one topic per commit, checked by
+[`scripts/check-commit-msg.sh`](scripts/check-commit-msg.sh) on commit and on the pull request
+title. `lefthook.yml` checks Prettier, editorconfig, gitleaks, shellcheck, rustfmt and clippy
+locally. Pull requests are squash-merged by the maintainer; the flow is drawn in
+[`docs/processes.md`](docs/processes.md).

@@ -23,3 +23,11 @@ node_modules/
 .work/
 # Lokale Agenten-Konfiguration (enthaelt Host- und Token-Pfade)
 /opencode.jsonc
+
+# Plans and brainstorming notes of agent sessions
+/docs/superpowers/
+# Personal agent notes and settings
+CLAUDE.local.md
+.claude/settings.local.json
+.serena/
+*.pem

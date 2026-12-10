@@ -1,6 +1,6 @@
 # Documentation
 
-Four short pages, each for one question:
+Short pages, each for one question:
 
 | Page                                       | Answers                                                                 |
 | ------------------------------------------ | ----------------------------------------------------------------------- |
@@ -8,6 +8,7 @@ Four short pages, each for one question:
 | [`configuration.md`](configuration.md)     | What is in `takt.json`, the PIN, the API and the overrides              |
 | [`behaviour.md`](behaviour.md)             | Volume, pause, the leave rule, screensaver and group sync               |
 | [`release-process.md`](release-process.md) | How a change is checked on the TV and how a release reaches the Channel |
+| [`processes.md`](processes.md)             | How issues, the review loop and pull requests run                       |
 
 Development, gates and the repository conventions live in [`CONTRIBUTING.md`](../CONTRIBUTING.md)
 and [`AGENTS.md`](../AGENTS.md).

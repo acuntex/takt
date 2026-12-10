@@ -1,0 +1,33 @@
+# Local Git hooks (a convenience). CI enforces fmt, clippy, Prettier and the secret scan; shellcheck and
+# editorconfig run only here. Set up once: pnpm exec lefthook install
+output:
+  - failure
+
+pre-commit:
+  commands:
+    prettier:
+      glob: "*.{md,yml,yaml,json,json5,js,html,css}"
+      run: pnpm exec prettier --check {staged_files}
+      fail_text: "Not formatted. Fix with: pnpm exec prettier --write <file>"
+    editorconfig:
+      run: pnpm exec editorconfig-checker {staged_files}
+      fail_text: "A file violates .editorconfig (see above)."
+    gitleaks:
+      run: gitleaks git --staged --redact --no-banner
+    shellcheck:
+      glob: "*.sh"
+      # Info-level findings in the TV scripts flag deliberately single-quoted remote commands.
+      run: shellcheck --severity=warning {staged_files}
+    cargo-fmt:
+      glob: "*.{rs,toml}"
+      root: daemon/
+      run: cargo fmt --all -- --check
+    cargo-clippy:
+      glob: "*.{rs,toml}"
+      root: daemon/
+      run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+commit-msg:
+  commands:
+    format:
+      run: bash scripts/check-commit-msg.sh {1}
