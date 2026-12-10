@@ -13,5 +13,5 @@ Inspect the running app on the TV and summarize:
    screenshots.
 
 Report: asset version, state/palette, animated true/false, both fps numbers, and anything that looks
-stale (version mismatch, old binary, missing elements). Read-only - do not relaunch or reboot the
-TV.
+stale (version mismatch, old binary, missing elements). Do not relaunch or reboot the TV. `fps.js`
+hides the artwork plate and reloads the page, so ask first if someone is watching.

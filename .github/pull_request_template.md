@@ -33,7 +33,7 @@
 - [ ] Code changes: tests were seen failing first, then passing (docs and harness only: not
       applicable).
 - [ ] The process diagrams (`docs/processes.md`) are still accurate.
-- [ ] No `[ci skip]` commits; changes to `.github/workflows/`, `lefthook.yml`,
+- [ ] No `[ci skip]` commits; changes to `.github/workflows/`, `lefthook.yml`, `opencode.json`,
       `scripts/check-commit-msg.sh` and `.claude/` are scrutinised.
 - [ ] UI change: `?v=` bumped in `web/index.html` and `packaging/app-index.html`.
 - [ ] Behaviour checked on the device — evidence in a comment, per

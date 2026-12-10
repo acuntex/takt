@@ -175,7 +175,8 @@ resolve relative to it.
 
 1. `main` is protected: it takes changes only through a pull request with green CI, administrators
    included. Bump the five version places in one commit on a branch, run
-   `node scripts/version-check.js`, open the PR, wait for CI and merge it:
+   `node scripts/version-check.js`, open the PR as a draft with the template filled in and wait for
+   CI:
 
    ```sh
    git switch -c release/v<version>
@@ -185,13 +186,16 @@ resolve relative to it.
      packaging/ls2/manifests.d/com.github.acuntex.takt.json
    git commit -m "chore(release): v<version>"
    git push -u origin release/v<version>
-   gh pr create -R acuntex/takt --fill
-   gh pr checks --watch -R acuntex/takt \
-     && gh pr merge --squash --delete-branch -R acuntex/takt
+   gh pr create -R acuntex/takt --draft --title "chore(release): v<version>" --body-file <filled-template>
+   gh pr checks --watch -R acuntex/takt
    ```
 
+   When CI is green, an agent asks whether the PR may leave draft (`gh pr ready`) and then stops:
+   the maintainer merges (squash) and deletes the branch. An agent never merges. Go on only once
+   `gh pr view -R acuntex/takt --json state` shows `MERGED`.
+
    If `gh pr checks` answers "no checks reported", the workflows have not started yet: wait a few
-   seconds and run the two chained lines again.
+   seconds and run `gh pr checks` again.
 
    Then return to the merged `main` and record the commit the release will be cut from. A squash
    merge creates a new commit, so take the hash from `main`, not from the branch:
@@ -247,13 +251,12 @@ resolve relative to it.
    git add repo/apps.json
    git commit -m "chore(release): point the Channel repo at v<version>"
    git push -u origin release/index-v<version>
-   gh pr create -R acuntex/takt --fill
-   gh pr checks --watch -R acuntex/takt \
-     && gh pr merge --squash --delete-branch -R acuntex/takt \
-     && git switch main && git pull --ff-only
+   gh pr create -R acuntex/takt --draft --title "chore(release): point the Channel repo at v<version>" \
+     --body-file <filled-template>
+   gh pr checks --watch -R acuntex/takt
    ```
 
-   Same as in step 1: on "no checks reported", wait a moment and run the chained lines again.
+   Same as in step 1: green CI, the maintainer merges, then `git switch main && git pull --ff-only`.
 
 7. Wait until the raw index serves the new version before touching the TV:
 
@@ -328,18 +331,19 @@ previous version — finish the release or delete it with
 `gh release delete v<version> -R acuntex/takt --cleanup-tag` (the flag removes the tag too,
 otherwise a retry stops at "tag already exists"), then restore the index and let the generator run
 again for the next attempt. Before the index branch exists that is `git checkout -- repo/apps.json`;
-after step 6 created it, run `git switch main`, `git branch -D release/index-v<version>` (and
-`git push origin --delete release/index-v<version>` if it was pushed) first. `dist/` is ignored and
-must be rebuilt. Never leave a half-published index.
+after step 6 created it, run `git switch main` and `git branch -D release/index-v<version>` first;
+if it was pushed, the maintainer deletes the remote branch. `dist/` is ignored and must be rebuilt.
+Never leave a half-published index.
 
 ## Local versus CI
 
 CI runs `lint` (`cargo fmt`, `cargo clippy --all-targets --all-features --locked`), `test`
 (`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (syntax, helper tests, skills-check,
-version check), `ui` (headless Chrome), `format` (pinned Prettier) and `secrets` (gitleaks).
+version check, hook tests), `ui` (headless Chrome), `format` (pinned Prettier), `secrets` (gitleaks)
+and `pr title`.
 
-Local and only local: `shellcheck` (a lefthook pre-commit check, not a CI job), the `build-ipk.sh`
-packaging step, a deploy and the Channel check.
+Local and only local: `shellcheck` and editorconfig (lefthook pre-commit checks, not CI jobs), the
+`build-ipk.sh` packaging step, a deploy and the Channel check.
 
 Every script path named here exists in `scripts/`, `packaging/` or `.claude/skills/`. Inline
 commands stay close to their owners: the TV shell (`luna-send`, `curl`), `gh`, `git`, `sha256sum`,

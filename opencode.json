@@ -21,7 +21,9 @@
       "*install-tv.sh*": "ask",
       "*tv-ssh.sh*": "ask",
       "*scripts/tv/smoke*": "ask",
-      "*scripts/ma/ma.mjs*": "ask"
-    }
+      "*scripts/ma/ma.mjs*": "ask",
+      "*scripts/tv/fps.js*": "ask"
+    },
+    "music-assistant_call_tool": "ask"
   }
 }

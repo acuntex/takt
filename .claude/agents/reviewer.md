@@ -43,7 +43,7 @@ would hit, with the failing input. Hypothetical attacks, "could be more robust" 
 - The prompt names a plan, or "cheap fix" with a reason that fits the definition.
 - The hard constraints and the public-repository rules of `AGENTS.md` where the diff touches them.
 - Tests: written first, covering the plan. Never claim they pass without running them.
-- Flag `[ci skip]` commits. Changes to `.github/workflows/`, `lefthook.yml`,
+- Flag `[ci skip]` commits. Changes to `.github/workflows/`, `lefthook.yml`, `opencode.json`,
   `scripts/check-commit-msg.sh` and `.claude/` need explicit scrutiny, since they could weaken the
   secret scan or the guardrails.
 - The planned commit message and pull request title follow the format in `AGENTS.md`.

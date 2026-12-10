@@ -19,6 +19,7 @@ Language: everything in the repository, issues, pull requests and commits is Eng
 | `scripts/`      | Host harnesses: TV SSH, CDP inspect/fps/shots, MA CLI, headless UI test |
 | `.claude/`      | Agent settings, skills, the reviewer agent and small hooks              |
 | `tests/hooks/`  | Tests of the hooks and the commit message check                         |
+| `opencode.json` | Deny and ask rules for OpenCode, which reads this file too              |
 
 Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant one before the work.
 
