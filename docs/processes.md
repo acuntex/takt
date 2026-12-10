@@ -32,4 +32,7 @@ skill `propose-feature` (steps 6 and 7). The prose wins.
 
 ![Pull request lifecycle](processes/pull-request-lifecycle.svg)
 
+A change that affects behaviour on the TV is checked on the device before the merge (skill
+`takt-device-check`) or named as unchecked in the pull request.
+
 The agent never merges, approves or pushes to `main`.

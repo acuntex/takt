@@ -98,7 +98,7 @@ Then:
 
 6. Exercise the touched surface. Write the evidence block into a PR comment.
 
-7. Tick the box and merge.
+7. Tick the box. The maintainer merges; an agent never does.
 
 `scripts/deploy.sh` is the shorter binary-only path: it copies the binary at
 `daemon/target/<target>/release/takt` — building only when none exists — and honours `TAKT_BIN`, so

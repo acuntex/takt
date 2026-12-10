@@ -1,6 +1,8 @@
 ---
 name: sendspin-player-runtime
-description: Use when touching the native Sendspin daemon: protocol/noise handshake, playback state, sink, volume or mute handling, reconnect, screensaver veto, or pause/stop behaviour on the LG TV.
+description:
+  Use when touching the native Sendspin daemon - protocol/noise handshake, playback state, sink,
+  volume or mute handling, reconnect, screensaver veto, or pause/stop behaviour on the LG TV.
 ---
 
 # Sendspin player runtime
