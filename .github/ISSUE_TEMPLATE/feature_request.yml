@@ -1,26 +1,44 @@
 name: Feature request
 description: Propose a change in behaviour.
-title: "feat: "
 labels: ["enhancement"]
 body:
   - type: textarea
-    id: problem
+    id: summary
     attributes:
-      label: What problem does it solve
-      description: The situation that is awkward today, described before any idea of a solution.
+      label: Summary
+      description:
+        The situation that is awkward today, then the behaviour you want and how it should feel on
+        the TV.
     validations:
       required: true
+
   - type: textarea
-    id: idea
+    id: acceptance
     attributes:
-      label: What should it do
-      description: The behaviour you want, and how it should feel on the TV.
+      label: Acceptance criteria
+      description:
+        Verifiable statements, "Given ..., when ..., then ...". Write "to be refined" if you are
+        unsure.
+      value: "- [ ] "
     validations:
-      required: true
+      required: false
+
   - type: textarea
-    id: alternatives
+    id: out-of-scope
     attributes:
-      label: Alternatives and notes
-      description: Workarounds, related issues, or why the obvious approach does not fit.
+      label: Out of scope
+      description: What this issue does not cover.
+    validations:
+      required: false
+
+  - type: textarea
+    id: priority
+    attributes:
+      label: Priority
+      description: Priority is set later with labels; leave as it is.
+      value: |
+        Value: to be triaged
+        Effort: to be triaged
+        Reason: to be triaged
     validations:
       required: false
