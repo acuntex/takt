@@ -70,6 +70,19 @@ pub fn ring(diameter: u32, thickness: f32) -> Rgba {
 /// The Takt symbol's stroke (the logo's path, 9 units wide with round caps and joins) in a square
 /// of `side` pixels standing for the logo's 100 x 100 units. The neon dot is a `disc` on top.
 pub fn symbol(side: u32) -> Rgba {
+    let points = symbol_points();
+    let unit = side as f32 / 100.0;
+    let radius = SYMBOL_RADIUS * unit;
+    // The stroke's distance field, in pixels: only pixels near the edge need the 4x4 sampling.
+    let distance = |x: f32, y: f32| distance_to(&points, x / unit, y / unit) * unit;
+    render_banded(side, side, radius, distance)
+}
+
+/// Half the stroke's width, in the logo's units.
+const SYMBOL_RADIUS: f32 = 4.5;
+
+/// The logo's path as a polyline in a 100 x 100 square.
+fn symbol_points() -> Vec<(f32, f32)> {
     const PATH: [[(f32, f32); 4]; 3] = [
         [(50.0, 82.0), (50.0, 93.0), (27.0, 79.0), (15.0, 64.0)],
         [(15.0, 64.0), (34.0, 49.0), (66.0, 49.0), (85.0, 64.0)],
@@ -88,11 +101,14 @@ pub fn symbol(side: u32) -> Rgba {
             ));
         }
     }
-    let unit = side as f32 / 100.0;
-    let radius = 4.5;
-    render(side, side, |x, y| {
-        let (x, y) = (x / unit, y / unit);
-        points.windows(2).any(|pair| {
+    points
+}
+
+/// The distance from (x, y) to the nearest segment of the polyline.
+fn distance_to(points: &[(f32, f32)], x: f32, y: f32) -> f32 {
+    points
+        .windows(2)
+        .map(|pair| {
             let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
             let (dx, dy) = (bx - ax, by - ay);
             let len2 = dx * dx + dy * dy;
@@ -102,9 +118,46 @@ pub fn symbol(side: u32) -> Rgba {
                 (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0)
             };
             let (px, py) = (ax + t * dx - x, ay + t * dy - y);
-            px * px + py * py <= radius * radius
+            (px * px + py * py).sqrt()
         })
-    })
+        .fold(f32::MAX, f32::min)
+}
+
+/// Like `render` for a shape that is inside where `distance(x, y) <= radius`: a pixel whose centre
+/// is more than a pixel's diagonal (0.71) inside or outside the edge is fully in or out and needs no
+/// sampling, which is far less work for the symbol (1.7 s on the TV before this).
+fn render_banded(width: u32, height: u32, radius: f32, distance: impl Fn(f32, f32) -> f32) -> Rgba {
+    const BAND: f32 = 0.75;
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = distance(cx, cy);
+            let alpha = if d > radius + BAND {
+                0
+            } else if d < radius - BAND {
+                255
+            } else {
+                let mut hits = 0_u32;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let (fx, fy) = (
+                            x as f32 + (sx as f32 + 0.5) / 4.0,
+                            y as f32 + (sy as f32 + 0.5) / 4.0,
+                        );
+                        hits += u32::from(distance(fx, fy) <= radius);
+                    }
+                }
+                (hits * 255 / 16) as u8
+            };
+            data.extend([255, 255, 255, alpha]);
+        }
+    }
+    Rgba {
+        width,
+        height,
+        data,
+    }
 }
 
 /// A transport icon filling a square of `side` pixels.
@@ -235,6 +288,17 @@ mod tests {
             "narrow at the top near the apex side"
         );
         assert!(alpha(&play, 32, 20) > 0 && alpha(&play, 32, 8) == 0);
+    }
+
+    #[test]
+    fn the_banded_symbol_equals_sampling_every_pixel() {
+        let side = 64;
+        let points = symbol_points();
+        let unit = side as f32 / 100.0;
+        let slow = render(side, side, |x, y| {
+            distance_to(&points, x / unit, y / unit) <= SYMBOL_RADIUS
+        });
+        assert_eq!(symbol(side).data, slow.data);
     }
 
     #[test]
