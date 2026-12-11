@@ -11,6 +11,9 @@ pub enum Icon {
     Pause,
     Next,
     Prev,
+    /// The TV volume chip: a speaker with sound waves, and the same crossed out.
+    Speaker,
+    SpeakerMuted,
 }
 
 /// Renders `inside(x, y)` over `width` x `height` pixels, with `x` and `y` in pixels.
@@ -120,6 +123,28 @@ pub fn icon(icon: Icon, side: u32) -> Rgba {
             Icon::Pause => bar(0.2, 0.42) || bar(0.58, 0.8),
             Icon::Next => triangle(0.12, 0.7) || bar(0.74, 0.88),
             Icon::Prev => triangle(0.88, 0.3) || bar(0.12, 0.26),
+            Icon::Speaker | Icon::SpeakerMuted => {
+                // The body and the cone open to the right; waves or a cross follow it.
+                let body = (0.08..=0.28).contains(&u) && (0.38..=0.62).contains(&v);
+                let cone = (0.28..=0.52).contains(&u) && (v - 0.5).abs() <= 0.12 + (u - 0.28) * 0.9;
+                let (dx, dy) = (u - 0.52, v - 0.5);
+                let ring = (dx * dx + dy * dy).sqrt();
+                let wave = |r: f32| {
+                    (r - 0.045..=r + 0.045).contains(&ring) && dx > 0.02 && dy.abs() <= dx * 1.4
+                };
+                let cross = {
+                    let (cx, cy) = (u - 0.76, v - 0.5);
+                    cx.abs() <= 0.16
+                        && cy.abs() <= 0.16
+                        && (cx - cy).abs().min((cx + cy).abs()) <= 0.045
+                };
+                body || cone
+                    || if icon == Icon::Speaker {
+                        wave(0.2) || wave(0.36)
+                    } else {
+                        cross
+                    }
+            }
         }
     })
 }
@@ -165,6 +190,23 @@ mod tests {
     fn the_shapes_are_white_so_the_draw_call_can_tint_them() {
         let pixel = &disc(10).data[(5 * 10 + 5) * 4..][..4];
         assert_eq!(pixel, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn the_speaker_has_a_body_and_waves_and_the_muted_one_a_cross_instead() {
+        let (on, off) = (icon(Icon::Speaker, 40), icon(Icon::SpeakerMuted, 40));
+        for image in [&on, &off] {
+            assert_eq!(alpha(image, 6, 20), 255, "the body");
+            assert_eq!(alpha(image, 2, 2), 0);
+        }
+        // On the outer wave, clear in the muted icon; the cross sits right of the cone instead.
+        assert!(alpha(&on, 35, 20) > 200, "a wave");
+        assert_eq!(alpha(&off, 35, 20), 0);
+        assert!(alpha(&off, 30, 20) > 200, "the cross");
+        let differing = (0..40 * 40)
+            .filter(|i| on.data[i * 4 + 3].abs_diff(off.data[i * 4 + 3]) > 100)
+            .count();
+        assert!(differing > 60, "{differing}");
     }
 
     #[test]
