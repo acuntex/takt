@@ -1,4 +1,4 @@
-# Continuous integration for the daemon and the TV UI.
+# Continuous integration for the daemon, the native app and the TV UI.
 #
 # The job names `lint`, `test`, `arm`, `web`, `ui`, `format` and `secrets` are the gates a
 # branch protection rule can refer to; renaming one silently drops it from that set.
@@ -31,13 +31,21 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: daemon
+          workspaces: |
+            daemon
+            app
       - name: cargo fmt
         run: cargo fmt --all -- --check
         working-directory: daemon
       - name: cargo clippy
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
         working-directory: daemon
+      - name: cargo fmt (app)
+        run: cargo fmt --all -- --check
+        working-directory: app
+      - name: cargo clippy (app)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+        working-directory: app
 
   test:
     runs-on: ubuntu-latest
@@ -46,10 +54,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: daemon
+          workspaces: |
+            daemon
+            app
       - name: cargo test
         run: cargo test --locked
         working-directory: daemon
+      - name: cargo test (app)
+        run: cargo test --locked
+        working-directory: app
 
   arm:
     # The build that actually matters for a deploy: ARMv7 against the TV's glibc 2.24.
@@ -63,7 +76,9 @@ jobs:
           targets: armv7-unknown-linux-gnueabi
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: daemon
+          workspaces: |
+            daemon
+            app
       - uses: goto-bus-stop/setup-zig@v2
         with:
           version: 0.14.1
@@ -72,6 +87,9 @@ jobs:
       - name: ARMv7 release build (glibc 2.24)
         run: cargo zigbuild --release --locked --target armv7-unknown-linux-gnueabi.2.24
         working-directory: daemon
+      - name: ARMv7 release build of the app
+        run: cargo zigbuild --release --locked --target armv7-unknown-linux-gnueabi.2.24
+        working-directory: app
 
   web:
     runs-on: ubuntu-latest
