@@ -161,6 +161,8 @@ index = {
             "pool": "main",
             "requirements": {"webosRelease": ">=4.0, <5.0"},
             "shortDescription": manifest["appDescription"][:80],
+            # The Channel's details page shows only this file, resolved against apps.json.
+            "fullDescriptionUrl": "description.html",
         }
     ],
 }
