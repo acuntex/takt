@@ -41,6 +41,25 @@ Remove Takt in the Homebrew Channel. The app and service directories are removed
 `/media/internal/takt.json` stays, so the Music Assistant approval survives a later reinstall. Back
 that file up only before reflashing or resetting the TV.
 
+## Recovering a wiped `/media/developer/apps`
+
+If `/media/developer/apps` was deleted, the TV keeps running until the next reboot, but the Homebrew
+Channel's service directory is gone, so SSH and root come back only after the Channel is restored.
+Do this before any reboot:
+
+1. Download the Homebrew Channel release IPK and its manifest from
+   `https://github.com/webosbrew/webos-homebrew-channel/releases` (the version that was installed).
+   Check `sha256sum <ipk>` against `ipkHash.sha256` in the manifest.
+2. On the host, in a new empty directory: `ar x <ipk>`. Then `mkdir -p /media/developer/apps` on the
+   TV and `cat data.tar.gz | ssh root@<tv-ip> 'tar -xzf - -C /media/developer/apps'`.
+3. Do the same for the other apps that were installed (for example PicCap, from its own release
+   page); their settings are lost.
+4. Install Takt as in `scripts/install-tv.sh`.
+5. Reboot. The Luna sockets in `/var/run` are recreated by the boot; SSH returns through the
+   Channel's `dropbear`. If `reboot` does nothing, `reboot -f`.
+
+`/media/internal/takt.json` is not touched by any of this.
+
 ## Updates
 
 Install the newer IPK from the same repository. The update recreates the service directory, so open
