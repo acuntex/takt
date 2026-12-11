@@ -10,6 +10,9 @@ pub const EVENT_SIZE: usize = 56;
 pub const SCANCODE_AT: usize = if cfg!(target_arch = "arm") { 20 } else { 16 };
 
 const QUIT: u32 = 0x100;
+const WINDOW: u32 = 0x200;
+/// Where a window event names what happened; before any field that webOS may have added.
+const WINDOW_EVENT_AT: usize = 12;
 const KEY_DOWN: u32 = 0x300;
 const MOUSE_MOTION: u32 = 0x400;
 const MOUSE_DOWN: u32 = 0x401;
@@ -21,6 +24,7 @@ const ESCAPE: i32 = 41;
 pub enum Input {
     Quit,
     Key(i32),
+    Window(Window),
     /// The pointer moved to this point, in screen pixels.
     Motion {
         x: i32,
@@ -38,11 +42,36 @@ pub enum Input {
     },
 }
 
+/// What the window manager did to the app's window, as far as the screen cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// Hidden or minimised: nothing is seen, so nothing needs drawing.
+    Hidden,
+    /// Shown, exposed or restored: draw again.
+    Shown,
+    /// The keyboard focus went elsewhere (Home, an overlay); the screen stays and keeps playing.
+    FocusLost,
+    FocusGained,
+}
+
+fn window(event: u8) -> Option<Window> {
+    // SDL_WINDOWEVENT_*: 1 shown, 2 hidden, 3 exposed, 7 minimized, 9 restored, 12 focus gained,
+    // 13 focus lost.
+    match event {
+        2 | 7 => Some(Window::Hidden),
+        1 | 3 | 9 => Some(Window::Shown),
+        12 => Some(Window::FocusGained),
+        13 => Some(Window::FocusLost),
+        _ => None,
+    }
+}
+
 pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
     let word = |at: usize| [raw[at], raw[at + 1], raw[at + 2], raw[at + 3]];
     match u32::from_ne_bytes(word(0)) {
         QUIT => Some(Input::Quit),
         KEY_DOWN => Some(Input::Key(i32::from_ne_bytes(word(scancode_at)))),
+        WINDOW => window(raw[WINDOW_EVENT_AT]).map(Input::Window),
         // A mouse event has the same extra field as a key event: where the key's scancode sits, the
         // button byte sits, and x and y follow after it.
         MOUSE_MOTION => Some(Input::Motion {
@@ -106,7 +135,7 @@ pub fn wakes(input: Input) -> Option<bool> {
             Key::Ok | Key::Back => Some(false),
             Key::Play | Key::Pause | Key::Next | Key::Prev => None,
         },
-        Input::Quit => None,
+        Input::Quit | Input::Window(_) => None,
     }
 }
 
@@ -232,6 +261,29 @@ mod tests {
         );
         assert_eq!(wakes(Input::Key(9999)), None);
         assert_eq!(wakes(Input::Quit), None);
+    }
+
+    #[test]
+    fn window_events_name_what_happened_to_the_window() {
+        let window = |event: u8| {
+            let mut raw = raw(0x200, None);
+            raw[12] = event;
+            decode(&raw, 20)
+        };
+        for (event, want) in [
+            (2, Window::Hidden),
+            (7, Window::Hidden),
+            (1, Window::Shown),
+            (3, Window::Shown),
+            (9, Window::Shown),
+            (12, Window::FocusGained),
+            (13, Window::FocusLost),
+        ] {
+            assert_eq!(window(event), Some(Input::Window(want)), "{event}");
+        }
+        for ignored in [4, 5, 6, 8, 10, 11, 14] {
+            assert_eq!(window(ignored), None, "{ignored}");
+        }
     }
 
     #[test]
