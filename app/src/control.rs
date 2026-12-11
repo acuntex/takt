@@ -59,18 +59,49 @@ impl Debounce {
     }
 }
 
+/// What the worker sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Transport(Transport),
+    /// Jump to this position, in milliseconds.
+    Seek(u64),
+}
+
+impl From<Transport> for Command {
+    fn from(transport: Transport) -> Self {
+        Command::Transport(transport)
+    }
+}
+
+impl Command {
+    fn name(self) -> &'static str {
+        match self {
+            Command::Transport(transport) => transport.command(),
+            Command::Seek(_) => "seek",
+        }
+    }
+
+    /// The part of the request body after the PIN.
+    fn body(self) -> String {
+        match self {
+            Command::Transport(transport) => format!(r#""cmd":"{}""#, transport.command()),
+            Command::Seek(position) => format!(r#""cmd":"seek","position_ms":{position}"#),
+        }
+    }
+}
+
 pub struct Control {
-    commands: Sender<Transport>,
+    commands: Sender<Command>,
     debounce: Debounce,
 }
 
 impl Control {
     pub fn spawn(addr: String) -> Self {
-        let (commands, received) = mpsc::channel::<Transport>();
+        let (commands, received) = mpsc::channel::<Command>();
         std::thread::spawn(move || {
-            for transport in received {
-                if let Err(error) = run(&addr, transport, TIMEOUT) {
-                    eprintln!("takt-app: {} failed: {error}", transport.command());
+            for command in received {
+                if let Err(error) = run(&addr, command, TIMEOUT) {
+                    eprintln!("takt-app: {} failed: {error}", command.name());
                 }
             }
         });
@@ -83,15 +114,26 @@ impl Control {
     /// Sends the key's command if it is a media key and not a repeat; never blocks.
     pub fn press(&mut self, key: Key, now: Instant) {
         if let Some(transport) = media(key) {
-            if self.debounce.allow(transport, now) {
-                let _ = self.commands.send(transport);
-            }
+            self.transport(transport, now);
         }
+    }
+
+    /// Sends a transport command unless it repeats one from the last 300 ms; never blocks.
+    pub fn transport(&mut self, transport: Transport, now: Instant) {
+        if self.debounce.allow(transport, now) {
+            let _ = self.commands.send(Command::Transport(transport));
+        }
+    }
+
+    /// Asks the daemon to jump to `position_ms`; never blocks.
+    pub fn seek(&mut self, position_ms: u64) {
+        let _ = self.commands.send(Command::Seek(position_ms));
     }
 }
 
 /// One command: read the PIN, post. Errors name the step and the status, never the PIN.
-fn run(addr: &str, transport: Transport, timeout: Duration) -> Result<(), String> {
+fn run(addr: &str, command: impl Into<Command>, timeout: Duration) -> Result<(), String> {
+    let command = command.into();
     let (head, body) = http::get(addr, "/api/pin", timeout)?;
     if head.status != 200 {
         return Err(format!("PIN request: status {}", head.status));
@@ -101,7 +143,7 @@ fn run(addr: &str, transport: Transport, timeout: Duration) -> Result<(), String
         .and_then(|v| v["pin"].as_str().map(str::to_owned))
         .ok_or("PIN request: no PIN in the answer")?;
     let pin = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
-    let json = format!(r#"{{"pin":{pin},"cmd":"{}"}}"#, transport.command());
+    let json = format!(r#"{{"pin":{pin},{}}}"#, command.body());
     let head = http::post(addr, "/api/transport", &json, timeout)?;
     if head.status != 200 {
         return Err(format!("transport: status {}", head.status));
@@ -178,6 +220,37 @@ mod tests {
         ] {
             assert_eq!(media(key), None);
         }
+    }
+
+    #[test]
+    fn a_seek_posts_its_target_with_a_fresh_pin() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        control.seek(70_000);
+        control.seek(80_000);
+        let requests = wait_for(&seen, 4);
+        assert!(requests[0].starts_with("GET /api/pin "), "{requests:?}");
+        assert!(
+            requests[1].contains(r#"{"pin":"4711","cmd":"seek","position_ms":70000}"#),
+            "{requests:?}"
+        );
+        assert!(requests[2].starts_with("GET /api/pin "), "{requests:?}");
+        assert!(
+            requests[3].contains(r#""position_ms":80000"#),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn a_transport_from_the_dock_is_debounced_like_a_key() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        let t0 = Instant::now();
+        control.transport(Transport::Next, t0);
+        control.transport(Transport::Next, t0 + Duration::from_millis(100));
+        let requests = wait_for(&seen, 2);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(seen.lock().unwrap().len(), 2, "{requests:?}");
     }
 
     #[test]

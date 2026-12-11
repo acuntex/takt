@@ -39,6 +39,10 @@ pub struct View {
     pub track: u64,
     /// Bumped when the shown cover changes.
     pub cover_id: u64,
+    /// Where playback is now, for the dock; `None` without a track.
+    pub position_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub playing: bool,
 }
 
 #[derive(PartialEq)]
@@ -194,18 +198,28 @@ impl Screen {
         }
     }
 
-    fn progress(&self, now: Instant) -> f32 {
-        let Some(s) = &self.status else { return 0.0 };
-        let duration = s.duration_ms.unwrap_or(0);
-        if duration == 0 {
-            return 0.0;
-        }
-        let mut position = s.progress_ms.unwrap_or(0) as f64;
+    /// The position in milliseconds now: the last status plus the time since, while playing.
+    fn position(&self, now: Instant) -> Option<u64> {
+        let s = self.status.as_ref()?;
+        let mut position = s.progress_ms? as f64;
         if s.state == State::Playing {
             let elapsed = now.saturating_duration_since(self.at).as_secs_f64() * 1000.0;
             position += elapsed * f64::from(s.playback_speed.unwrap_or(1000)) / 1000.0;
         }
-        (position / duration as f64).clamp(0.0, 1.0) as f32
+        Some(position as u64)
+    }
+
+    fn duration(&self) -> Option<u64> {
+        self.status.as_ref()?.duration_ms.filter(|ms| *ms > 0)
+    }
+
+    fn progress(&self, now: Instant) -> f32 {
+        match (self.position(now), self.duration()) {
+            (Some(position), Some(duration)) => {
+                (position as f64 / duration as f64).clamp(0.0, 1.0) as f32
+            }
+            _ => 0.0,
+        }
     }
 
     pub fn view(&self, now: Instant) -> View {
@@ -224,6 +238,13 @@ impl Screen {
             revision: self.revision,
             track: self.track,
             cover_id: self.cover_id,
+            position_ms: self.position(now).filter(|_| self.duration().is_some()),
+            duration_ms: self.duration(),
+            playing: self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.state == State::Playing)
+                && self.online,
         }
     }
 }
@@ -276,6 +297,31 @@ mod tests {
 
     fn is_sleeve(screen: &Screen, now: Instant) -> bool {
         matches!(screen.view(now).cover, Cover::Sleeve)
+    }
+
+    #[test]
+    fn the_view_tells_the_dock_where_playback_is() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let view = screen.view(now);
+        assert_eq!(
+            (view.position_ms, view.duration_ms, view.playing),
+            (None, None, false)
+        );
+        feed(&mut screen, status("One", 7), now);
+        let view = screen.view(now + Duration::from_secs(5));
+        assert_eq!(
+            view.position_ms,
+            Some(15_000),
+            "moves on between two statuses"
+        );
+        assert_eq!(view.duration_ms, Some(200_000));
+        assert!(view.playing);
+        let mut paused = status("One", 7);
+        paused.state = State::Paused;
+        feed(&mut screen, paused, now);
+        let view = screen.view(now + Duration::from_secs(5));
+        assert_eq!(view.position_ms, Some(10_000));
+        assert!(!view.playing);
     }
 
     #[test]
