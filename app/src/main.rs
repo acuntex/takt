@@ -202,6 +202,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if input.and_then(event::wakes).is_some() && settings.touch(started) {
                     continue;
                 }
+                if let (Some(event::Input::Text(typed)), true) = (input, settings.is_open()) {
+                    settings.type_text(event::text_of(&typed));
+                    continue;
+                }
                 match input {
                     Some(event::Input::Window(change)) => match change {
                         event::Window::Hidden => hidden = true,
@@ -215,15 +219,32 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::FocusGained => {}
                     },
                     Some(event::Input::Motion { x, y }) if settings.is_open() => {
-                        settings.pointer_moved(settings_draw::hit(x as f32, y as f32));
+                        settings.pointer_moved(settings_draw::hit(
+                            x as f32,
+                            y as f32,
+                            settings.draft().is_some(),
+                        ));
                     }
                     Some(event::Input::Press { x, y }) if settings.is_open() => {
-                        settings.pointer_pressed(settings_draw::hit(x as f32, y as f32));
+                        settings.pointer_pressed(settings_draw::hit(
+                            x as f32,
+                            y as f32,
+                            settings.draft().is_some(),
+                        ));
                     }
                     Some(event::Input::Release { x, y }) if settings.is_open() => {
-                        let act = settings
-                            .pointer_released_at(settings_draw::hit(x as f32, y as f32), started);
-                        settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
+                        let act = settings.pointer_released_at(
+                            settings_draw::hit(x as f32, y as f32, settings.draft().is_some()),
+                            started,
+                        );
+                        settings_act(
+                            act,
+                            &mut dock,
+                            &mut control,
+                            &mut pin_answer,
+                            (&daemon, sdl),
+                            started,
+                        );
                     }
                     Some(event::Input::Motion { x, y }) => {
                         dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
@@ -249,7 +270,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         control.press(key, started);
                         if settings.is_open() {
                             let act = settings.key_at(key, started);
-                            settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
+                            settings_act(
+                                act,
+                                &mut dock,
+                                &mut control,
+                                &mut pin_answer,
+                                (&daemon, sdl),
+                                started,
+                            );
                             continue;
                         }
                         let act = dock.key(key, &playing, started);
@@ -276,6 +304,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             pin_answer = None;
         }
         settings.sync_delay(view.output_delay_ms, started);
+        settings.sync_name(&view.player);
         if let Some(ms) = settings.due_delay(started) {
             control.set_delay(ms);
         }
@@ -359,7 +388,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            // TAKT_SETTINGS=pin|reveal|delay|done shows the panel with the PIN revealed or the focus
+            // TAKT_SETTINGS=pin|reveal|name|delay|done shows the panel with the PIN revealed or the focus
             // on the delay stepper or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
                 settings.open(if what == "dim" {
@@ -377,6 +406,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     }
                     "delay" => {
                         press(event::Key::Down);
+                    }
+                    "name" => {
+                        press(event::Key::Down);
+                        press(event::Key::Ok);
+                        settings.type_text("s");
                     }
                     "done" => {
                         press(event::Key::Down);
@@ -588,6 +622,8 @@ fn draw_settings(
                 _ => settings_draw::Link::Connected,
             },
             player: &view.player,
+            draft: settings.draft(),
+            saved: settings.saved_note(now),
             delay_ms: settings.delay(),
             palette: &view.palette,
         },
@@ -598,17 +634,33 @@ fn draw_settings(
 fn settings_act(
     act: Act,
     dock: &mut Dock,
+    control: &mut Control,
     pin_answer: &mut Option<std::sync::mpsc::Receiver<Option<String>>>,
-    daemon: &str,
+    (daemon, sdl): (&str, ffi::Sdl),
     now: Instant,
 ) {
+    // SAFETY: SDL is initialised for the life of the loop; these two calls only toggle text input.
+    let keyboard = |on: bool| unsafe {
+        if on {
+            (sdl.SDL_StartTextInput)();
+        } else {
+            (sdl.SDL_StopTextInput)();
+        }
+    };
     match act {
         Act::Nothing => {}
         Act::ReadPin => *pin_answer = Some(control::read_pin(daemon.to_owned())),
         Act::TimedOut => {}
+        Act::StartText => keyboard(true),
+        Act::StopText => keyboard(false),
+        Act::SaveName(name) => {
+            keyboard(false);
+            control.set_name(name);
+        }
         Act::Closed => {
             // A PIN still on its way belongs to the session that asked: it dies with it.
             *pin_answer = None;
+            keyboard(false);
             dock.show_settings(now);
         }
     }

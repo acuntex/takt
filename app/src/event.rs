@@ -14,6 +14,11 @@ const WINDOW: u32 = 0x200;
 /// Where a window event names what happened; before any field that webOS may have added.
 const WINDOW_EVENT_AT: usize = 12;
 const KEY_DOWN: u32 = 0x300;
+const TEXT_INPUT: u32 = 0x303;
+/// Where a text input event's NUL-ended UTF-8 starts (after type, timestamp and window id). Not
+/// measured on the TV yet: like the window event byte, it sits before anything webOS may add.
+const TEXT_AT: usize = 12;
+const TEXT_LEN: usize = 32;
 const MOUSE_MOTION: u32 = 0x400;
 const MOUSE_DOWN: u32 = 0x401;
 const MOUSE_UP: u32 = 0x402;
@@ -24,6 +29,8 @@ const ESCAPE: i32 = 41;
 pub enum Input {
     Quit,
     Key(i32),
+    /// Typed characters from the TV keyboard: UTF-8, NUL-ended unless it fills the buffer.
+    Text([u8; TEXT_LEN]),
     Window(Window),
     /// The pointer moved to this point, in screen pixels.
     Motion {
@@ -66,11 +73,22 @@ fn window(event: u8) -> Option<Window> {
     }
 }
 
+/// The typed text of a text input event; empty if it is not valid UTF-8.
+pub fn text_of(buffer: &[u8; TEXT_LEN]) -> &str {
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(TEXT_LEN);
+    std::str::from_utf8(&buffer[..end]).unwrap_or("")
+}
+
 pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
     let word = |at: usize| [raw[at], raw[at + 1], raw[at + 2], raw[at + 3]];
     match u32::from_ne_bytes(word(0)) {
         QUIT => Some(Input::Quit),
         KEY_DOWN => Some(Input::Key(i32::from_ne_bytes(word(scancode_at)))),
+        TEXT_INPUT => {
+            let mut text = [0; TEXT_LEN];
+            text.copy_from_slice(&raw[TEXT_AT..TEXT_AT + TEXT_LEN]);
+            Some(Input::Text(text))
+        }
         WINDOW => window(raw[WINDOW_EVENT_AT]).map(Input::Window),
         // A mouse event has the same extra field as a key event: where the key's scancode sits, the
         // button byte sits, and x and y follow after it.
@@ -103,6 +121,8 @@ pub enum Key {
     Pause,
     Next,
     Prev,
+    /// Deletes the last typed character; only the TV keyboard or an attached one sends it.
+    Backspace,
 }
 
 /// The webOS remote's scancodes, as measured on the TV, plus SDL's media keys for other remotes.
@@ -118,6 +138,7 @@ pub fn key(scancode: i32) -> Option<Key> {
         72 => Key::Pause,
         258 => Key::Next,
         259 => Key::Prev,
+        42 => Key::Backspace,
         _ => return None,
     })
 }
@@ -132,9 +153,10 @@ pub fn wakes(input: Input) -> Option<bool> {
         Input::Press { .. } | Input::Release { .. } => Some(false),
         Input::Key(code) => match key(code)? {
             Key::Left | Key::Right | Key::Up | Key::Down => Some(true),
-            Key::Ok | Key::Back => Some(false),
+            Key::Ok | Key::Back | Key::Backspace => Some(false),
             Key::Play | Key::Pause | Key::Next | Key::Prev => None,
         },
+        Input::Text(_) => Some(false),
         Input::Quit | Input::Window(_) => None,
     }
 }
@@ -177,6 +199,39 @@ mod tests {
             raw[at..at + 4].copy_from_slice(&value.to_ne_bytes());
         }
         raw
+    }
+
+    #[test]
+    fn typed_text_is_the_nul_ended_utf8_at_offset_12() {
+        let mut bytes = raw(0x303, None);
+        let text = "\u{e4}b".as_bytes();
+        bytes[12..12 + text.len()].copy_from_slice(text);
+        let Some(Input::Text(buffer)) = decode(&bytes, 20) else {
+            panic!("no text input");
+        };
+        assert_eq!(text_of(&buffer), "\u{e4}b");
+        let full = {
+            let mut b = raw(0x303, None);
+            b[12..44].fill(b'x');
+            b
+        };
+        let Some(Input::Text(buffer)) = decode(&full, 20) else {
+            panic!("no text input");
+        };
+        assert_eq!(text_of(&buffer).len(), 32, "no NUL: all 32 bytes");
+        let mut broken = raw(0x303, None);
+        broken[12] = 0xff;
+        let Some(Input::Text(buffer)) = decode(&broken, 20) else {
+            panic!("no text input");
+        };
+        assert_eq!(text_of(&buffer), "", "invalid UTF-8 is dropped");
+    }
+
+    #[test]
+    fn backspace_is_a_key_and_text_does_not_wake_the_screen_by_itself() {
+        assert_eq!(super::key(42), Some(Key::Backspace));
+        assert_eq!(wakes(Input::Key(42)), Some(false));
+        assert_eq!(wakes(Input::Text([0; 32])), Some(false));
     }
 
     #[test]
