@@ -1,0 +1,16 @@
+# Settings for `cargo mutants` in the app, used by the CI job and by a local run alike.
+#
+# A surviving mutant is a test gap or an exemption with a reason, never a number to accept. The app
+# is tested where it holds logic: timing, state machines, parsing, geometry. The modules below turn
+# that into pixels through SDL, FreeType or GL; a mutant there changes how something looks, which no
+# unit test can pin, so they are left out as a whole.
+exclude_globs = [
+  "src/main.rs",          # wiring of SDL and the frame loop
+  "src/ffi.rs",           # dynamically loaded C API
+  "src/text.rs",          # FreeType through SDL_ttf
+  "src/art.rs",           # generated textures
+  "src/shapes.rs",        # generated icon and shape textures
+  "src/scene.rs",         # draws the playing screen through the renderer
+  "src/draw.rs",          # the GL renderer
+  "src/*_draw.rs",        # the dock, Settings and volume chip drawings
+]

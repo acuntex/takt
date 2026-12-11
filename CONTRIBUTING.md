@@ -37,6 +37,18 @@ The ARMv7 cross-build runs in CI (`arm`). The `build-ipk.sh` packaging step stay
 and the Channel check stay local too and happen only after asking, because they touch the TV. The
 device check and the release follow [`docs/release-process.md`](docs/release-process.md).
 
+### Mutation testing
+
+`mutants (diff)` runs [cargo-mutants](https://mutants.rs) over the lines a pull request changes in
+`daemon/` and `app/`. A mutant that survives means no test fails when that line is changed: add the
+test. A mutant that cannot change behaviour is exempted in `daemon/.cargo/mutants.toml` or
+`app/.cargo/mutants.toml` with the reason written next to it; never accept a survivor as a number.
+Locally:
+`cd daemon && cargo mutants --in-place --in-diff <(git diff --relative=daemon origin/main...)`
+(`--in-place` because the daemon embeds `../web`). Weekly and on demand, `Mutants` also sweeps both
+crates in shards; it reports and does not gate. The app's drawing modules are left out as a whole
+(`app/.cargo/mutants.toml`): a mutant there changes a look, not logic.
+
 ## What does not happen here
 
 - No deploy, reboot or volume change while someone is watching TV — ask first.
