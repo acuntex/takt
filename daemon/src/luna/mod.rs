@@ -9,8 +9,8 @@
 //! Worker API: `AudioBackend::{set_muted,subscribe}`,
 //! `TvPowerBackend::register_screen_saver_veto`, `LunaWorker::ensure_ui_foreground`,
 //! `LunaWorker::foreground_app` and `LunaWorker::subscribe_foreground` are the public operations.
-//! Commands carry a synchronous acknowledgement channel. Set calls acknowledge LS2 submission;
-//! subscription/veto calls acknowledge the first accepted service reply (including one root→master
+//! Commands carry a synchronous acknowledgement channel. `setMuted` acknowledges the service reply,
+//! so a refusal or a missing reply is an error; subscription/veto calls acknowledge the first accepted service reply (including one root→master
 //! volume fallback), so setup errors propagate instead of being mistaken for a live subscription.
 //! Auto-open acknowledges only after the launch was verified in the foreground (at most one
 //! relaunch) or when its request deadline elapsed.
@@ -340,7 +340,7 @@ unsafe fn lscall_with(
 /// Issues a one-shot call on the current (glib worker) thread.
 ///
 /// `LSCallOneReply` is used when the library exports it; otherwise the plain `LSCall` is already
-/// one-shot for a payload without `subscribe`, which is all the foreground query needs.
+/// one-shot for a payload without `subscribe`, which is all the foreground query and `setMuted` need.
 unsafe fn lscall_one_reply(
     uri: &str,
     payload: &str,
