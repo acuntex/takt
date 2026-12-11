@@ -73,6 +73,23 @@ impl Look {
     }
 }
 
+/// The black overlay's alpha a layer dimmer (that wants `layer_dim`) adds on top of what idle's own
+/// overlay already darkened, over a state already at `own`: stacked, the two reach `layer_dim`
+/// exactly and never dip below the idle dimmer.
+pub fn extra_overlay(layer_dim: f32, look: &Look, own: f32) -> f32 {
+    let wanted = Look {
+        dim: layer_dim,
+        ..Look::REST
+    }
+    .overlay(own);
+    let done = look.overlay(own);
+    if wanted <= done {
+        0.0
+    } else {
+        (wanted - done) / (1.0 - done)
+    }
+}
+
 pub struct Idle {
     last_input: Instant,
     /// When idle began; `None` while awake.
@@ -105,6 +122,19 @@ impl Idle {
         self.since = None;
         self.waking = Some((now, from));
         true
+    }
+
+    /// A layer is open (Settings): it counts as activity and idle does not start, and nothing
+    /// returns from idle because it is not idle.
+    pub fn hold(&mut self, now: Instant) {
+        self.last_input = now;
+    }
+
+    /// Goes straight into idle now, as when a layer closes itself after its own timeout.
+    pub fn start(&mut self, now: Instant) {
+        self.last_input = now;
+        self.since = Some(now);
+        self.waking = None;
     }
 
     /// Time passing: begins idle after 30 s without input while playing, 15 s otherwise.
@@ -188,6 +218,50 @@ mod tests {
 
     fn s(base: Instant, secs: f32) -> Instant {
         base + Duration::from_secs_f32(secs)
+    }
+
+    #[test]
+    fn holding_keeps_idle_from_starting_while_a_layer_is_open() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.hold(s(t0, 20.0));
+        idle.update(s(t0, 40.0), true);
+        assert!(!idle.is_idle(), "30 s count from the last hold");
+        idle.update(s(t0, 51.0), true);
+        assert!(idle.is_idle());
+    }
+
+    #[test]
+    fn starting_goes_straight_into_idle_from_now() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.start(s(t0, 5.0));
+        assert!(idle.is_idle());
+        assert_eq!(idle.look(s(t0, 5.0), true).dim, 0.0);
+        assert!((idle.look(s(t0, 7.0), true).dim - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_layer_dimmer_adds_only_what_idle_has_not_darkened_yet() {
+        let rest = Look::REST;
+        let idle_half = Look {
+            dim: 0.2,
+            ..Look::REST
+        };
+        // The layer wants 0.45 over a state that is already 0.0: the plain overlay.
+        let plain = extra_overlay(0.45, &rest, 0.0);
+        assert!((plain - 0.45).abs() < 1e-6);
+        // Idle has darkened to 0.2 already: stacked, the two reach exactly 0.45.
+        let extra = extra_overlay(0.45, &idle_half, 0.0);
+        let stacked = 1.0 - (1.0 - idle_half.overlay(0.0)) * (1.0 - extra);
+        assert!((stacked - 0.45).abs() < 1e-5, "{stacked}");
+        // Idle already darker than the layer: no dip, nothing added.
+        let dark = Look {
+            dim: 0.6,
+            ..Look::REST
+        };
+        assert_eq!(extra_overlay(0.45, &dark, 0.0), 0.0);
+        assert_eq!(extra_overlay(0.0, &rest, 0.0), 0.0);
     }
 
     #[test]
