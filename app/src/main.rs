@@ -10,6 +10,7 @@ mod empty;
 mod event;
 mod ffi;
 mod http;
+mod idle;
 mod motion;
 mod palette;
 mod pixels;
@@ -135,6 +136,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         Duration::ZERO
     };
     let mut heard = false;
+    let mut idle = idle::Idle::new(Instant::now());
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
@@ -150,7 +152,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             position_ms: view.position_ms,
             duration_ms: view.duration_ms,
         };
-        if !track {
+        idle.update(started, view.playing);
+        if !track || idle.is_idle() {
             dock.close();
         }
         if std::mem::replace(&mut last_track, view.track) != view.track {
@@ -163,6 +166,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 let input = event::decode(bytes, event::SCANCODE_AT);
                 if input.is_some_and(event::quits) {
                     return Ok(());
+                }
+                // Activity restarts the idle timer; the input that wakes an idle screen may have
+                // nothing else to do (OK, Back, a click).
+                if let Some(passes) = input.and_then(event::wakes) {
+                    if idle.touch(started, view.playing) && !passes {
+                        continue;
+                    }
                 }
                 match input {
                     Some(event::Input::Motion { x, y }) if track => {
@@ -251,7 +261,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(0);
             let at = at + Duration::from_millis(after);
-            stage.draw(&renderer, view.progress, 1.0 - dock_amount, at);
+            // TAKT_SHOT_IDLE_S=n shows the screen n seconds without input (idle after 30 or 15).
+            if let Some(secs) = std::env::var("TAKT_SHOT_IDLE_S")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+            {
+                idle = idle::Idle::new(at - Duration::from_secs_f32(secs));
+                idle.update(at, view.playing);
+            }
+            draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, at);
             draw_dock(
                 &mut dock_art,
                 &renderer,
@@ -271,7 +289,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         } else {
             (dock_amount - step).max(0.0)
         };
-        stage.draw(&renderer, view.progress, 1.0 - dock_amount, started);
+        draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, started);
         draw_dock(
             &mut dock_art,
             &renderer,
@@ -287,6 +305,41 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             eprintln!("takt-app: first frame");
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
+    }
+}
+
+/// The scene with the idle look: the cover and text block shrunk and hopping, the progress line
+/// gone, and the screen dimmed to at least the idle level.
+fn draw_scene(
+    stage: &Stage,
+    renderer: &draw::Renderer,
+    idle: &idle::Idle,
+    view: &screen::View,
+    line: f32,
+    now: Instant,
+) {
+    let look = idle.look(now, view.playing);
+    let block = (look != idle::Look::REST).then_some(draw::Block {
+        scale: look.scale,
+        dx: look.dx,
+        dy: look.dy,
+        alpha: look.alpha,
+    });
+    stage.draw(renderer, view.progress, line * look.chrome, now, block);
+    let own = match view.mode {
+        Mode::Paused => 0.22,
+        Mode::Offline => 0.55,
+        _ => 0.0,
+    };
+    let overlay = look.overlay(own);
+    if overlay > 0.0 {
+        let full = draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: draw::WIDTH as f32,
+            h: draw::HEIGHT as f32,
+        };
+        renderer.fill(full, [0.0, 0.0, 0.0, overlay]);
     }
 }
 
