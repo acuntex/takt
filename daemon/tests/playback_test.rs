@@ -37,7 +37,7 @@ use syncspin_client::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TvCall {
     Muted(bool),
-    Volume(u8),
+    ResetOutput,
 }
 
 #[derive(Clone, Default)]
@@ -60,11 +60,11 @@ impl TvControl for FakeTvControl {
         Ok(())
     }
 
-    fn set_volume(&self, volume: u8) -> Result<()> {
+    fn reset_output_volume(&self) -> Result<()> {
         self.calls
             .lock()
             .expect("fake TV lock")
-            .push(TvCall::Volume(volume));
+            .push(TvCall::ResetOutput);
         Ok(())
     }
 }
@@ -83,11 +83,11 @@ impl TvControl for FailingMuteTvControl {
         Err(anyhow!("injected mute failure"))
     }
 
-    fn set_volume(&self, volume: u8) -> Result<()> {
+    fn reset_output_volume(&self) -> Result<()> {
         self.calls
             .lock()
             .expect("failing fake TV lock")
-            .push(TvCall::Volume(volume));
+            .push(TvCall::ResetOutput);
         Ok(())
     }
 }
@@ -128,22 +128,14 @@ fn stream_clear() -> PlaybackEvent {
     }
 }
 
-/// A volume command already limited by the client's volume policy.
-fn volume_command(applied: u8) -> PlaybackEvent {
-    PlaybackEvent::Volume {
-        requested: applied,
-        applied,
-        muted: None,
-    }
+/// A volume command from Music Assistant; the level it asks for does not matter to the daemon.
+fn volume_command() -> PlaybackEvent {
+    PlaybackEvent::Volume { muted: None }
 }
 
 /// A mute command from Music Assistant.
-fn mute_command(volume: u8, muted: bool) -> PlaybackEvent {
-    PlaybackEvent::Volume {
-        requested: volume,
-        applied: volume,
-        muted: Some(muted),
-    }
+fn mute_command(muted: bool) -> PlaybackEvent {
+    PlaybackEvent::Volume { muted: Some(muted) }
 }
 
 fn track(title: &str, artist: &str, progress_ms: Option<u64>) -> PlaybackEvent {
@@ -163,7 +155,7 @@ fn start_playback(app: &mut App) {
 }
 
 #[test]
-fn stream_start_resumes_playing_and_reaffirms_the_tv_volume() {
+fn stream_start_resets_the_output_and_reports_the_mute_state() {
     let (mut app, _tv) = test_app();
     // Luna (the idle TV) establishes the authoritative volume before MA starts playback.
     assert!(!app.handle_external_volume(9, false));
@@ -178,7 +170,8 @@ fn stream_start_resumes_playing_and_reaffirms_the_tv_volume() {
         vec![
             Action::UpdateState(PlaybackState::Playing),
             Action::EnsureUiForeground,
-            Action::ReportPlayerState(9, false),
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(false),
         ]
     );
     let state = app.shared_state();
@@ -349,6 +342,8 @@ async fn resume_after_pause_reopens_the_pipeline_without_muting_the_tv() {
         vec![
             Action::UpdateState(PlaybackState::Playing),
             Action::EnsureUiForeground,
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(false),
         ]
     );
     assert!(
@@ -357,8 +352,9 @@ async fn resume_after_pause_reopens_the_pipeline_without_muting_the_tv() {
     );
     app.execute_actions(resume).await.expect("actions execute");
 
-    assert!(
-        tv.calls().is_empty(),
+    assert_eq!(
+        tv.calls(),
+        vec![TvCall::ResetOutput],
         "neither the pause nor the resume may touch the TV mute"
     );
     let state = app.shared_state();
@@ -373,7 +369,7 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
     assert!(!app.handle_external_volume(30, false));
     start_playback(&mut app);
 
-    let mute = app.handle_event(mute_command(30, true));
+    let mute = app.handle_event(mute_command(true));
     assert_eq!(
         mute,
         vec![Action::SetMuted(true)],
@@ -392,7 +388,8 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
         vec![
             Action::UpdateState(PlaybackState::Playing),
             Action::EnsureUiForeground,
-            Action::ReportPlayerState(30, true),
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(true),
         ]
     );
     assert!(
@@ -406,7 +403,8 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
         track_change,
         vec![
             Action::UpdateState(PlaybackState::Playing),
-            Action::ReportPlayerState(30, true),
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(true),
         ]
     );
     assert!(
@@ -429,7 +427,7 @@ fn a_user_mute_survives_a_pause_stop() {
     assert!(!app.handle_external_volume(30, false));
     start_playback(&mut app);
 
-    app.handle_event(mute_command(30, true));
+    app.handle_event(mute_command(true));
 
     let pause = app.handle_event(stream_end());
     assert_eq!(
@@ -449,7 +447,8 @@ fn a_user_mute_survives_a_pause_stop() {
         vec![
             Action::UpdateState(PlaybackState::Playing),
             Action::EnsureUiForeground,
-            Action::ReportPlayerState(30, true),
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(true),
         ]
     );
     assert!(
@@ -593,7 +592,8 @@ fn remote_tv_mute_is_recorded_reported_and_survives_a_stream_start() {
         start,
         vec![
             Action::UpdateState(PlaybackState::Playing),
-            Action::ReportPlayerState(30, true),
+            Action::ResetOutputVolume,
+            Action::ReportPlayerState(true),
         ],
         "the stream start re-affirms the TV's real mute state to MA"
     );
@@ -614,40 +614,6 @@ fn initial_tv_mute_survives_a_stream_start() {
     let state = state.read().expect("state lock");
     assert_eq!(state.volume, Some(20));
     assert!(state.muted);
-}
-
-#[test]
-fn a_tv_level_raised_while_paused_is_reported_unchanged_after_stream_start() {
-    // The client connected while the TV was at 20; the user then raised the TV to 70 while the
-    // player was paused. The guard limits requests, never the level the TV is really at, so the
-    // report after the resume must carry the raw 70 — not 40 (the rule's threshold) or 60 (a
-    // +20 step from the level the session was told at connect time).
-    let app = App::new(test_config(), Box::new(FakeTvControl::default()));
-    let mut app = app.with_tv_volume(20, false);
-    start_playback(&mut app);
-    app.handle_event(stream_end());
-    assert!(!app.handle_external_volume(70, false));
-
-    assert_eq!(
-        app.shared_state().read().expect("state lock").volume,
-        Some(70),
-        "the shared state keeps the TV's own level"
-    );
-
-    let resume = app.handle_event(stream_start());
-    assert_eq!(
-        resume,
-        vec![
-            Action::UpdateState(PlaybackState::Playing),
-            Action::EnsureUiForeground,
-            Action::ReportPlayerState(70, false),
-        ],
-        "the report names the raw TV level and never goes through the volume clamp"
-    );
-    assert!(
-        !resume.contains(&Action::SetVolume(70)),
-        "a TV-originated level is reported, not requested"
-    );
 }
 
 #[test]
@@ -931,72 +897,57 @@ fn color_events_store_and_clear_the_palette() {
 }
 
 #[tokio::test]
-async fn volume_and_mute_commands_reach_the_fake_tv_and_update_state() {
+async fn ma_mute_and_unmute_only_set_the_tv_mute() {
     let (mut app, tv) = test_app();
-    // Luna establishes the baseline while the TV is idle.
-    assert!(!app.handle_external_volume(9, false));
 
-    let volume_actions = app.handle_event(volume_command(0));
-    let mute_actions = app.handle_event(mute_command(0, true));
+    for muted in [true, false] {
+        let actions = app.handle_event(mute_command(muted));
+        assert_eq!(actions, vec![Action::SetMuted(muted)]);
+        app.execute_actions(actions)
+            .await
+            .expect("mute action executes");
+    }
 
-    // The client applied the volume policy and reported the level itself; the daemon only
-    // has to move the TV.
-    assert_eq!(volume_actions, vec![Action::SetVolume(0)]);
-    assert_eq!(mute_actions, vec![Action::SetMuted(true)]);
-    app.execute_actions(volume_actions)
-        .await
-        .expect("volume action executes");
-    app.execute_actions(mute_actions)
-        .await
-        .expect("mute action executes");
-    assert_eq!(tv.calls(), vec![TvCall::Volume(0), TvCall::Muted(true)]);
-    let state = app.shared_state();
-    let state = state.read().expect("state lock");
-    assert_eq!(state.volume, Some(0));
-    assert!(state.muted);
+    assert_eq!(tv.calls(), vec![TvCall::Muted(true), TvCall::Muted(false)]);
 }
 
-#[test]
-fn ma_volume_is_ignored_until_a_tv_baseline_exists() {
-    let (mut app, _tv) = test_app();
+#[tokio::test]
+async fn ma_volume_command_changes_nothing_and_is_answered() {
+    let (mut app, tv) = test_app();
 
-    // No Luna snapshot yet: the TV level is unknown, and applying a command from an invented 0
-    // would drop the TV to whatever the client clamped it to.
-    let ignored = app.handle_event(volume_command(40));
+    // Before and after the first TV snapshot alike: nothing is written, MA is answered.
+    let before = app.handle_event(volume_command());
+    assert!(!app.handle_external_volume(9, false));
+    let after = app.handle_event(volume_command());
 
-    assert!(
-        ignored.is_empty(),
-        "an unknown baseline must not be assumed to be 0"
-    );
+    assert_eq!(before, vec![Action::ReportPlayerState(false)]);
+    assert_eq!(after, vec![Action::ReportPlayerState(false)]);
+    app.execute_actions(after)
+        .await
+        .expect("report dispatch is a no-op without a connection");
+    assert!(tv.calls().is_empty());
     assert_eq!(
         app.shared_state().read().expect("state lock").volume,
-        None,
-        "ignoring the command must not change the unknown baseline"
-    );
-
-    // The first TV snapshot establishes the baseline; subsequent commands clamp against it.
-    assert!(!app.handle_external_volume(40, false));
-    let actions = app.handle_event(volume_command(60));
-
-    assert_eq!(actions, vec![Action::SetVolume(60)]);
-    assert_eq!(
-        app.shared_state().read().expect("state lock").volume,
-        Some(60)
+        Some(9)
     );
 }
 
+#[tokio::test]
+async fn a_stream_start_resets_the_output_without_any_tv_snapshot() {
+    let (mut app, tv) = test_app();
+
+    let actions = app.handle_event(stream_start());
+    assert!(actions.contains(&Action::ResetOutputVolume));
+    app.execute_actions(vec![Action::ResetOutputVolume])
+        .await
+        .expect("reset executes");
+
+    assert_eq!(tv.calls(), vec![TvCall::ResetOutput]);
+}
+
 #[test]
-fn ma_volume_zero_is_preserved() {
-    let (mut app, _tv) = test_app();
-    assert!(!app.handle_external_volume(9, false));
-
-    let actions = app.handle_event(volume_command(0));
-
-    assert_eq!(actions, vec![Action::SetVolume(0)]);
-    assert_eq!(
-        app.shared_state().read().expect("state lock").volume,
-        Some(0)
-    );
+fn music_assistant_is_told_full_volume() {
+    assert_eq!(app::MA_VOLUME, 100);
 }
 
 #[test]
@@ -1004,7 +955,7 @@ fn ma_mute_is_applied_and_updates_the_mute_state() {
     let (mut app, _tv) = test_app();
     assert!(!app.handle_external_volume(30, false));
 
-    let actions = app.handle_event(mute_command(30, true));
+    let actions = app.handle_event(mute_command(true));
 
     assert_eq!(actions, vec![Action::SetMuted(true)]);
     let state = app.shared_state();
@@ -1020,7 +971,7 @@ async fn a_player_state_report_does_not_touch_the_tv() {
 
     // The report is a statement about the output, so dispatching it must not re-set the TV
     // (which would flash the volume OSD on every stream start).
-    app.execute_actions(vec![Action::ReportPlayerState(70, false)])
+    app.execute_actions(vec![Action::ReportPlayerState(false)])
         .await
         .expect("report dispatch is a no-op without a connection");
 
@@ -1041,7 +992,7 @@ async fn a_failing_tv_mute_does_not_abort_the_disconnect_cleanup() {
     // continued dispatch observable without starting real processes. The old short-circuit
     // returned before cleanup and never reached it.
     actions.insert(0, Action::SetMuted(true));
-    actions.push(Action::SetVolume(19));
+    actions.push(Action::ResetOutputVolume);
 
     let error = app
         .execute_actions(actions)
@@ -1051,7 +1002,7 @@ async fn a_failing_tv_mute_does_not_abort_the_disconnect_cleanup() {
     assert!(error.to_string().contains("injected mute failure"));
     assert_eq!(
         calls.lock().expect("failing fake TV lock").as_slice(),
-        &[TvCall::Muted(true), TvCall::Volume(19)]
+        &[TvCall::Muted(true), TvCall::ResetOutput]
     );
     assert_eq!(
         app.shared_state().read().expect("state lock").state,
@@ -1060,15 +1011,27 @@ async fn a_failing_tv_mute_does_not_abort_the_disconnect_cleanup() {
 }
 
 #[test]
-fn external_volume_updates_state_and_requests_ma_report_while_playing() {
+fn only_a_mute_change_is_sent_to_ma_while_playing() {
     let (mut app, _tv) = test_app();
+    assert!(!app.handle_external_volume(30, false));
     start_playback(&mut app);
 
-    assert!(app.handle_external_volume(63, true));
+    assert!(
+        !app.handle_external_volume(63, false),
+        "a level is not sent"
+    );
+    assert!(
+        app.handle_external_volume(63, true),
+        "a remote mute is sent"
+    );
+    assert!(
+        !app.handle_external_volume(12, true),
+        "nor is a muted level"
+    );
 
     let state = app.shared_state();
     let state = state.read().expect("state lock");
-    assert_eq!(state.volume, Some(63));
+    assert_eq!(state.volume, Some(12));
     assert!(state.muted);
 }
 
@@ -1088,7 +1051,6 @@ fn external_volume_while_idle_updates_state_without_ma_report() {
 fn external_volume_while_paused_updates_state_without_ma_report() {
     let (mut app, _tv) = test_app();
     start_playback(&mut app);
-    assert!(app.handle_external_volume(63, false));
     app.handle_event(stream_end());
 
     assert!(!app.handle_external_volume(12, true));
@@ -1109,7 +1071,7 @@ impl TvControl for PlaybackGateTvControl {
         Ok(())
     }
 
-    fn set_volume(&self, _volume: u8) -> Result<()> {
+    fn reset_output_volume(&self) -> Result<()> {
         Ok(())
     }
 
@@ -1158,7 +1120,7 @@ impl TvControl for AutoOpenTvControl {
         Ok(())
     }
 
-    fn set_volume(&self, _volume: u8) -> Result<()> {
+    fn reset_output_volume(&self) -> Result<()> {
         Ok(())
     }
 

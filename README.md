@@ -72,14 +72,15 @@ answer, the app offers a single reboot. Takt is also listed in the central
 
 - Plays through the TV's speakers; the remote pauses, skips and changes the volume.
 - Moves the cover with the bass and the kick, with a live spectrum band under it.
-- Reports volume and mute changes back to Music Assistant, so both sliders agree.
+- Leaves the volume to the TV. Music Assistant shows 100 and its slider changes nothing; mute works
+  from both sides.
 - Pauses when you leave the app for another one; the Home overlay alone does not pause.
 - Keeps the screensaver and the panel off while the daemon runs.
 - Keeps several players in sync, with the audio delay row to trim the rest.
 - Finds the server over mDNS if the configured address stops answering at the next start or
   connection rebuild.
 
-The details — the volume guard, the PulseAudio curve, the leave rule, `output_delay_ms` — are in
+The details — volume and mute, the leave rule, `output_delay_ms` — are in
 [`docs/behaviour.md`](docs/behaviour.md).
 
 ## What may break

@@ -5,8 +5,8 @@
 //! dedicated Luna worker, while tests use an in-memory fake and never load LS2.
 //!
 //! Subscription callbacks deliver external TV volume/mute changes regardless of playback state, so
-//! the initial idle snapshot can seed the safety baseline. Reporting those changes to Music
-//! Assistant is gated by the App, which only forwards them while `Playing`.
+//! the UI shows the TV level from the start. The App decides what to report to Music Assistant:
+//! only mute changes, and only while `Playing`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,7 +82,6 @@ pub type VolumeCallback = Box<dyn Fn(u8, bool) + Send + 'static>;
 
 /// Small transport seam implemented by the Luna worker and by hermetic test fakes.
 pub trait AudioBackend: Send + Sync {
-    fn set_volume(&self, volume: u8) -> Result<()>;
     fn set_muted(&self, muted: bool) -> Result<()>;
     fn subscribe(&self, callback: VolumeCallback) -> Result<()>;
 }
@@ -130,17 +129,15 @@ pub fn should_log_poll_failure(failures: u32) -> bool {
 
 /// Pure TV-audio state machine.
 ///
-/// Local writes are kept in a small per-dimension history so several own writes (and a late poll
-/// that read an earlier value) are all treated as echoes inside the window. Subscription events
+/// The daemon writes only the TV mute. Own mute writes are kept in a small history so their
+/// subscription or poll snapshots are treated as echoes inside the window. Subscription events
 /// update the last known TV state and are delivered even while paused or idle; the App decides
-/// whether to report them to Music Assistant. Volume and mute echoes are filtered independently so
-/// an external mute/unmute is never swallowed by a matching volume echo. An unmute event carries
-/// the volume restored by the TV in the same callback.
+/// what to report to Music Assistant. An external mute/unmute is never swallowed by the level
+/// that comes with it.
 #[derive(Debug, Default)]
 pub struct AudioState {
     last_volume: Option<u8>,
     muted: bool,
-    volume_echoes: Vec<Echo<u8>>,
     mute_echoes: Vec<Echo<bool>>,
 }
 
@@ -148,11 +145,6 @@ impl AudioState {
     /// Compatibility no-op: external events are no longer gated here. The App suppresses MA
     /// reporting while not playing.
     pub fn set_playing(&mut self, _playing: bool) {}
-
-    pub fn local_volume(&mut self, volume: u8, now: Duration) {
-        self.last_volume = Some(volume);
-        record_echo(&mut self.volume_echoes, volume, now);
-    }
 
     pub fn local_muted(&mut self, muted: bool, now: Duration) {
         self.muted = muted;
@@ -162,24 +154,15 @@ impl AudioState {
     /// Returns the external event to deliver, or `None` for an echo or an unchanged snapshot.
     /// Delivery is independent of playback state; the App gates MA reporting.
     pub fn external_event(&mut self, volume: u8, muted: bool, now: Duration) -> Option<(u8, bool)> {
-        prune_echoes(&mut self.volume_echoes, now);
         prune_echoes(&mut self.mute_echoes, now);
 
-        let volume_echo = self
-            .volume_echoes
-            .iter()
-            .any(|echo| echo.matches(volume, now));
         let mute_echo = self.mute_echoes.iter().any(|echo| echo.matches(muted, now));
 
         // A mute subscription snapshot also carries the current volume. If that snapshot merely
-        // acknowledges our mute, its unchanged (or initially unknown) level is not a new external
-        // volume event. A genuinely different level is still reported.
-        let volume_is_mute_snapshot = mute_echo
-            && self
-                .last_volume
-                .is_none_or(|last_volume| last_volume == volume);
-        let volume_changed = self.last_volume != Some(volume);
-        let external_volume = volume_changed && !volume_echo && !volume_is_mute_snapshot;
+        // acknowledges our mute, an initially unknown level is not a new external volume event.
+        // A genuinely different level is still reported.
+        let volume_is_mute_snapshot = mute_echo && self.last_volume.is_none();
+        let external_volume = self.last_volume != Some(volume) && !volume_is_mute_snapshot;
         let external_mute = !mute_echo && muted != self.muted;
         let external = external_volume || external_mute;
 
@@ -192,7 +175,6 @@ impl AudioState {
 
 /// Backend-independent productive audio API.
 ///
-/// `set_muted(false)` sends unmute first and then restores the last known level with `set_volume`.
 /// The clock is injectable; production uses a monotonic [`Instant`] and tests use explicit time.
 pub struct Audio<B: AudioBackend> {
     backend: B,
@@ -224,7 +206,7 @@ impl<B: AudioBackend> Audio<B> {
     }
 
     /// Subscribes to TV volume/mute snapshots. External changes reach `callback` in every playback
-    /// state so the App can keep its safety baseline current; the App gates MA reporting.
+    /// state so the App can keep the shown TV level current; the App gates MA reporting.
     pub fn subscribe(&self, callback: impl Fn(u8, bool) + Send + 'static) -> Result<()> {
         let state = Arc::clone(&self.state);
         let clock = Arc::clone(&self.clock);
@@ -239,36 +221,12 @@ impl<B: AudioBackend> Audio<B> {
         }))
     }
 
-    /// Writes TV-master volume (0–100) and records the value used for echo suppression.
-    pub fn set_volume(&self, volume: u8) -> Result<()> {
-        if volume > 100 {
-            bail!("volume {volume} out of range (0-100)");
-        }
-        // Record intent before the backend can synchronously produce a subscription/poll echo.
-        // A later observed snapshot repairs state if the backend write fails.
+    /// Writes TV mute. The TV keeps its own volume level across mute and unmute.
+    pub fn set_muted(&self, muted: bool) -> Result<()> {
         self.state
             .lock()
             .expect("audio state lock poisoned")
-            .local_volume(volume, (self.clock)());
-        self.backend.set_volume(volume)
-    }
-
-    /// Writes TV mute. Unmute restores the last known level after the unmute call succeeds.
-    pub fn set_muted(&self, muted: bool) -> Result<()> {
-        let restore = {
-            let mut state = self.state.lock().expect("audio state lock poisoned");
-            state.local_muted(muted, (self.clock)());
-            (!muted).then_some(state.last_volume).flatten()
-        };
-        self.backend.set_muted(muted)?;
-
-        if let Some(volume) = restore {
-            self.state
-                .lock()
-                .expect("audio state lock poisoned")
-                .local_volume(volume, (self.clock)());
-            self.backend.set_volume(volume)?;
-        }
-        Ok(())
+            .local_muted(muted, (self.clock)());
+        self.backend.set_muted(muted)
     }
 }

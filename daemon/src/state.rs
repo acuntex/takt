@@ -79,9 +79,8 @@ pub struct AppState {
     /// but "paused". This says why, so the UI can show "Seeking" instead of a lie.
     pub seeking: bool,
     /// TV-master volume on the webOS 0–100 scale. `None` until the TV reports it (initial Luna
-    /// snapshot or a later external change); MA controller state is not authoritative. While it
-    /// is `None`, MA volume commands are ignored and the initial `client/state` reports the safe
-    /// volume 0.
+    /// snapshot or a later external change). Only the UI and `/api/status` use it: Takt never
+    /// writes it, and Music Assistant is told a fixed level.
     pub volume: Option<u8>,
     pub muted: bool,
     pub server: String,

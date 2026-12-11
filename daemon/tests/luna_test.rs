@@ -35,7 +35,6 @@ use tvpower::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AudioCall {
     Subscribe,
-    Volume(u8),
     Muted(bool),
 }
 
@@ -44,7 +43,6 @@ struct FakeAudioShared {
     calls: Mutex<Vec<AudioCall>>,
     callback: Mutex<Option<VolumeCallback>>,
     notify_during_writes: AtomicBool,
-    last_volume: AtomicU64,
 }
 
 #[derive(Clone, Default)]
@@ -70,21 +68,6 @@ impl AudioBackend for FakeAudioBackend {
         Ok(())
     }
 
-    fn set_volume(&self, volume: u8) -> Result<()> {
-        self.shared
-            .calls
-            .lock()
-            .expect("calls lock")
-            .push(AudioCall::Volume(volume));
-        self.shared
-            .last_volume
-            .store(volume.into(), Ordering::SeqCst);
-        if self.shared.notify_during_writes.load(Ordering::SeqCst) {
-            self.emit(volume, false);
-        }
-        Ok(())
-    }
-
     fn set_muted(&self, muted: bool) -> Result<()> {
         self.shared
             .calls
@@ -92,7 +75,7 @@ impl AudioBackend for FakeAudioBackend {
             .expect("calls lock")
             .push(AudioCall::Muted(muted));
         if self.shared.notify_during_writes.load(Ordering::SeqCst) {
-            self.emit(self.shared.last_volume.load(Ordering::SeqCst) as u8, muted);
+            self.emit(31, muted);
         }
         Ok(())
     }
@@ -149,21 +132,6 @@ fn calls(backend: &FakeAudioBackend) -> Vec<AudioCall> {
 }
 
 #[test]
-fn own_volume_echo_is_suppressed_and_unchanged_snapshots_are_not_repeated() {
-    let (audio, backend, clock, events) = playing_audio();
-    audio.set_volume(31).expect("local volume succeeds");
-
-    clock.set_ms(499);
-    backend.emit(31, false);
-    clock.set_ms(500);
-    backend.emit(31, false);
-    clock.set_ms(600);
-    backend.emit(32, false);
-
-    assert_eq!(recorded_events(&events), vec![(32, false)]);
-}
-
-#[test]
 fn echo_window_is_strictly_less_than_500_ms() {
     let echo = Echo {
         value: 31u8,
@@ -188,53 +156,6 @@ fn initial_snapshot_is_reported_and_unchanged_duplicates_are_not() {
 }
 
 #[test]
-fn an_earlier_local_write_is_still_suppressed_after_a_newer_one() {
-    let (audio, backend, clock, events) = playing_audio();
-    audio.set_volume(20).expect("first local volume succeeds");
-    clock.set_ms(100);
-    audio.set_volume(30).expect("second local volume succeeds");
-
-    // A poll that read 20 is processed after the write of 30 was recorded. It is still our echo.
-    clock.set_ms(200);
-    backend.emit(20, false);
-    clock.set_ms(300);
-    backend.emit(30, false);
-
-    assert_eq!(recorded_events(&events), Vec::<(u8, bool)>::new());
-
-    // A value that was never written is external, even in the same window.
-    clock.set_ms(400);
-    backend.emit(25, false);
-    assert_eq!(recorded_events(&events), vec![(25, false)]);
-}
-
-#[test]
-fn local_write_echoes_expire_after_the_window() {
-    let (audio, backend, clock, events) = playing_audio();
-    audio.set_volume(20).expect("local volume succeeds");
-
-    clock.set_ms(100);
-    backend.emit(30, false);
-    assert_eq!(recorded_events(&events), vec![(30, false)]);
-
-    clock.set_ms(600);
-    backend.emit(20, false);
-
-    assert_eq!(recorded_events(&events), vec![(30, false), (20, false)]);
-}
-
-#[test]
-fn a_different_volume_inside_the_echo_window_is_external() {
-    let (audio, backend, clock, events) = playing_audio();
-    audio.set_volume(31).expect("local volume succeeds");
-
-    clock.set_ms(100);
-    backend.emit(32, false);
-
-    assert_eq!(recorded_events(&events), vec![(32, false)]);
-}
-
-#[test]
 fn own_writes_record_their_echo_before_reentrant_backend_notifications() {
     let (audio, backend, _clock, events) = playing_audio();
     backend
@@ -242,7 +163,6 @@ fn own_writes_record_their_echo_before_reentrant_backend_notifications() {
         .notify_during_writes
         .store(true, Ordering::SeqCst);
 
-    audio.set_volume(31).expect("local volume succeeds");
     audio.set_muted(true).expect("local mute succeeds");
 
     assert_eq!(recorded_events(&events), Vec::<(u8, bool)>::new());
@@ -250,9 +170,7 @@ fn own_writes_record_their_echo_before_reentrant_backend_notifications() {
 
 #[test]
 fn external_mute_and_unmute_are_reported_separately_with_the_tv_level() {
-    let (audio, backend, clock, events) = playing_audio();
-    audio.set_volume(44).expect("local volume succeeds");
-
+    let (_audio, backend, clock, events) = playing_audio();
     clock.set_ms(600);
     backend.emit(44, true);
     clock.set_ms(700);
@@ -267,7 +185,7 @@ fn external_events_are_delivered_while_paused_and_idle() {
     audio.set_playing(false);
     clock.set_ms(1_000);
 
-    // The backend still delivers the initial/idle snapshot so the App can learn the TV volume.
+    // The backend still delivers the initial/idle snapshot so the App can show the TV volume.
     backend.emit(72, true);
     assert_eq!(recorded_events(&events), vec![(72, true)]);
 
@@ -277,7 +195,7 @@ fn external_events_are_delivered_while_paused_and_idle() {
 }
 
 #[test]
-fn idle_external_volume_event_is_delivered_for_the_safety_baseline() {
+fn idle_external_volume_event_is_delivered() {
     let (audio, backend, clock, events) = playing_audio();
     audio.set_playing(false);
     clock.set_ms(1_000);
@@ -288,9 +206,10 @@ fn idle_external_volume_event_is_delivered_for_the_safety_baseline() {
 }
 
 #[test]
-fn local_unmute_restores_the_last_known_level_after_sending_unmute() {
-    let (audio, backend, _clock, _events) = playing_audio();
-    audio.set_volume(37).expect("local volume succeeds");
+fn local_unmute_only_sends_unmute() {
+    let (audio, backend, clock, _events) = playing_audio();
+    clock.set_ms(100);
+    backend.emit(37, false);
     audio.set_muted(true).expect("local mute succeeds");
 
     audio.set_muted(false).expect("local unmute succeeds");
@@ -299,10 +218,8 @@ fn local_unmute_restores_the_last_known_level_after_sending_unmute() {
         calls(&backend),
         vec![
             AudioCall::Subscribe,
-            AudioCall::Volume(37),
             AudioCall::Muted(true),
             AudioCall::Muted(false),
-            AudioCall::Volume(37),
         ]
     );
 }
@@ -317,15 +234,6 @@ fn local_mute_does_not_rewrite_the_volume() {
         calls(&backend),
         vec![AudioCall::Subscribe, AudioCall::Muted(true)]
     );
-}
-
-#[test]
-fn out_of_range_volume_is_rejected_without_touching_the_backend() {
-    let (audio, backend, _clock, _events) = playing_audio();
-
-    assert!(audio.set_volume(101).is_err());
-
-    assert_eq!(calls(&backend), vec![AudioCall::Subscribe]);
 }
 
 #[derive(Clone, Default)]

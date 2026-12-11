@@ -18,7 +18,7 @@ export MA_WS_URL=ws://<music-assistant-host>:8095/ws
 export MA_TOKEN_FILE=<token-file>   # local 0600 file holding the token
 node scripts/ma/ma.mjs players
 node scripts/ma/ma.mjs call players/cmd/play '{"player_id":"<player-id>"}'
-node scripts/ma/ma.mjs call players/cmd/volume_set '{"player_id":"<player-id>","volume_level":40}'
+node scripts/ma/ma.mjs call players/cmd/pause '{"player_id":"<player-id>"}'
 ```
 
 `ma.mjs` authenticates, sends one command and prints the JSON answer. `MA_WS_URL` and
@@ -50,8 +50,8 @@ instead of a fixed tool list:
   confuse it with the soundbar or with other Sendspin players in the list.
 - After a pause the player may report `state: "idle"` in `players/all` while the daemon already
   shows `paused`; both mean "not playing". Do not treat `idle` as an error.
-- Volume: 40 is the safe test level. The daemon clamps any jump above 40 to +20 per command and
-  reports the applied value, so MA's `volume_level` can differ by one step from what you sent.
+- Volume: Takt is always 100 in MA and `volume_set` changes nothing on the TV. Loudness is the TV's
+  own volume.
 - A new Sendspin client may need its public key approved once in the MA UI (guest/sentinel role).
   Check `players/all` for a fresh player instead of assuming the TV is broken.
 - When testing leave-to-another-app, put the TV back where the user had it and restore the volume

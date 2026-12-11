@@ -25,15 +25,15 @@ use luna::audio::{next_subscription_retry_delay, Audio, SUBSCRIPTION_RETRY_INITI
 use luna::autoopen::APP_ID;
 use luna::tvpower::{TvPower, VETO_RENEWAL_INTERVAL};
 use luna::LunaWorker;
-use pulse::{PulseSink, PulseVolume};
+use pulse::PulseSink;
 use tokio::sync::mpsc;
 use visual::{AudioVisual, SharedAudioVisual};
 use watchdog::Watchdog;
 
 const DEFAULT_CONFIG_PATH: &str = "/media/internal/takt.json";
 
-/// How long startup waits for the initial Luna volume snapshot before connecting with the safe
-/// volume 0. A late snapshot still corrects the state through the normal event path.
+/// How long startup waits for the initial Luna volume snapshot, so the first `client/state` can
+/// carry the TV's mute state. A late snapshot still arrives through the normal event path.
 const INITIAL_VOLUME_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Fallback used when LS2/glib is unavailable (for example on a development host).
@@ -45,8 +45,8 @@ impl TvControl for LoggingTvControl {
         Ok(())
     }
 
-    fn set_volume(&self, volume: u8) -> Result<()> {
-        println!("[takt] TV volume -> {volume} (logging fallback; Luna unavailable)");
+    fn reset_output_volume(&self) -> Result<()> {
+        println!("[takt] output volume -> 100% (logging fallback; Luna unavailable)");
         Ok(())
     }
 
@@ -61,7 +61,7 @@ impl TvControl for LoggingTvControl {
 /// TV-control facade over the backend-independent `Audio` state machine and Luna worker backend.
 struct LunaTvControl {
     audio: Arc<Audio<LunaWorker>>,
-    pulse: PulseVolume,
+    pulse: Arc<PulseSink>,
     luna: LunaWorker,
 }
 
@@ -70,14 +70,16 @@ impl TvControl for LunaTvControl {
         self.audio.set_muted(muted)
     }
 
-    fn set_volume(&self, volume: u8) -> Result<()> {
-        // The TV master drives the OSD and MA's logical value; the PulseAudio sink is the
-        // audible level on this output path. A sink failure is logged by the writer task and must
-        // not fail the TV action, which would disconnect playback.
-        if let Err(error) = self.pulse.set_volume(volume) {
-            eprintln!("[takt] pulse sink queue failed: {error:#}");
-        }
-        self.audio.set_volume(volume)
+    fn reset_output_volume(&self) -> Result<()> {
+        // `pactl` runs on a blocking worker. A sink failure is only logged: failing the action
+        // would hold back the report to MA, and playback does not depend on it.
+        let pulse = Arc::clone(&self.pulse);
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = pulse.set_full() {
+                eprintln!("[takt] pulse sink reset failed: {error:#}");
+            }
+        });
+        Ok(())
     }
 
     fn set_playing(&self, playing: bool) -> Result<()> {
@@ -96,7 +98,6 @@ type TvSetup = (
     Box<dyn TvControl>,
     Option<tokio::sync::mpsc::UnboundedReceiver<(u8, bool)>>,
     Option<Arc<TvPower<LunaWorker>>>,
-    Option<PulseVolume>,
 );
 
 /// Keeps one `getForegroundAppInfo` subscription armed for the daemon's lifetime.
@@ -186,7 +187,7 @@ async fn main() -> Result<()> {
 
     let mut foreground_cache = None;
     let mut foreground_events = None;
-    let (tv, mut volume_events, tv_power, pulse_volume): TvSetup = match LunaWorker::start() {
+    let (tv, mut volume_events, tv_power): TvSetup = match LunaWorker::start() {
         Ok(worker) => {
             let audio = Arc::new(Audio::new(worker.clone()));
             // The TV control keeps its own worker handle for auto-open; the same thread and
@@ -203,30 +204,20 @@ async fn main() -> Result<()> {
             let (events_sender, events_receiver) = mpsc::unbounded_channel();
             foreground_events = Some(events_receiver);
             spawn_foreground_subscription(worker.clone(), events_sender);
-            // A single writer task owns the sink. MA commands and external TV events both queue
-            // here, so an older event can never overwrite a newer command. `pactl` runs on a
-            // blocking worker, never on the LS2/glib thread.
-            let pulse = Arc::new(PulseSink::from_env());
-            let pulse_volume = PulseVolume::spawn(pulse);
             let (volume_sender, volume_receiver) = tokio::sync::mpsc::unbounded_channel();
             // Never block Tokio startup on LS2 setup, and retry only until the first successful
             // subscription. The worker keeps at most one live VolumeContext.
             let subscribe_audio = Arc::clone(&audio);
-            let subscribe_pulse = pulse_volume.clone();
             tokio::spawn(async move {
                 let mut delay = SUBSCRIPTION_RETRY_INITIAL;
                 loop {
                     let audio = Arc::clone(&subscribe_audio);
                     let sender = volume_sender.clone();
-                    let pulse_volume = subscribe_pulse.clone();
                     let result = tokio::task::spawn_blocking(move || {
                         audio.subscribe(move |volume, muted| {
                             println!(
                                 "[takt] external TV volume event volume={volume} muted={muted}"
                             );
-                            if let Err(error) = pulse_volume.set_volume(volume) {
-                                eprintln!("[takt] pulse sink queue failed: {error:#}");
-                            }
                             let _ = sender.send((volume, muted));
                         })
                     })
@@ -257,23 +248,22 @@ async fn main() -> Result<()> {
             (
                 Box::new(LunaTvControl {
                     audio,
-                    pulse: pulse_volume.clone(),
+                    pulse: Arc::new(PulseSink::from_env()),
                     luna,
                 }),
                 volume_events,
                 Some(power),
-                Some(pulse_volume),
             )
         }
         Err(error) => {
             eprintln!("[takt] Luna unavailable; using logging TV control: {error:#}");
-            (Box::new(LoggingTvControl), None, None, None)
+            (Box::new(LoggingTvControl), None, None)
         }
     };
 
     // Luna's volume subscription is asynchronous. Wait briefly for its first snapshot so the
-    // initial `client/state` can advertise the real TV volume; without one, connect with the safe
-    // volume 0 and let later events correct it.
+    // initial `client/state` can carry the TV's mute state; without one, connect unmuted and let
+    // later events correct it.
     let initial_volume = match volume_events.take() {
         Some(mut receiver) => {
             match tokio::time::timeout(INITIAL_VOLUME_TIMEOUT, receiver.recv()).await {
@@ -288,7 +278,7 @@ async fn main() -> Result<()> {
                 }
                 Err(_) => {
                     eprintln!(
-                        "[takt] no initial TV volume within {}s; using safe volume 0",
+                        "[takt] no initial TV volume within {}s",
                         INITIAL_VOLUME_TIMEOUT.as_secs()
                     );
                     volume_events = Some(receiver);
@@ -298,17 +288,6 @@ async fn main() -> Result<()> {
         }
         None => None,
     };
-
-    // If the TV snapshot never arrived, MA is told the safe value 0. Apply that to the audible path
-    // too so the advertised state and the sound match; a late snapshot corrects both.
-    if initial_volume.is_none() {
-        if let Some(pulse) = &pulse_volume {
-            match pulse.set_volume(0) {
-                Ok(()) => println!("[takt] no initial TV volume; PulseAudio sink set to 0%"),
-                Err(error) => eprintln!("[takt] pulse sink queue failed: {error:#}"),
-            }
-        }
-    }
 
     if let Some(power) = tv_power {
         tokio::spawn(async move {
