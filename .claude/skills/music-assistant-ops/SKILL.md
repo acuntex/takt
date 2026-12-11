@@ -18,7 +18,7 @@ export MA_WS_URL=ws://<music-assistant-host>:8095/ws
 export MA_TOKEN_FILE=<token-file>   # local 0600 file holding the token
 node scripts/ma/ma.mjs players
 node scripts/ma/ma.mjs call players/cmd/play '{"player_id":"<player-id>"}'
-node scripts/ma/ma.mjs call players/cmd/volume_set '{"player_id":"<player-id>","volume_level":40}'
+node scripts/ma/ma.mjs call players/cmd/pause '{"player_id":"<player-id>"}'
 ```
 
 `ma.mjs` authenticates, sends one command and prints the JSON answer. `MA_WS_URL` and

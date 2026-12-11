@@ -783,7 +783,7 @@ impl App {
                     let actions = self.handle_event(event);
                     let report = report_from_actions(&actions);
                     // The report describes the output, so it goes out only after every action of
-                    // this event (TV volume/mute, sink restart/flush/stop) succeeded.
+                    // this event (TV mute, sink restart/flush/stop) succeeded.
                     if let Err(error) = self.execute_actions(actions).await {
                         eprintln!(
                             "[takt] action dispatch failed: {error:#}; not reporting the new \
@@ -958,7 +958,7 @@ pub(crate) fn disconnect_is_error(since: Instant, now: Instant) -> bool {
 /// Extracts the MA correction from an action list, if the event produced one.
 ///
 /// `execute_actions` ignores [`Action::ReportPlayerState`]; the run loop sends the value once the
-/// whole action list (TV volume/mute, sink restart/flush/stop) succeeded, so a failed TV call is
+/// whole action list (TV mute, sink restart/flush/stop) succeeded, so a failed TV call is
 /// never followed by a report that claims it worked.
 pub(crate) fn report_from_actions(actions: &[Action]) -> Option<bool> {
     actions.iter().find_map(|action| match action {
