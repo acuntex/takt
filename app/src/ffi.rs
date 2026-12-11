@@ -64,6 +64,7 @@ api!(Ttf, "libSDL2_ttf-2.0.so.0",
     TTF_OpenFont(*const c_char, c_int) -> *mut c_void;
     TTF_OpenFontRW(*mut c_void, c_int, c_int) -> *mut c_void;
     TTF_CloseFont(*mut c_void);
+    TTF_SizeUTF8(*mut c_void, *const c_char, *mut c_int, *mut c_int) -> c_int;
     TTF_RenderUTF8_Blended(*mut c_void, *const c_char, Color) -> *mut Surface;
 );
 
