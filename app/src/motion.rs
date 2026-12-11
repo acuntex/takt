@@ -364,5 +364,11 @@ mod tests {
         assert_eq!(dot_pulse(680.0, 1), dot_pulse(480.0, 0), "0.2 s apart");
         assert_eq!(dot_pulse(880.0, 2), dot_pulse(480.0, 0));
         assert_eq!(dot_pulse(100.0, 2).0, 0.25, "not started yet: at rest");
+        // Half way up (a fifth of the loop) and half way down (seven tenths of it).
+        for ms in [240.0, 840.0] {
+            let (alpha, scale) = dot_pulse(ms, 0);
+            assert!((alpha - 0.625).abs() < 1e-4, "{ms}: {alpha}");
+            assert!((scale - 0.9).abs() < 1e-4, "{ms}: {scale}");
+        }
     }
 }
