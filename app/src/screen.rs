@@ -10,6 +10,9 @@ use crate::palette::Palette;
 use crate::pixels::{self, Rgba};
 use crate::status::{State, Status};
 
+/// How long a lost link must last before the screen says so.
+const LOST_GUARD: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Which empty screen Takt shows when there is no track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Empty {
@@ -23,6 +26,8 @@ pub enum Empty {
 pub enum Mode {
     Playing,
     Paused,
+    /// The link is lost and a last track is known: it stays, dimmed.
+    Offline,
     /// Takt's own background with the centre column of one `Empty`.
     Brand(Empty),
 }
@@ -88,6 +93,10 @@ pub struct Screen {
     track: u64,
     key: Option<Key>,
     revision: u64,
+    /// The daemon reported `connecting` or `error` while a track was held.
+    fault: bool,
+    /// Since when the link has been lost: the daemon is unreachable or reports a fault.
+    lost_since: Option<Instant>,
 }
 
 impl Screen {
@@ -105,6 +114,8 @@ impl Screen {
             track: 0,
             key: None,
             revision: 0,
+            fault: false,
+            lost_since: None,
         }
     }
 
@@ -115,12 +126,26 @@ impl Screen {
                 self.online = false;
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
-                self.set_image(None, None);
             }
             Event::Status(status) => self.take_status(*status, now),
             Event::Artwork { revision, image } => self.take_artwork(revision, image),
         }
-        let key = self.key();
+        let lost = !self.online || self.fault;
+        match (lost, self.lost_since) {
+            (true, None) => self.lost_since = Some(now),
+            (false, Some(_)) => self.lost_since = None,
+            _ => {}
+        }
+        self.refresh(now);
+    }
+
+    /// Time passing: the flicker guard of a lost link runs out without any event.
+    pub fn tick(&mut self, now: Instant) {
+        self.refresh(now);
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        let key = self.key(now);
         if self.key.as_ref() != Some(&key) {
             self.key = Some(key);
             self.revision += 1;
@@ -128,6 +153,17 @@ impl Screen {
     }
 
     fn take_status(&mut self, status: Status, now: Instant) {
+        // While a track is held, a daemon that says it is connecting or failing is a lost link,
+        // not a new screen: the track stays, dimmed, once the flicker guard has run out.
+        let held = self
+            .status
+            .as_ref()
+            .is_some_and(|s| matches!(s.state, State::Playing | State::Paused));
+        if held && matches!(status.state, State::Connecting | State::Error) {
+            self.fault = true;
+            return;
+        }
+        self.fault = false;
         let changed = self.status.as_ref().is_some_and(|old| {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
@@ -164,16 +200,28 @@ impl Screen {
         self.image = image;
     }
 
-    fn mode(&self) -> Mode {
-        match (&self.status, self.online) {
-            (None, _) | (_, false) => Mode::Brand(Empty::Waiting),
-            (Some(s), true) => match s.state {
-                State::Playing => Mode::Playing,
-                State::Paused => Mode::Paused,
-                State::Idle => Mode::Brand(Empty::Nothing),
-                State::Connecting => Mode::Brand(Empty::Connecting),
-                State::Error => Mode::Brand(Empty::Error),
-            },
+    fn mode(&self, now: Instant) -> Mode {
+        let Some(s) = &self.status else {
+            return Mode::Brand(Empty::Waiting);
+        };
+        let track = match s.state {
+            State::Playing => Some(Mode::Playing),
+            State::Paused => Some(Mode::Paused),
+            _ => None,
+        };
+        if let (Some(mode), Some(since)) = (track, self.lost_since) {
+            let guard = now.saturating_duration_since(since) < LOST_GUARD;
+            return if guard { mode } else { Mode::Offline };
+        }
+        if !self.online {
+            return Mode::Brand(Empty::Waiting);
+        }
+        match s.state {
+            State::Playing => Mode::Playing,
+            State::Paused => Mode::Paused,
+            State::Idle => Mode::Brand(Empty::Nothing),
+            State::Connecting => Mode::Brand(Empty::Connecting),
+            State::Error => Mode::Brand(Empty::Error),
         }
     }
 
@@ -202,11 +250,12 @@ impl Screen {
         (title, clean(&s.artist), album)
     }
 
-    fn key(&self) -> Key {
+    fn key(&self, now: Instant) -> Key {
         let (title, artist, album) = self.texts();
-        let (mode, kind) = match self.mode() {
+        let (mode, kind) = match self.mode(now) {
             Mode::Playing => (0, None),
             Mode::Paused => (1, None),
+            Mode::Offline => (3, None),
             Mode::Brand(kind) => (2, Some(kind)),
         };
         // Only the empty screens show who and where; a rename while playing is no rebuild.
@@ -229,6 +278,8 @@ impl Screen {
 
     /// The position in milliseconds now: the last status plus the time since, while playing.
     fn position(&self, now: Instant) -> Option<u64> {
+        // The position stops where the link was lost.
+        let now = self.lost_since.map_or(now, |lost| lost.min(now));
         let s = self.status.as_ref()?;
         let mut position = s.progress_ms? as f64;
         if s.state == State::Playing {
@@ -257,7 +308,7 @@ impl Screen {
         View {
             server,
             player,
-            mode: self.mode(),
+            mode: self.mode(now),
             title,
             artist,
             album,
@@ -276,7 +327,7 @@ impl Screen {
                 .status
                 .as_ref()
                 .is_some_and(|s| s.state == State::Playing)
-                && self.online,
+                && self.lost_since.is_none(),
         }
     }
 }
@@ -505,7 +556,8 @@ mod tests {
         feed(&mut screen, status("One", 0), now);
         assert!(matches!(screen.view(now).mode, Mode::Playing));
         screen.apply(Event::Offline, now);
-        assert!(matches!(screen.view(now).mode, Mode::Brand(_)));
+        let later = now + Duration::from_secs(4);
+        assert!(matches!(screen.view(later).mode, Mode::Offline));
         let mut idle = status("", 0);
         idle.state = State::Idle;
         feed(&mut screen, idle, now);
@@ -534,7 +586,85 @@ mod tests {
             assert_eq!(kind(&screen, now), want, "{state:?}");
         }
         screen.apply(Event::Offline, now);
-        assert_eq!(kind(&screen, now), Empty::Waiting, "daemon gone");
+        assert_eq!(
+            kind(&screen, now),
+            Empty::Waiting,
+            "daemon gone, no last track"
+        );
+    }
+
+    fn mode_at(screen: &Screen, now: Instant, secs: f32) -> &'static str {
+        match screen.view(now + Duration::from_secs_f32(secs)).mode {
+            Mode::Playing => "playing",
+            Mode::Paused => "paused",
+            Mode::Offline => "offline",
+            Mode::Brand(_) => "brand",
+        }
+    }
+
+    #[test]
+    fn a_lost_link_with_a_last_track_shows_offline_only_after_three_seconds() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 0), now);
+        screen.apply(Event::Offline, now);
+        assert_eq!(mode_at(&screen, now, 2.9), "playing", "the flicker guard");
+        assert_eq!(mode_at(&screen, now, 3.0), "offline");
+        let view = screen.view(now + Duration::from_secs(5));
+        assert_eq!(view.title, "One", "the last track stays");
+        assert!(!view.playing);
+        screen.apply(Event::Online, now + Duration::from_secs(6));
+        assert_eq!(mode_at(&screen, now, 6.0), "playing", "recovery is at once");
+    }
+
+    #[test]
+    fn the_daemon_reporting_connecting_or_error_after_a_track_is_offline_too() {
+        for state in [State::Connecting, State::Error] {
+            let (mut screen, now) = (Screen::new(), Instant::now());
+            feed(&mut screen, status("One", 0), now);
+            let mut s = status("", 0);
+            s.state = state;
+            s.title = None;
+            screen.apply(Event::Status(Box::new(s)), now);
+            assert_eq!(mode_at(&screen, now, 1.0), "playing", "{state:?}: guard");
+            assert_eq!(mode_at(&screen, now, 3.5), "offline", "{state:?}");
+            assert_eq!(screen.view(now).title, "One");
+            feed(&mut screen, status("One", 0), now + Duration::from_secs(4));
+            assert_eq!(mode_at(&screen, now, 4.0), "playing");
+        }
+    }
+
+    #[test]
+    fn the_revision_changes_when_the_grace_runs_out_and_the_cover_stays() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 3), now);
+        artwork(&mut screen, 3, Some(png(10)), now);
+        screen.apply(Event::Offline, now);
+        let before = screen.view(now).revision;
+        screen.tick(now + Duration::from_secs(1));
+        assert_eq!(screen.view(now).revision, before);
+        screen.tick(now + Duration::from_secs(3));
+        assert_ne!(screen.view(now).revision, before);
+        assert!(!is_sleeve(&screen, now), "the cover stays while offline");
+    }
+
+    #[test]
+    fn the_position_stops_while_the_link_is_lost() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 0), now);
+        screen.apply(Event::Offline, now + Duration::from_secs(2));
+        let at = |s: u64| screen.view(now + Duration::from_secs(s)).position_ms;
+        assert_eq!(at(2), Some(12_000));
+        assert_eq!(at(20), Some(12_000));
+    }
+
+    #[test]
+    fn an_idle_daemon_with_a_gone_link_is_waiting_at_once() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut idle = status("", 0);
+        idle.state = State::Idle;
+        feed(&mut screen, idle, now);
+        screen.apply(Event::Offline, now);
+        assert_eq!(kind(&screen, now), Empty::Waiting);
     }
 
     #[test]
@@ -572,8 +702,8 @@ mod tests {
         feed(&mut screen, s, now);
         assert_eq!(screen.view(now).revision, revision, "playing: no rebuild");
         screen.apply(Event::Offline, now);
-        let view = screen.view(now);
-        assert_eq!(kind(&screen, now), Empty::Waiting);
+        let view = screen.view(now + Duration::from_secs(4));
+        assert!(matches!(view.mode, Mode::Offline));
         assert_eq!(
             (view.server.as_str(), view.player.as_str()),
             ("192.0.2.10:8927", "Kitchen")

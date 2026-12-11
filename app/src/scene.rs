@@ -32,6 +32,10 @@ const PROGRESS: Rect = Rect {
 /// What a paused cover and the room behind it give up.
 const PAUSED_COVER: f32 = 0.62;
 const PAUSED_DIM: f32 = 0.22;
+/// The same for a lost link; the danger colour is used nowhere else.
+const OFFLINE_COVER: f32 = 0.35;
+const OFFLINE_DIM: f32 = 0.55;
+const DANGER: [u8; 3] = [232, 84, 75];
 const ROOM_TINT: f32 = 0.52;
 const GAP: f32 = 22.0;
 const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
@@ -64,6 +68,8 @@ pub struct Scene {
     tint: [u8; 3],
     vignette: Option<Texture>,
     paused: bool,
+    /// The link is lost: the last track stays, dimmed, with a danger dot.
+    offline: bool,
     shadow: Option<Part>,
     cover: Vec<Part>,
     /// Text parts with their group: 0 state line, 1 title, 2 artist, 3 album.
@@ -83,7 +89,7 @@ impl Scene {
     pub fn build(renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<Self, String> {
         match view.mode {
             Mode::Brand(kind) => Self::brand(renderer, fonts, view, kind),
-            Mode::Playing | Mode::Paused => Self::playing(renderer, fonts, view),
+            Mode::Playing | Mode::Paused | Mode::Offline => Self::playing(renderer, fonts, view),
         }
     }
 
@@ -96,6 +102,7 @@ impl Scene {
             tint: clear,
             vignette: None,
             paused: false,
+            offline: false,
             shadow: None,
             cover: Vec::new(),
             texts: Vec::new(),
@@ -228,6 +235,7 @@ impl Scene {
         let p = &view.palette;
         let mut scene = Self::empty(p.bg);
         scene.paused = matches!(view.mode, Mode::Paused);
+        scene.offline = matches!(view.mode, Mode::Offline);
         scene.track = true;
         scene.acc = p.acc;
         scene.vignette = Some(renderer.upload(&art::vignette(96, 54)));
@@ -326,7 +334,11 @@ impl Scene {
             &sans(30, &view.album),
             rgba(mix(p.text, p.bg, 0.4)),
         )?;
-        let word = if self.paused { "PAUSED" } else { "PLAYING" };
+        let word = match (self.offline, self.paused) {
+            (true, _) => "OFFLINE · RECONNECTING",
+            (_, true) => "PAUSED",
+            _ => "PLAYING",
+        };
         let state = fonts.line(Face::Sans, 32, word, rgba(p.acc))?;
 
         let mut y = COLUMN_BOTTOM;
@@ -385,7 +397,21 @@ impl Scene {
                 h: texture.height as f32,
             };
             self.texts.push((0, Part { texture, rect }));
-            if !self.paused {
+            if self.offline {
+                let mut dot = shapes::disc(18);
+                for pixel in dot.data.as_chunks_mut::<4>().0 {
+                    pixel[..3].copy_from_slice(&DANGER);
+                }
+                self.glyph = Some(Part {
+                    texture: renderer.upload(&dot),
+                    rect: Rect {
+                        x: self.glyph_at.x + 4.0,
+                        y: self.glyph_at.y + 4.0,
+                        w: 18.0,
+                        h: 18.0,
+                    },
+                });
+            } else if !self.paused {
                 self.glyph = Some(Part {
                     texture: renderer.upload(&art::triangle(26, 26, p.acc)),
                     rect: self.glyph_at,
@@ -422,10 +448,15 @@ impl Scene {
         if self.paused {
             renderer.fill(full, [0.0, 0.0, 0.0, PAUSED_DIM * alpha]);
         }
+        if self.offline {
+            renderer.fill(full, [0.0, 0.0, 0.0, OFFLINE_DIM * alpha]);
+        }
     }
 
     fn cover_alpha(&self) -> f32 {
-        if self.paused {
+        if self.offline {
+            OFFLINE_COVER
+        } else if self.paused {
             PAUSED_COVER
         } else {
             1.0
