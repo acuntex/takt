@@ -29,6 +29,38 @@ pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
     }
 }
 
+/// What a remote or keyboard key means to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+    Ok,
+    Back,
+    Play,
+    Pause,
+    Next,
+    Prev,
+}
+
+/// The webOS remote's scancodes, as measured on the TV, plus SDL's media keys for other remotes.
+pub fn key(scancode: i32) -> Option<Key> {
+    Some(match scancode {
+        79 => Key::Right,
+        80 => Key::Left,
+        81 => Key::Down,
+        82 => Key::Up,
+        40 => Key::Ok,
+        482 => Key::Back,
+        450 => Key::Play,
+        72 => Key::Pause,
+        258 => Key::Next,
+        259 => Key::Prev,
+        _ => return None,
+    })
+}
+
 pub fn quits(input: Input) -> bool {
     matches!(input, Input::Quit | Input::Key(ESCAPE | WEBOS_BACK))
 }
@@ -36,6 +68,27 @@ pub fn quits(input: Input) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proof_scancodes_map_to_keys() {
+        let keys = [
+            (79, Key::Right),
+            (80, Key::Left),
+            (81, Key::Down),
+            (82, Key::Up),
+            (40, Key::Ok),
+            (482, Key::Back),
+            (450, Key::Play),
+            (72, Key::Pause),
+            (258, Key::Next),
+            (259, Key::Prev),
+        ];
+        for (code, key) in keys {
+            assert_eq!(super::key(code), Some(key), "{code}");
+        }
+        assert_eq!(super::key(4), None);
+        assert_eq!(super::key(-1), None);
+    }
 
     fn raw(kind: u32, field: Option<(usize, i32)>) -> [u8; EVENT_SIZE] {
         let mut raw = [0; EVENT_SIZE];

@@ -163,6 +163,17 @@ http
       res.write("data: " + status() + "\n\n");
       const timer = setInterval(() => res.write("data: " + status() + "\n\n"), 1000);
       req.on("close", () => clearInterval(timer));
+    } else if (req.url === "/api/pin") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"pin":"4711"}');
+    } else if (req.url === "/api/transport" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        console.error("transport " + body);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true}');
+      });
     } else if (req.url.startsWith("/api/artwork") && current().image) {
       const { image, revision } = current();
       res.writeHead(200, {

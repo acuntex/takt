@@ -122,6 +122,27 @@ pub fn open(
     path: &str,
     timeout: Duration,
 ) -> Result<(Head, BufReader<TcpStream>), String> {
+    send(
+        addr,
+        &format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n"),
+        timeout,
+    )
+}
+
+/// Posts `json` to `path` and returns the head of the answer.
+pub fn post(addr: &str, path: &str, json: &str, timeout: Duration) -> Result<Head, String> {
+    let request = format!(
+        "POST {path} HTTP/1.0\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{json}",
+        json.len()
+    );
+    send(addr, &request, timeout).map(|(head, _)| head)
+}
+
+fn send(
+    addr: &str,
+    request: &str,
+    timeout: Duration,
+) -> Result<(Head, BufReader<TcpStream>), String> {
     let target = addr
         .to_socket_addrs()
         .map_err(|e| format!("{addr}: {e}"))?
@@ -134,7 +155,6 @@ pub fn open(
         .and_then(|()| stream.set_write_timeout(Some(timeout)))
         .map_err(|e| e.to_string())?;
     // One write, so the request leaves as one segment.
-    let request = format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -210,6 +230,27 @@ mod tests {
         assert_eq!(second.data, "one\ntwo");
         assert_eq!(sse.next().unwrap().unwrap().data, "no-space");
         assert!(sse.next().unwrap().is_none());
+    }
+
+    #[test]
+    fn post_sends_the_body_with_its_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let n = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        let head = post(&addr, "/x", r#"{"a":1}"#, Duration::from_secs(2)).unwrap();
+        assert_eq!(head.status, 200);
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /x HTTP/1.0\r\n"), "{request}");
+        assert!(request.contains("Content-Length: 7\r\n"), "{request}");
+        assert!(request.ends_with("\r\n\r\n{\"a\":1}"), "{request}");
     }
 
     #[test]

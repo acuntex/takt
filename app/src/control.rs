@@ -1,0 +1,287 @@
+//! Media keys to the daemon: `POST /api/transport` with the PIN the daemon shows on loopback.
+//!
+//! One worker thread, so a slow or dead daemon never stalls the render loop. The PIN is read again
+//! for every command and a rejected command is dropped, never retried: the daemon counts wrong PINs.
+
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
+
+use crate::event::Key;
+use crate::http;
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+/// A held key repeats; the same command inside this window counts once.
+const REPEAT: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Play,
+    Pause,
+    Next,
+    Prev,
+}
+
+impl Transport {
+    /// The word the daemon's `/api/transport` takes.
+    pub fn command(self) -> &'static str {
+        match self {
+            Transport::Play => "play",
+            Transport::Pause => "pause",
+            Transport::Next => "next",
+            Transport::Prev => "prev",
+        }
+    }
+}
+
+pub fn media(key: Key) -> Option<Transport> {
+    match key {
+        Key::Play => Some(Transport::Play),
+        Key::Pause => Some(Transport::Pause),
+        Key::Next => Some(Transport::Next),
+        Key::Prev => Some(Transport::Prev),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub struct Debounce {
+    last: [Option<Instant>; 4],
+}
+
+impl Debounce {
+    pub fn allow(&mut self, transport: Transport, now: Instant) -> bool {
+        let slot = &mut self.last[transport as usize];
+        if slot.is_some_and(|at| now.saturating_duration_since(at) < REPEAT) {
+            return false;
+        }
+        *slot = Some(now);
+        true
+    }
+}
+
+pub struct Control {
+    commands: Sender<Transport>,
+    debounce: Debounce,
+}
+
+impl Control {
+    pub fn spawn(addr: String) -> Self {
+        let (commands, received) = mpsc::channel::<Transport>();
+        std::thread::spawn(move || {
+            for transport in received {
+                if let Err(error) = run(&addr, transport, TIMEOUT) {
+                    eprintln!("takt-app: {} failed: {error}", transport.command());
+                }
+            }
+        });
+        Self {
+            commands,
+            debounce: Debounce::default(),
+        }
+    }
+
+    /// Sends the key's command if it is a media key and not a repeat; never blocks.
+    pub fn press(&mut self, key: Key, now: Instant) {
+        if let Some(transport) = media(key) {
+            if self.debounce.allow(transport, now) {
+                let _ = self.commands.send(transport);
+            }
+        }
+    }
+}
+
+/// One command: read the PIN, post. Errors name the step and the status, never the PIN.
+fn run(addr: &str, transport: Transport, timeout: Duration) -> Result<(), String> {
+    let (head, body) = http::get(addr, "/api/pin", timeout)?;
+    if head.status != 200 {
+        return Err(format!("PIN request: status {}", head.status));
+    }
+    let pin = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["pin"].as_str().map(str::to_owned))
+        .ok_or("PIN request: no PIN in the answer")?;
+    let pin = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
+    let json = format!(r#"{{"pin":{pin},"cmd":"{}"}}"#, transport.command());
+    let head = http::post(addr, "/api/transport", &json, timeout)?;
+    if head.status != 200 {
+        return Err(format!("transport: status {}", head.status));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// A loopback daemon: `answer` gets each request text and returns status and body.
+    fn daemon(
+        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut buffer = [0; 2048];
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                let (status, body) = answer(&request);
+                log.lock().unwrap().push(request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.0 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (addr, seen)
+    }
+
+    fn wait_for(seen: &Arc<Mutex<Vec<String>>>, n: usize) -> Vec<String> {
+        for _ in 0..200 {
+            if seen.lock().unwrap().len() >= n {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        seen.lock().unwrap().clone()
+    }
+
+    fn ok(request: &str) -> (u16, String) {
+        if request.starts_with("GET /api/pin") {
+            (200, r#"{"pin":"4711"}"#.to_owned())
+        } else {
+            (200, r#"{"ok":true}"#.to_owned())
+        }
+    }
+
+    #[test]
+    fn the_proof_keys_make_transport_and_others_do_not() {
+        assert_eq!(media(Key::Play), Some(Transport::Play));
+        assert_eq!(media(Key::Pause), Some(Transport::Pause));
+        assert_eq!(media(Key::Next), Some(Transport::Next));
+        assert_eq!(media(Key::Prev), Some(Transport::Prev));
+        for key in [
+            Key::Ok,
+            Key::Back,
+            Key::Left,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+        ] {
+            assert_eq!(media(key), None);
+        }
+    }
+
+    #[test]
+    fn commands_are_the_daemons_words() {
+        assert_eq!(Transport::Play.command(), "play");
+        assert_eq!(Transport::Pause.command(), "pause");
+        assert_eq!(Transport::Next.command(), "next");
+        assert_eq!(Transport::Prev.command(), "prev");
+    }
+
+    #[test]
+    fn a_repeat_within_300_ms_is_ignored_and_another_key_is_not() {
+        let (mut debounce, t0) = (Debounce::default(), Instant::now());
+        assert!(debounce.allow(Transport::Play, t0));
+        assert!(!debounce.allow(Transport::Play, t0 + Duration::from_millis(299)));
+        assert!(debounce.allow(Transport::Pause, t0 + Duration::from_millis(10)));
+        assert!(debounce.allow(Transport::Play, t0 + Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn a_command_reads_the_pin_and_posts_it() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        control.press(Key::Pause, Instant::now());
+        let requests = wait_for(&seen, 2);
+        assert!(requests[0].starts_with("GET /api/pin "), "{requests:?}");
+        assert!(
+            requests[1].starts_with("POST /api/transport "),
+            "{requests:?}"
+        );
+        assert!(
+            requests[1].contains(r#"{"pin":"4711","cmd":"pause"}"#),
+            "{requests:?}"
+        );
+        assert!(
+            requests[1].contains("Content-Length: 28\r\n"),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn the_pin_is_read_again_for_every_command() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        let t0 = Instant::now();
+        control.press(Key::Play, t0);
+        control.press(Key::Next, t0);
+        let requests = wait_for(&seen, 4);
+        let pins = requests
+            .iter()
+            .filter(|r| r.starts_with("GET /api/pin"))
+            .count();
+        assert_eq!(pins, 2, "{requests:?}");
+    }
+
+    #[test]
+    fn a_rejected_command_is_dropped_and_the_next_works() {
+        let first = Arc::new(Mutex::new(true));
+        let (addr, seen) = daemon(move |request| {
+            if request.starts_with("POST") && std::mem::take(&mut *first.lock().unwrap()) {
+                (403, r#"{"error":"missing or invalid PIN"}"#.to_owned())
+            } else {
+                ok(request)
+            }
+        });
+        let mut control = Control::spawn(addr);
+        let t0 = Instant::now();
+        control.press(Key::Play, t0);
+        control.press(Key::Pause, t0);
+        let requests = wait_for(&seen, 4);
+        let posts: Vec<_> = requests.iter().filter(|r| r.starts_with("POST")).collect();
+        assert_eq!(posts.len(), 2, "no retry of the rejected one: {requests:?}");
+        assert!(posts[1].contains(r#""cmd":"pause""#));
+    }
+
+    #[test]
+    fn a_dead_daemon_does_not_stop_the_worker() {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = free.local_addr().unwrap().to_string();
+        drop(free);
+        assert!(run(&dead, Transport::Play, TIMEOUT).is_err());
+        let (addr, seen) = daemon(ok);
+        assert!(run(&addr, Transport::Play, TIMEOUT).is_ok());
+        assert_eq!(wait_for(&seen, 2).len(), 2);
+    }
+
+    #[test]
+    fn garbage_instead_of_a_pin_is_an_error() {
+        let (addr, _) = daemon(|_| (200, "not json".to_owned()));
+        assert!(run(&addr, Transport::Play, TIMEOUT).is_err());
+        let (addr, _) = daemon(|_| (429, "{}".to_owned()));
+        assert!(run(&addr, Transport::Play, TIMEOUT).is_err());
+    }
+
+    #[test]
+    fn errors_never_contain_the_pin() {
+        let (addr, _) = daemon(|request| {
+            if request.starts_with("GET") {
+                (200, r#"{"pin":"4711"}"#.to_owned())
+            } else {
+                (403, r#"{"error":"bad 4711"}"#.to_owned())
+            }
+        });
+        let error = run(&addr, Transport::Play, TIMEOUT).unwrap_err();
+        assert!(!error.contains("4711"), "{error}");
+    }
+}
