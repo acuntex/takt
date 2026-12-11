@@ -1,0 +1,102 @@
+//! The daemon's `/api/status` document, as far as the screen needs it.
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    #[default]
+    Idle,
+    Connecting,
+    Playing,
+    Paused,
+    Error,
+}
+
+/// The palette the server derived from the audio, as `[R, G, B]`; a missing color is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Colors {
+    pub background_dark: Option<[u8; 3]>,
+    pub background_light: Option<[u8; 3]>,
+    pub primary: Option<[u8; 3]>,
+    pub accent: Option<[u8; 3]>,
+    pub on_dark: Option<[u8; 3]>,
+    pub on_light: Option<[u8; 3]>,
+}
+
+/// Every field has a default and unknown keys are ignored, so a newer or older daemon still parses.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub state: State,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub artwork_revision: u64,
+    pub color: Option<Colors>,
+    pub progress_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub playback_speed: Option<u32>,
+    pub metadata_revision: u64,
+    pub seeking: bool,
+    /// The TV's volume on its 0 to 100 scale, when it has reported one.
+    pub volume: Option<u8>,
+    pub muted: bool,
+    pub server: String,
+    pub player_name: String,
+    pub output_delay_ms: u16,
+}
+
+impl Status {
+    pub fn parse(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json).map_err(|e| format!("status: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = r#"{
+        "state": "playing", "title": "Neon Harbour", "artist": "Mara Vell", "album": "Low Tide Radio",
+        "artwork_url": null, "artwork_revision": 7,
+        "color": {"background_dark": [58, 16, 48], "background_light": null, "primary": [194, 54, 122],
+                  "accent": [255, 122, 89], "on_dark": null, "on_light": [30, 8, 20]},
+        "progress_ms": 61000, "duration_ms": 227000, "playback_speed": 1000, "metadata_revision": 12,
+        "seeking": false, "volume": 23, "muted": false, "server": "192.0.2.10:8927",
+        "player_name": "Living Room", "output_delay_ms": 40
+    }"#;
+
+    #[test]
+    fn a_full_status_parses() {
+        let status = Status::parse(FULL).unwrap();
+        assert_eq!(status.state, State::Playing);
+        assert_eq!(status.title.as_deref(), Some("Neon Harbour"));
+        assert_eq!(status.artwork_revision, 7);
+        assert_eq!(status.duration_ms, Some(227_000));
+        assert_eq!(status.volume, Some(23));
+        assert_eq!(status.output_delay_ms, 40);
+        let color = status.color.unwrap();
+        assert_eq!(color.accent, Some([255, 122, 89]));
+        assert_eq!(color.background_light, None);
+    }
+
+    #[test]
+    fn missing_null_and_unknown_fields_are_fine() {
+        let bare = Status::parse(r#"{"state":"idle"}"#).unwrap();
+        assert_eq!(
+            (bare.state, bare.title, bare.color),
+            (State::Idle, None, None)
+        );
+        let nulls =
+            Status::parse(r#"{"state":"paused","color":null,"title":null,"later":{"x":1}}"#);
+        assert_eq!(nulls.unwrap().state, State::Paused);
+    }
+
+    #[test]
+    fn an_unknown_state_is_an_error() {
+        assert!(Status::parse(r#"{"state":"dancing"}"#).is_err());
+        assert!(Status::parse("not json").is_err());
+    }
+}
