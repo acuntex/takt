@@ -4,4 +4,5 @@ dist/
 *.ipk
 *.tar.gz
 .work/
+.serena/
 pnpm-lock.yaml

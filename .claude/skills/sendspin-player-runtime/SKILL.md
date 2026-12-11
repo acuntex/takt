@@ -10,9 +10,9 @@ description:
 `daemon/` is a native Rust player: Noise-encrypted Sendspin over WebSocket -> FLAC decode
 (GStreamer) -> PulseAudio sink `pcm_output`. The web UI only talks to the daemon's HTTP API/SSE. The
 Sendspin protocol itself (Noise handshake, session, volume policy, reconnect) lives in the external
-`syncspin` crate, pulled in as a pinned git dependency; the daemon only maps its events onto the TV
-and the sink. Bumping it is `cargo update -p syncspin-client` after reviewing the new upstream
-commit.
+`syncspin` crate, pinned to an exact crates.io version; the daemon only maps its events onto the TV
+and the sink. Bumping it means changing that version in `daemon/Cargo.toml` after reviewing the
+upstream changelog.
 
 ## Non-negotiables
 
@@ -54,22 +54,22 @@ commit.
 
 ## Where things live
 
-| Path                                 | Purpose                                                  |
-| ------------------------------------ | -------------------------------------------------------- |
-| `../syncspin/crates/syncspin-client` | Session, Noise handshake, events, volume policy          |
-| `daemon/src/app.rs`                  | Client event -> actions, volume/mute, pause stop         |
-| `daemon/src/sink/gst.rs`             | `Sink` impl: gst/pacat pipeline, header priming, flush   |
-| `daemon/src/sink/process.rs`         | GStreamer/pacat children, 1.5 s PCM bridge, analyzer tap |
-| `daemon/src/luna/`                   | TV volume events, screensaver veto                       |
-| `daemon/src/http/`                   | API, SSE, embedded web assets, `no-store` headers        |
-| `daemon/src/visual.rs`               | 3-band PCM analyzer, stale fallback to silence           |
+| Path                          | Purpose                                                  |
+| ----------------------------- | -------------------------------------------------------- |
+| `syncspin-client` (crates.io) | Session, Noise handshake, events, volume policy          |
+| `daemon/src/app.rs`           | Client event -> actions, volume/mute, pause stop         |
+| `daemon/src/sink/gst.rs`      | `Sink` impl: gst/pacat pipeline, header priming, flush   |
+| `daemon/src/sink/process.rs`  | GStreamer/pacat children, 1.5 s PCM bridge, analyzer tap |
+| `daemon/src/luna/`            | TV volume events, screensaver veto                       |
+| `daemon/src/http/`            | API, SSE, embedded web assets, `no-store` headers        |
+| `daemon/src/visual.rs`        | 3-band PCM analyzer, stale fallback to silence           |
 
 ## Verification
 
 ```sh
 cd daemon
 cargo fmt --check
-cargo test          # playback/sink/http/luna/config/... suites (needs ../syncspin)
+cargo test          # playback/sink/http/luna/config/... suites
 cd ..
 node scripts/test-visual.js
 ```
