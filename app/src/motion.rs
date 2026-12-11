@@ -120,6 +120,24 @@ pub fn joins(old: Shown, new: Shown, running: Kind, ms: f32) -> bool {
     running == Kind::Slide && ms < DONE_MS && old.playing && new.playing && old.track == new.track
 }
 
+/// One of the three dots of the connecting screen after `ms` on screen: opacity and scale. Each
+/// loops every 1.2 s, rising from 0.25 and 0.8 to 1 and 1 at 40 % of the loop and back; the dots
+/// start 0.2 s apart, and a dot that has not started rests.
+pub fn dot_pulse(ms: f32, index: usize) -> (f32, f32) {
+    let local = ms - 200.0 * index as f32;
+    let phase = if local <= 0.0 {
+        0.0
+    } else {
+        (local / 1200.0).fract()
+    };
+    let up = if phase < 0.4 {
+        phase / 0.4
+    } else {
+        1.0 - (phase - 0.4) / 0.6
+    };
+    (0.25 + 0.75 * up, 0.8 + 0.2 * up)
+}
+
 /// The new room fades in over the old one.
 pub fn room_alpha(ms: f32) -> f32 {
     EASE_IN_OUT.at(done(ms, 0.0, 1500.0))
@@ -330,5 +348,21 @@ mod tests {
             }
             ms += 7.0;
         }
+    }
+
+    #[test]
+    fn a_dot_pulses_between_quarter_and_full_and_the_dots_are_staggered() {
+        let (alpha, scale) = dot_pulse(0.0, 0);
+        assert!((alpha - 0.25).abs() < 1e-4 && (scale - 0.8).abs() < 1e-4);
+        let (alpha, scale) = dot_pulse(480.0, 0);
+        assert!(
+            (alpha - 1.0).abs() < 1e-4 && (scale - 1.0).abs() < 1e-4,
+            "peak at 40 %"
+        );
+        let (alpha, _) = dot_pulse(1200.0, 0);
+        assert!((alpha - 0.25).abs() < 1e-4, "the loop is 1.2 s");
+        assert_eq!(dot_pulse(680.0, 1), dot_pulse(480.0, 0), "0.2 s apart");
+        assert_eq!(dot_pulse(880.0, 2), dot_pulse(480.0, 0));
+        assert_eq!(dot_pulse(100.0, 2).0, 0.25, "not started yet: at rest");
     }
 }
