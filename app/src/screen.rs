@@ -86,7 +86,12 @@ impl Screen {
     pub fn apply(&mut self, event: Event, now: Instant) {
         match event {
             Event::Online => self.online = true,
-            Event::Offline => self.online = false,
+            Event::Offline => {
+                self.online = false;
+                // A daemon that comes back counts its artwork revisions from the start.
+                (self.latest, self.boundary) = (0, 0);
+                self.set_image(None, None);
+            }
             Event::Status(status) => self.take_status(*status, now),
             Event::Artwork { revision, image } => self.take_artwork(revision, image),
         }
@@ -326,6 +331,23 @@ mod tests {
         screen.apply(Event::Status(Box::new(status("One", 8))), now);
         artwork(&mut screen, 8, Some(png(10)), now);
         assert_eq!(screen.view(now).revision, before);
+        assert!(!is_sleeve(&screen, now));
+    }
+
+    #[test]
+    fn a_restarted_daemon_may_reuse_old_revisions() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        screen.apply(Event::Status(Box::new(status("Two", 8))), now);
+        artwork(&mut screen, 8, Some(png(20)), now);
+        screen.apply(Event::Offline, now);
+        // The new daemon counts from the start again: same track, then a new one.
+        feed(&mut screen, status("Two", 1), now);
+        artwork(&mut screen, 1, Some(png(30)), now);
+        assert!(!is_sleeve(&screen, now));
+        screen.apply(Event::Status(Box::new(status("Three", 2))), now);
+        artwork(&mut screen, 2, Some(png(40)), now);
         assert!(!is_sleeve(&screen, now));
     }
 

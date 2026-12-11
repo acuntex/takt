@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the daemon's /events and /api/artwork, to look at the native screen without Music
 // Assistant: `node scripts/app-fake-daemon.js <scenario> [port]`, then
-// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart, offline-colours.
+// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart.
 "use strict";
 const http = require("http");
 const zlib = require("zlib");
