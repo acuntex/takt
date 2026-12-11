@@ -617,6 +617,17 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_link_while_paused_keeps_the_paused_look_through_the_guard() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut paused = status("One", 0);
+        paused.state = State::Paused;
+        feed(&mut screen, paused, now);
+        screen.apply(Event::Offline, now);
+        assert_eq!(mode_at(&screen, now, 2.9), "paused");
+        assert_eq!(mode_at(&screen, now, 3.0), "offline");
+    }
+
+    #[test]
     fn the_daemon_reporting_connecting_or_error_after_a_track_is_offline_too() {
         for state in [State::Connecting, State::Error] {
             let (mut screen, now) = (Screen::new(), Instant::now());
