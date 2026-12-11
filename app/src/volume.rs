@@ -119,6 +119,10 @@ mod tests {
             (chip.amount(at(t0, 2400)) - 1.0).abs() < 1e-4,
             "held until 1.5 s after the change"
         );
+        assert!(
+            (chip.amount(at(t0, 2450)) - 1.0).abs() < 1e-4,
+            "no fade has begun before the hold is over"
+        );
         chip.update(at(t0, 2500));
         let fading = chip.amount(at(t0, 2625));
         assert!(fading > 0.0 && fading < 1.0, "{fading}");
