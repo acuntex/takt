@@ -17,6 +17,11 @@ Ask for `TV_HOST` and the credential (`TV_PASSWORD`, or a `TV_ASKPASS` helper), 
 permission to interrupt playback and to close and reopen the app. The TV is shared; nobody watching
 is a precondition, not a courtesy.
 
+A bring-up brief for a new or probe app also says what will be installed, how it is removed (the
+installer's uninstall call, never `rm -r`; see `webos-tv-manual-install`, "Removing things on the
+TV"), that the cleanup is checked against `/proc/mounts` first, and the rollback (the IPK hash to
+reinstall; a reboot is the user's question).
+
 ## The three honest outcomes
 
 - **Seen fixed** — the symptom was produced or the touched surface was exercised, and it behaves.

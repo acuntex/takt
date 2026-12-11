@@ -61,6 +61,19 @@ curl -s --max-time 3 http://<tv-ip>:3927/api/status | head -c 200
 
 Expected launcher title is `Takt`, vendor `acuntex`.
 
+## Removing things on the TV
+
+Real system directories can be mounted inside an app's directory, so a recursive delete may reach
+files outside it.
+
+- Delete only exact, named files or empty directories. Never `rm -r` a directory an app or a jail
+  created.
+- Before any removal under `/media/developer` or a jail: `grep <path> /proc/mounts`. If anything is
+  mounted there, stop; unmount first or leave it.
+- Remove a probe app with the installer's own uninstall call, not by path.
+- Delete, reboot and uninstall on the TV are approved by the user in chat, one operation at a time.
+- Recovery after a wipe: `docs/install.md`, "Recovering a wiped `/media/developer/apps`".
+
 ## Pitfalls
 
 - Do **not** point the app at the TV's BusyBox `ar`; extract on the host and stream the tar.
