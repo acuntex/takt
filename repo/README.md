@@ -13,3 +13,5 @@ under **Settings → Repositories → Add repository** in the Channel.
 `packaging/appinfo.json` (`packaging/gen-repo.sh <tag>`), so the hash and URLs always match the
 published release. The manifest is an output and a release asset, never an input. The repository
 must be public and the release assets must exist; a private repository answers 404 to the Channel.
+
+`description.html` is written by hand; it is the text of the Channel's details page.
