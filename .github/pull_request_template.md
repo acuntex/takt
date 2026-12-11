@@ -21,9 +21,9 @@
 
 ## Checks
 
-- [ ] `cargo test --locked` (in `daemon/`) green.
+- [ ] `cargo test --locked` (in `daemon/` and `app/`) green.
 - [ ] `cargo fmt --check` and `cargo clippy --all-targets --all-features --locked -- -D warnings`
-      clean.
+      clean (both crates).
 - [ ] `node --check web/app.js && node --check web/visual.js && node --check web/progress.js` and
       the helper tests green.
 - [ ] `node scripts/version-check.js` green.

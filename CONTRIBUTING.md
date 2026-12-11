@@ -27,8 +27,10 @@ pnpm exec prettier --check .
 (for t in tests/hooks/*.sh; do bash "$t" || exit 1; done)
 node scripts/tv/ui-test.js            # headless Chrome
 
-cd daemon && cargo fmt --check && cargo test --locked \
-  && cargo clippy --all-targets --all-features --locked -- -D warnings
+(cd daemon && cargo fmt --check && cargo test --locked \
+  && cargo clippy --all-targets --all-features --locked -- -D warnings)
+(cd app && cargo fmt --check && cargo test --locked \
+  && cargo clippy --all-targets --all-features --locked -- -D warnings)
 ```
 
 The ARMv7 cross-build runs in CI (`arm`). The `build-ipk.sh` packaging step stays local. A deploy
