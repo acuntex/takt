@@ -266,6 +266,48 @@ async fn artwork_is_served_with_its_type_revision_and_no_store() {
 }
 
 #[tokio::test]
+async fn the_artist_image_is_its_own_endpoint_with_its_own_revision() {
+    let fixture = fixture();
+    let response = send(&fixture.router, request("GET", "/api/artwork/artist", None)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    {
+        let mut state = fixture.shared_state.write().expect("state lock");
+        state.artwork = Some(Arc::new(ArtworkImage {
+            format: ImageFormat::Jpeg,
+            data: vec![1],
+        }));
+        state.artwork_revision = 7;
+        state.artist_artwork = Some(Arc::new(ArtworkImage {
+            format: ImageFormat::Jpeg,
+            data: vec![0xff, 0xd8, 0x0b],
+        }));
+        state.artist_artwork_revision = 3;
+    }
+    let response = send(&fixture.router, request("GET", "/api/artwork/artist", None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(response.headers()[header::ETAG], "\"3\"");
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    assert_eq!(body.as_ref(), [0xff, 0xd8, 0x0b]);
+
+    let album = send(&fixture.router, request("GET", "/api/artwork", None)).await;
+    assert_eq!(album.headers()[header::ETAG], "\"7\"");
+
+    let status = json_body(send(&fixture.router, request("GET", "/api/status", None)).await).await;
+    assert_eq!(status["artist_artwork_revision"], 3);
+    assert!(
+        status.get("artist_artwork").is_none(),
+        "no image bytes in the status"
+    );
+}
+
+#[tokio::test]
 async fn artwork_content_type_follows_the_format() {
     let fixture = fixture();
     {
