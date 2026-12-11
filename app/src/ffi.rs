@@ -54,6 +54,8 @@ api!(Sdl, "libSDL2-2.0.so.0",
     SDL_GL_SetSwapInterval(c_int) -> c_int;
     SDL_GL_SwapWindow(*mut c_void);
     SDL_PollEvent(*mut c_void) -> c_int;
+    SDL_StartTextInput();
+    SDL_StopTextInput();
     SDL_RWFromConstMem(*const c_void, c_int) -> *mut c_void;
     SDL_ConvertSurfaceFormat(*mut Surface, u32, u32) -> *mut Surface;
     SDL_FreeSurface(*mut Surface);

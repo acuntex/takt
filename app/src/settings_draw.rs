@@ -23,7 +23,7 @@ pub const PANEL: Rect = Rect {
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
 /// The top of each row: PIN, Server, Player name, TV audio delay; rows with a note are taller than the minimum 100.
-const ROW_TOPS: [f32; 4] = [246.0, 386.0, 526.0, 646.0];
+const ROW_TOPS: [f32; 4] = [246.0, 386.0, 526.0, 666.0];
 const PIN_ROW_H: f32 = 140.0;
 const BUTTON_H: f32 = 72.0;
 const PIN_BUTTON_W: f32 = 220.0;
@@ -59,6 +59,10 @@ pub struct Show<'a> {
     pub server: &'a str,
     pub link: Link,
     pub player: &'a str,
+    /// The name being typed, while the keyboard is open.
+    pub draft: Option<&'a str>,
+    /// Whether the "Saved" note shows.
+    pub saved: bool,
     pub delay_ms: u16,
     pub palette: &'a Palette,
 }
@@ -69,6 +73,22 @@ fn pin_button() -> Rect {
         y: ROW_TOPS[0] + (PIN_ROW_H - BUTTON_H) / 2.0,
         w: PIN_BUTTON_W,
         h: BUTTON_H,
+    }
+}
+
+/// The name row's button: Change, or Save while editing.
+fn name_button() -> Rect {
+    Rect {
+        y: ROW_TOPS[2] + 14.0,
+        ..pin_button()
+    }
+}
+
+/// Cancel sits left of Save while the name is edited.
+fn cancel_button() -> Rect {
+    Rect {
+        x: name_button().x - 24.0 - PIN_BUTTON_W,
+        ..name_button()
     }
 }
 
@@ -89,10 +109,22 @@ fn more_button() -> Rect {
 }
 
 /// The control under a point: only the buttons take the pointer.
-pub fn hit(x: f32, y: f32) -> Option<Row> {
+pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
     let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    if editing {
+        // While the name is edited only Save and Cancel take the pointer.
+        return if inside(name_button()) {
+            Some(Row::Name)
+        } else if inside(cancel_button()) {
+            Some(Row::Cancel)
+        } else {
+            None
+        };
+    }
     if inside(pin_button()) {
         Some(Row::Pin)
+    } else if inside(name_button()) {
+        Some(Row::Name)
     } else if inside(less_button()) {
         Some(Row::Less)
     } else if inside(more_button()) {
@@ -132,10 +164,17 @@ pub struct SettingsArt {
     reveal_ink: Label,
     done: Label,
     done_ink: Label,
+    change: Label,
+    change_ink: Label,
+    cancel: Label,
+    cancel_ink: Label,
+    note_name: Label,
     /// How focused each control is: the PIN button, the delay stepper, Done.
-    focused: [Tween; 3],
+    focused: [Tween; 5],
+    /// When the current name edit began, for the underline and the caret.
+    edit_since: Option<Instant>,
     /// How held each button is: the PIN button, minus, plus, Done.
-    pressed: [Tween; 4],
+    pressed: [Tween; 6],
 }
 
 impl SettingsArt {
@@ -170,8 +209,14 @@ impl SettingsArt {
             reveal_ink: Label::new(),
             done: Label::new(),
             done_ink: Label::new(),
-            focused: [Tween::new(0.0, 1.0, now); 3],
-            pressed: [Tween::new(0.0, 1.0, now); 4],
+            change: Label::new(),
+            change_ink: Label::new(),
+            cancel: Label::new(),
+            cancel_ink: Label::new(),
+            note_name: Label::new(),
+            focused: [Tween::new(0.0, 1.0, now); 5],
+            edit_since: None,
+            pressed: [Tween::new(0.0, 1.0, now); 6],
         }
     }
 
@@ -181,10 +226,10 @@ impl SettingsArt {
         }
         let p = show.palette;
         let now = show.now;
-        for (tween, row) in self
-            .focused
-            .iter_mut()
-            .zip([Row::Pin, Row::Delay, Row::Done])
+        for (tween, row) in
+            self.focused
+                .iter_mut()
+                .zip([Row::Pin, Row::Name, Row::Cancel, Row::Delay, Row::Done])
         {
             tween.set(
                 now,
@@ -193,11 +238,14 @@ impl SettingsArt {
                 Curve::Out,
             );
         }
-        for (tween, row) in self
-            .pressed
-            .iter_mut()
-            .zip([Row::Pin, Row::Less, Row::More, Row::Done])
-        {
+        for (tween, row) in self.pressed.iter_mut().zip([
+            Row::Pin,
+            Row::Name,
+            Row::Cancel,
+            Row::Less,
+            Row::More,
+            Row::Done,
+        ]) {
             if show.pressed == Some(row) {
                 tween.set(now, 1.0, 80.0, Curve::Lin);
             } else {
@@ -398,14 +446,54 @@ impl SettingsArt {
             line(2.0),
             tint(sand, 1.0),
         );
-        self.value_name
-            .set(renderer, fonts, 44, show.player, light)?;
+        let shown = show.draft.unwrap_or(show.player);
+        self.value_name.set(renderer, fonts, 44, shown, light)?;
+        let (name_y, name_h) = (line(2.0) + 28.0, 56.0);
         put(
             renderer,
             &self.value_name,
             CONTENT_X,
-            line(2.0) + 28.0,
+            name_y,
             tint(light, 1.0),
+        );
+        if show.draft.is_some() {
+            let since = *self.edit_since.get_or_insert(now);
+            // A 3 px underline grows in from the left and a 3 x 42 caret blinks on a 1 s cycle.
+            let grow = ((now.saturating_duration_since(since).as_secs_f32() * 1000.0) / 250.0)
+                .clamp(0.0, 1.0);
+            let under = Rect {
+                x: CONTENT_X,
+                y: name_y + name_h,
+                w: (name_button().x - 40.0 - CONTENT_X) * grow,
+                h: 3.0,
+            };
+            renderer.fill(place(under), tint(light, 0.9));
+            let on = now.saturating_duration_since(since).as_millis() % 1000 < 500;
+            if on {
+                let caret = Rect {
+                    x: CONTENT_X + width_of(&self.value_name) + 4.0,
+                    y: name_y + (name_h - 42.0) / 2.0 + 4.0,
+                    w: 3.0,
+                    h: 42.0,
+                };
+                renderer.fill(place(caret), tint(light, 1.0));
+            }
+        } else {
+            self.edit_since = None;
+        }
+        let note = if show.saved {
+            "Saved \u{b7} restart the player to apply"
+        } else {
+            "Takes effect after a restart"
+        };
+        self.note_name
+            .set(renderer, fonts, 24, note, mix(sand, p.bg, 0.25))?;
+        put(
+            renderer,
+            &self.note_name,
+            CONTENT_X,
+            line(2.0) + 28.0 + 70.0,
+            tint(sand, 0.75),
         );
 
         // Row 4: the TV audio delay. The value sits between the minus and plus buttons.
@@ -465,7 +553,16 @@ impl SettingsArt {
         self.done.set(renderer, fonts, 32, "Done", light)?;
         self.done_ink.set(renderer, fonts, 32, "Done", p.onlt)?;
         // Rect, shapes, labels, and which focus tween and which press tween each button uses.
-        let buttons = [
+        let word = if show.draft.is_some() {
+            "Save"
+        } else {
+            "Change"
+        };
+        self.change.set(renderer, fonts, 30, word, light)?;
+        self.change_ink.set(renderer, fonts, 30, word, p.onlt)?;
+        self.cancel.set(renderer, fonts, 30, "Cancel", light)?;
+        self.cancel_ink.set(renderer, fonts, 30, "Cancel", p.onlt)?;
+        let mut buttons = vec![
             (
                 pin_button(),
                 &self.outer,
@@ -475,12 +572,20 @@ impl SettingsArt {
                 (0, 0),
             ),
             (
+                name_button(),
+                &self.outer,
+                &self.inner,
+                &self.change,
+                &self.change_ink,
+                (1, 1),
+            ),
+            (
                 less_button(),
                 &self.step_outer,
                 &self.step_inner,
                 &self.minus,
                 &self.minus_ink,
-                (1, 1),
+                (3, 3),
             ),
             (
                 more_button(),
@@ -488,7 +593,7 @@ impl SettingsArt {
                 &self.step_inner,
                 &self.plus,
                 &self.plus_ink,
-                (1, 2),
+                (3, 4),
             ),
             (
                 DONE,
@@ -496,9 +601,19 @@ impl SettingsArt {
                 &self.done_inner,
                 &self.done,
                 &self.done_ink,
-                (2, 3),
+                (4, 5),
             ),
         ];
+        if show.draft.is_some() {
+            buttons.push((
+                cancel_button(),
+                &self.outer,
+                &self.inner,
+                &self.cancel,
+                &self.cancel_ink,
+                (2, 2),
+            ));
+        }
         for (rect, outer, inner, label, ink, (f, h)) in buttons {
             let focused = self.focused[f].value(now);
             let held = self.pressed[h].value(now);
@@ -552,16 +667,40 @@ mod tests {
     fn the_pointer_finds_the_buttons_and_nothing_else() {
         let at = |r: Rect| {
             let (x, y) = centre(r);
-            hit(x, y)
+            hit(x, y, false)
         };
         assert_eq!(at(pin_button()), Some(Row::Pin));
         assert_eq!(at(less_button()), Some(Row::Less));
         assert_eq!(at(more_button()), Some(Row::More));
         assert_eq!(at(DONE), Some(Row::Done));
+        assert_eq!(at(name_button()), Some(Row::Name));
         let between = less_button().x + STEP_BUTTON + STEP_VALUE_W / 2.0;
-        assert_eq!(hit(between, centre(less_button()).1), None);
-        assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0), None);
-        assert_eq!(hit(5.0, 5.0), None);
+        assert_eq!(hit(between, centre(less_button()).1, false), None);
+        assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0, false), None);
+        assert_eq!(hit(5.0, 5.0, false), None);
+    }
+
+    #[test]
+    fn while_editing_only_save_and_cancel_take_the_pointer() {
+        let (sx, sy) = centre(name_button());
+        let (cx, cy) = centre(cancel_button());
+        assert_eq!(hit(sx, sy, true), Some(Row::Name));
+        assert_eq!(hit(cx, cy, true), Some(Row::Cancel));
+        let (px, py) = centre(pin_button());
+        assert_eq!(hit(px, py, true), None);
+        assert_eq!(hit(cx, cy, false), None, "no Cancel button outside an edit");
+        let (done_x, done_y) = centre(DONE);
+        assert_eq!(hit(done_x, done_y, true), None);
+    }
+
+    #[test]
+    fn save_and_cancel_fit_in_the_name_row() {
+        assert!(
+            cancel_button().x >= CONTENT_X + 400.0,
+            "room left of Cancel for the draft"
+        );
+        assert!(cancel_button().x + PIN_BUTTON_W < name_button().x);
+        assert!(name_button().y + BUTTON_H < ROW_TOPS[3]);
     }
 
     #[test]
