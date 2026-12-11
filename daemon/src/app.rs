@@ -20,7 +20,6 @@ use anyhow::{anyhow, Result};
 use syncspin_client::{
     next_backoff, ArtworkChannel, ArtworkImage, ArtworkSource, AudioMode, Client, ClientConfig,
     ColorScheme, ControlHandle, DeviceInfo, Event, EventStream, ImageFormat, StreamEndReason,
-    VolumePolicy,
 };
 use tokio::sync::mpsc;
 
@@ -71,25 +70,11 @@ fn artwork_channels() -> Vec<Option<ArtworkChannel>> {
     })]
 }
 
-/// Largest upward TV-volume jump Music Assistant may cause in a single command above the guard
-/// threshold. Anything larger is treated as an unsafe event, clamped, and reported back so MA's
-/// slider drops too.
-pub const MAX_VOLUME_STEP: u8 = 20;
-
-/// Volume up to which Music Assistant requests are applied verbatim. Above it, a single upward
-/// command may only add [`MAX_VOLUME_STEP`] so a stale MA slider or a mis-click cannot blast the TV.
-pub const VOLUME_GUARD_THRESHOLD: u8 = 40;
-
-/// The volume rule the client applies to every request, including the daemon's own reports.
+/// The level Music Assistant is always told.
 ///
-/// `threshold_floor` lets a low baseline jump to the threshold in one command, so TV 1 plus a
-/// request for 100 becomes 40 and every later request adds at most 20 — the daemon's deployed
-/// rule, now expressed once in the client instead of twice.
-pub const VOLUME_POLICY: VolumePolicy = VolumePolicy {
-    threshold: VOLUME_GUARD_THRESHOLD,
-    max_step: MAX_VOLUME_STEP,
-    threshold_floor: true,
-};
+/// Loudness is the TV's job (the remote moves the TV volume, which Takt does not touch), so the
+/// player stays at full scale for Music Assistant and a volume command changes nothing.
+pub const MA_VOLUME: u8 = 100;
 
 /// TV-master audio control seam.
 ///
@@ -97,7 +82,8 @@ pub const VOLUME_POLICY: VolumePolicy = VolumePolicy {
 /// `Audio` state machine.
 pub trait TvControl: Send {
     fn set_muted(&self, muted: bool) -> Result<()>;
-    fn set_volume(&self, volume: u8) -> Result<()>;
+    /// Puts Takt's own audio output at full scale, so only the TV volume rules the loudness.
+    fn reset_output_volume(&self) -> Result<()>;
 
     /// Records the playback transition for controls that care about it. This no longer gates
     /// external-volume delivery: Luna always reports TV changes, and [`App`] decides whether to
@@ -131,9 +117,10 @@ pub enum Action {
     /// silent: the player's buffered audio dies with the process.
     StopSink,
     SetMuted(bool),
-    SetVolume(u8),
-    /// Correct Music Assistant's view of the TV volume/mute through the client's control handle.
-    ReportPlayerState(u8, bool),
+    /// Put Takt's own audio output at full scale (see [`TvControl::reset_output_volume`]).
+    ResetOutputVolume,
+    /// Tell Music Assistant [`MA_VOLUME`] and this mute state through the client's control handle.
+    ReportPlayerState(bool),
     /// Playback transition, included in the action log for observability. The shared state is
     /// updated synchronously by `handle_event`, so action dispatch does not apply it again.
     UpdateState(PlaybackState),
@@ -227,12 +214,9 @@ pub enum PlaybackEvent {
         /// Value this host can apply, already limited to the protocol range.
         applied: u32,
     },
-    /// The server asked for a volume or mute change, already limited by the volume policy.
+    /// The server asked for a volume or mute change. The requested level is not carried: the
+    /// daemon never applies one.
     Volume {
-        /// Level the server asked for, unchanged from the wire.
-        requested: u8,
-        /// Level the policy allows, in the protocol's 0-100 range.
-        applied: u8,
         /// Requested mute state, absent for a volume command.
         muted: Option<bool>,
     },
@@ -282,15 +266,7 @@ impl From<Event> for PlaybackEvent {
             Event::Artwork { channel, image } => Self::Artwork { channel, image },
             Event::Color(scheme) => Self::Color(theme_colors(scheme)),
             Event::ColorCleared => Self::ColorCleared,
-            Event::Volume {
-                requested,
-                applied,
-                muted,
-            } => Self::Volume {
-                requested,
-                applied,
-                muted,
-            },
+            Event::Volume { muted, .. } => Self::Volume { muted },
             Event::OutputDelay { requested, applied } => Self::OutputDelay { requested, applied },
             Event::Disconnected { reason, retry_in } => Self::Disconnected { reason, retry_in },
             _ => Self::Other,
@@ -435,13 +411,11 @@ impl App {
                 if !was_playing && self.config.auto_open {
                     actions.push(Action::EnsureUiForeground);
                 }
-                // MA's initial volume default is 100. Re-affirm the TV's actual volume (the
-                // authoritative Luna value) once playback starts, so a level the two sides
-                // drifted apart on cannot survive a stream start.
-                let state = self.state.read().expect("app state lock poisoned");
-                if let Some(volume) = state.volume {
-                    actions.push(Action::ReportPlayerState(volume, state.muted));
-                }
+                // A level an earlier run or another program left on the output would add to the
+                // TV volume. The report re-affirms the TV's real mute state to MA.
+                actions.push(Action::ResetOutputVolume);
+                let muted = self.state.read().expect("app state lock poisoned").muted;
+                actions.push(Action::ReportPlayerState(muted));
                 actions
             }
             PlaybackEvent::StreamEnd { reason } => {
@@ -544,34 +518,18 @@ impl App {
                 }
                 vec![Action::StoreOutputDelay(applied)]
             }
-            PlaybackEvent::Volume {
-                requested: _,
-                applied,
-                muted,
-            } => match muted {
+            PlaybackEvent::Volume { muted } => match muted {
                 // An explicit mute command defines the user's intent for all later stream starts;
                 // it moves the TV and is recorded, and nothing in the daemon overrides it.
                 Some(muted) => {
                     self.set_muted_state(muted);
                     vec![Action::SetMuted(muted)]
                 }
-                // The client already applied the volume policy and reported `applied` back to
-                // MA, so the daemon only has to make the TV match it. Without a TV snapshot the
-                // baseline is unknown: clamping from an assumed 0 would drop the TV to the guard
-                // threshold, so the command is ignored until Luna reports a level (the client's
-                // own view is corrected by the first TV report).
+                // The client already recorded the requested level, so MA has to be told again
+                // that the player stays where it was.
                 None => {
-                    if self
-                        .state
-                        .read()
-                        .expect("app state lock poisoned")
-                        .volume
-                        .is_none()
-                    {
-                        return Vec::new();
-                    }
-                    self.set_volume_state(applied);
-                    vec![Action::SetVolume(applied)]
+                    let muted = self.state.read().expect("app state lock poisoned").muted;
+                    vec![Action::ReportPlayerState(muted)]
                 }
             },
             PlaybackEvent::Disconnected { reason, retry_in } => {
@@ -616,15 +574,16 @@ impl App {
     }
 
     /// Applies one external TV volume/mute event and returns whether MA should be notified.
-    /// The TV is authoritative, so its state is always recorded (this is how the initial Luna
-    /// volume reaches the safety clamp). Only `Playing` changes are reported to MA.
+    /// The TV's state is always recorded, for the UI and `/api/status`. MA hears only about a
+    /// mute change, and only while `Playing`; the TV's level is never sent to it.
     pub fn handle_external_volume(&mut self, volume: u8, muted: bool) -> bool {
         // The TV is the source of truth, a mute the viewer pressed on the remote included: it is
         // recorded here and, while playing, reported to MA. The daemon adds nothing of its own.
         let mut state = self.state.write().expect("app state lock poisoned");
+        let mute_changed = state.muted != muted;
         state.volume = Some(volume);
         state.muted = muted;
-        state.state == PlaybackState::Playing
+        mute_changed && state.state == PlaybackState::Playing
     }
 
     /// Dispatches actions returned by [`App::handle_event`].
@@ -656,7 +615,7 @@ impl App {
                         }
                     }
                     Action::SetMuted(muted) => self.tv.set_muted(muted)?,
-                    Action::SetVolume(volume) => self.tv.set_volume(volume)?,
+                    Action::ResetOutputVolume => self.tv.reset_output_volume()?,
                     // Best effort, one attempt: a missing or refusing application manager must
                     // never stop playback, so the failure is logged and deliberately excluded
                     // from `first_error` (and therefore from the caller's error path).
@@ -670,7 +629,7 @@ impl App {
                     }
                     // Sent by the run loop through the control handle *after* this dispatch, so
                     // a failure to move the TV is never hidden by a report that claims it moved.
-                    Action::ReportPlayerState(_, _) => {}
+                    Action::ReportPlayerState(_) => {}
                     Action::UpdateState(playback) => {
                         self.tv.set_playing(playback == PlaybackState::Playing)?
                     }
@@ -730,10 +689,7 @@ impl App {
                 }
                 None => self.config.server.clone(),
             };
-            let (volume, muted) = {
-                let state = self.state.read().expect("app state lock poisoned");
-                (state.volume, state.muted)
-            };
+            let muted = self.state.read().expect("app state lock poisoned").muted;
             let identity = self
                 .config
                 .identity()
@@ -746,16 +702,12 @@ impl App {
             client_config.device_info = Some(device_info());
             // The decoder pipeline forwards encoded FLAC frames unchanged.
             client_config.audio_mode = AudioMode::Passthrough;
-            // Without a Luna snapshot the level is unknown; 0 is the safe, silent
-            // placeholder the daemon has always reported. MA volume commands are ignored
-            // until Luna reports a level (see `PlaybackEvent::Volume`).
-            client_config.volume = volume.unwrap_or(0);
+            client_config.volume = MA_VOLUME;
             client_config.muted = muted;
             // gst-launch and pacat have to spawn before the first sample can play. Measured on
             // the TV at 100-300 ms; the extra margin is what removes the two underruns per
             // stream the fixed 250 ms default produced.
             client_config.required_lead_time_ms = REQUIRED_LEAD_TIME_MS;
-            client_config.volume_policy = VOLUME_POLICY;
             client_config.max_backoff = MAX_BACKOFF;
             // This host can change the delay after its audio port and stores it, so it advertises
             // `set_output_delay`: a server that knows the receiver's chain can correct the group's
@@ -839,8 +791,8 @@ impl App {
                         );
                         continue;
                     }
-                    if let Some((volume, muted)) = report {
-                        self.report_player_state(volume, muted).await;
+                    if let Some(muted) = report {
+                        self.report_player_state(muted).await;
                     }
                 }
                 SessionInput::Command(Some(command)) => {
@@ -894,43 +846,28 @@ impl App {
         }
     }
 
-    /// Records one external TV volume/mute event and reports it to MA while playing.
-    ///
-    /// The TV is authoritative, so its level is recorded raw and reaches MA through
-    /// [`ControlHandle::report_volume`], which records the level without asking
-    /// [`VOLUME_POLICY`]: the guard limits requests, never the level the output is really at.
-    /// The shared state keeps the Luna value, so the UI and MA see the same number.
+    /// Records one external TV volume/mute event and reports a mute change to MA while playing.
     async fn push_external_volume(&mut self, volume: u8, muted: bool) {
-        let (previous_volume, previous_muted) = {
-            let state = self.state.read().expect("app state lock poisoned");
-            (state.volume, state.muted)
-        };
         let report = self.handle_external_volume(volume, muted);
         let Some(control) = self.control.clone() else {
             return;
         };
-        if report && previous_volume != Some(volume) {
-            if let Err(error) = control.report_volume(volume).await {
-                eprintln!("[takt] volume report failed: {error:#}");
-            }
-        }
-        if report && previous_muted != muted {
+        if report {
             if let Err(error) = control.set_muted(muted).await {
                 eprintln!("[takt] mute report failed: {error:#}");
             }
         }
     }
 
-    /// Tells Music Assistant where the TV's volume and mute state really are.
+    /// Tells Music Assistant the fixed level and the TV's mute state.
     ///
-    /// The level is reported with [`ControlHandle::report_volume`], not `set_volume`: the guard
-    /// applies to requests, while this is a statement about the output. A level above the
-    /// protocol's range is refused by the client before anything is recorded.
-    async fn report_player_state(&mut self, volume: u8, muted: bool) {
+    /// The level is reported with [`ControlHandle::report_volume`], not `set_volume`: the
+    /// client's volume policy limits requests, while this is a statement about the player.
+    async fn report_player_state(&mut self, muted: bool) {
         let Some(control) = self.control.clone() else {
             return;
         };
-        if let Err(error) = control.report_volume(volume).await {
+        if let Err(error) = control.report_volume(MA_VOLUME).await {
             eprintln!("[takt] player-state volume report failed: {error:#}");
             return;
         }
@@ -976,10 +913,6 @@ impl App {
             state.seeking = seeking;
         }
     }
-
-    fn set_volume_state(&self, volume: u8) {
-        self.state.write().expect("app state lock poisoned").volume = Some(volume);
-    }
 }
 
 /// Input selected while connected: client event, HTTP command, or external TV audio event.
@@ -1022,14 +955,14 @@ pub(crate) fn disconnect_is_error(since: Instant, now: Instant) -> bool {
     now.saturating_duration_since(since) >= DISCONNECT_ERROR_TIMEOUT
 }
 
-/// Extracts the MA volume/mute correction from an action list, if the event produced one.
+/// Extracts the MA correction from an action list, if the event produced one.
 ///
 /// `execute_actions` ignores [`Action::ReportPlayerState`]; the run loop sends the value once the
 /// whole action list (TV volume/mute, sink restart/flush/stop) succeeded, so a failed TV call is
 /// never followed by a report that claims it worked.
-pub(crate) fn report_from_actions(actions: &[Action]) -> Option<(u8, bool)> {
+pub(crate) fn report_from_actions(actions: &[Action]) -> Option<bool> {
     actions.iter().find_map(|action| match action {
-        Action::ReportPlayerState(volume, muted) => Some((*volume, *muted)),
+        Action::ReportPlayerState(muted) => Some(*muted),
         _ => None,
     })
 }
@@ -1082,7 +1015,7 @@ fn unix_millis() -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syncspin_client::{clamp_volume_with, NORMAL_PLAYBACK_SPEED};
+    use syncspin_client::NORMAL_PLAYBACK_SPEED;
 
     #[test]
     fn a_disconnect_run_shows_error_only_after_the_timeout() {
@@ -1132,15 +1065,15 @@ mod tests {
 
     #[test]
     fn report_from_actions_extracts_the_correction() {
-        let actions = vec![Action::SetVolume(19), Action::ReportPlayerState(19, true)];
+        let actions = vec![Action::ResetOutputVolume, Action::ReportPlayerState(true)];
 
-        assert_eq!(report_from_actions(&actions), Some((19, true)));
+        assert_eq!(report_from_actions(&actions), Some(true));
     }
 
     #[test]
     fn report_from_actions_is_none_without_a_correction() {
         let actions = vec![
-            Action::SetVolume(19),
+            Action::ResetOutputVolume,
             Action::UpdateState(PlaybackState::Playing),
         ];
 
@@ -1151,28 +1084,6 @@ mod tests {
     fn the_normal_playback_speed_is_the_one_a_track_without_a_speed_gets() {
         // The client fills `playback_speed` with its own default; the daemon forwards it as-is.
         assert_eq!(NORMAL_PLAYBACK_SPEED, 1_000);
-    }
-
-    #[test]
-    fn the_client_volume_policy_preserves_the_daemon_guard_table() {
-        // Up to the threshold a request is applied verbatim.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 1, 20), 20);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 0, 40), 40);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 40, 40), 40);
-        // A low baseline may jump up to the threshold, no further.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 1, 100), 40);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 39, 41), 41);
-        // Exactly at the threshold a full +20 step is allowed.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 40, 60), 60);
-        // Beyond that, only +20 from the current volume.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 40, 100), 60);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 50, 100), 70);
-        // Saturating at the top of the scale keeps 100 reachable.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 90, 100), 100);
-        // Lowering and zero are always applied.
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 30, 25), 25);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 90, 50), 50);
-        assert_eq!(clamp_volume_with(VOLUME_POLICY, 30, 0), 0);
     }
 
     #[test]

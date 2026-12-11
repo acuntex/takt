@@ -6,7 +6,7 @@
 //! waits for acknowledgements. Volume and foreground callbacks execute on the glib thread; they
 //! only forward values into Tokio channels.
 //!
-//! Worker API: `AudioBackend::{set_volume,set_muted,subscribe}`,
+//! Worker API: `AudioBackend::{set_muted,subscribe}`,
 //! `TvPowerBackend::register_screen_saver_veto`, `LunaWorker::ensure_ui_foreground`,
 //! `LunaWorker::foreground_app` and `LunaWorker::subscribe_foreground` are the public operations.
 //! Commands carry a synchronous acknowledgement channel. Set calls acknowledge LS2 submission;
@@ -60,7 +60,6 @@ const VOLUME_POLL_MS: u32 = 250;
 pub const SERVICE_NAME: &str = "com.github.acuntex.takt.service";
 const ROOT_GET_VOLUME: &str = "luna://com.webos.service.audio/getVolume";
 const MASTER_GET_VOLUME: &str = "luna://com.webos.service.audio/master/getVolume";
-const SET_VOLUME: &str = "luna://com.webos.service.audio/setVolume";
 const SET_MUTED: &str = "luna://com.webos.audio/setMuted";
 const REGISTER_VETO: &str = "luna://com.webos.service.tvpower/power/registerScreenSaverRequest";
 const RESPOND_VETO: &str = "luna://com.webos.service.tvpower/power/responseScreenSaverRequest";
@@ -366,19 +365,6 @@ unsafe fn lscall(
 ) -> Result<()> {
     let luna = LUNA.get().expect("luna not initialised");
     unsafe { lscall_with(luna.ls_call, "LSCall", uri, payload, callback, context) }
-}
-
-fn set_volume(level: u8) -> Result<()> {
-    println!("[takt] audio/setVolume volume={level}");
-    let payload = format!("{{\"volume\":{level}}}");
-    unsafe {
-        lscall(
-            SET_VOLUME,
-            &payload,
-            Some(reply_log_cb),
-            std::ptr::null_mut(),
-        )
-    }
 }
 
 fn set_muted(muted: bool) -> Result<()> {
@@ -990,7 +976,6 @@ unsafe extern "C" fn veto_cb(
 }
 
 enum Command {
-    SetVolume { volume: u8, ack: Ack },
     SetMuted { muted: bool, ack: Ack },
     SubscribeVolume { callback: VolumeCallback, ack: Ack },
     RegisterVeto { timestamp_secs: u64, ack: Ack },
@@ -1025,10 +1010,6 @@ unsafe extern "C" fn command_pump(context: *mut c_void) -> c_int {
     }
     while let Ok(command) = state.commands.try_recv() {
         match command {
-            Command::SetVolume { volume, ack } => {
-                ack.send(set_volume(volume).map_err(|error| format!("{error:#}")))
-                    .ok();
-            }
             Command::SetMuted { muted, ack } => {
                 ack.send(set_muted(muted).map_err(|error| format!("{error:#}")))
                     .ok();
@@ -1290,10 +1271,6 @@ impl LunaWorker {
 }
 
 impl AudioBackend for LunaWorker {
-    fn set_volume(&self, volume: u8) -> Result<()> {
-        self.request(|ack| Command::SetVolume { volume, ack })
-    }
-
     fn set_muted(&self, muted: bool) -> Result<()> {
         self.request(|ack| Command::SetMuted { muted, ack })
     }
