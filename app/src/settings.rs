@@ -612,6 +612,18 @@ mod tests {
     }
 
     #[test]
+    fn the_hand_over_lasts_exactly_one_and_a_half_seconds() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.key_at(Key::Ok, t0);
+        s.pin_read("4821".into());
+        assert_eq!(s.update(secs(t0, 180)), Act::TimedOut);
+        let ms = |n| secs(t0, 180) + Duration::from_millis(n);
+        assert!((s.dim(ms(1_499)) - 0.45).abs() < 1e-4);
+        assert_eq!(s.dim(ms(1_500)), 0.0);
+    }
+
+    #[test]
     fn after_3_minutes_it_closes_without_the_dock_and_hands_the_dimmer_over() {
         let t0 = Instant::now();
         let mut s = opened_at(t0);
