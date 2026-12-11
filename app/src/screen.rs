@@ -633,6 +633,16 @@ mod tests {
     }
 
     #[test]
+    fn every_status_gets_the_next_sequence_number() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        assert_eq!(screen.view(now).status_seq, 0);
+        feed(&mut screen, status("One", 0), now);
+        assert_eq!(screen.view(now).status_seq, 1);
+        feed(&mut screen, status("One", 0), now);
+        assert_eq!(screen.view(now).status_seq, 2);
+    }
+
+    #[test]
     fn a_zero_length_counts_as_no_length() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         let mut s = status("One", 0);
