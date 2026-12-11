@@ -448,6 +448,18 @@ mod tests {
     }
 
     #[test]
+    fn a_post_is_held_up_to_the_last_millisecond_before_two_seconds() {
+        for (ms, shown) in [(2_299, 50), (2_300, 40)] {
+            let t0 = Instant::now();
+            let mut s = on_delay(40);
+            s.key_at(Key::Right, t0);
+            s.due_delay(at(t0, 300));
+            s.sync_delay(40, at(t0, ms));
+            assert_eq!(s.delay(), shown, "{ms} ms");
+        }
+    }
+
+    #[test]
     fn the_stepper_buttons_step_on_release_and_focus_the_row() {
         let t0 = Instant::now();
         let mut s = open();

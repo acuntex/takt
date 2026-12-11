@@ -302,6 +302,13 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_command_is_named_for_the_log() {
+        assert_eq!(Command::from(Transport::Next).name(), "next");
+        assert_eq!(Command::Seek(5).name(), "seek");
+        assert_eq!(Command::Delay(40).name(), "delay");
+    }
+
+    #[test]
     fn commands_are_the_daemons_words() {
         assert_eq!(Transport::Play.command(), "play");
         assert_eq!(Transport::Pause.command(), "pause");
