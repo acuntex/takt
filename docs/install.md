@@ -45,18 +45,19 @@ that file up only before reflashing or resetting the TV.
 
 If `/media/developer/apps` was deleted, the TV keeps running until the next reboot, but the Homebrew
 Channel's service directory is gone, so SSH and root come back only after the Channel is restored.
-Do this before any reboot:
+Do this before any reboot, and only after the user confirmed it in chat:
 
 1. Download the Homebrew Channel release IPK and its manifest from
    `https://github.com/webosbrew/webos-homebrew-channel/releases` (the version that was installed).
-   Check `sha256sum <ipk>` against `ipkHash.sha256` in the manifest.
-2. On the host, in a new empty directory: `ar x <ipk>`. Then `mkdir -p /media/developer/apps` on the
-   TV and `cat data.tar.gz | ssh root@<tv-ip> 'tar -xzf - -C /media/developer/apps'`.
-3. Do the same for the other apps that were installed (for example PicCap, from its own release
+   Check `sha256sum <ipk>` against the sha256 in the manifest.
+2. On the host, in a new empty directory: `ar x <ipk>`.
+3. On the TV: `mkdir -p /media/developer/apps`. Then, from the host:
+   `cat data.tar.gz | ssh root@<tv-ip> 'tar -xzf - -C /media/developer/apps'`.
+4. Do the same for the other apps that were installed (for example PicCap, from its own release
    page); their settings are lost.
-4. Install Takt as in `scripts/install-tv.sh`.
-5. Reboot. The Luna sockets in `/var/run` are recreated by the boot; SSH returns through the
-   Channel's `dropbear`. If `reboot` does nothing, `reboot -f`.
+5. Install Takt as in `scripts/install-tv.sh`.
+6. Ask the user, then reboot. The Luna sockets in `/var/run` are recreated by the boot, and the
+   Channel's boot hook restores root and SSH. If `reboot` does nothing, `reboot -f`.
 
 `/media/internal/takt.json` is not touched by any of this.
 
