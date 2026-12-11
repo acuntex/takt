@@ -576,6 +576,31 @@ impl Scene {
     }
 }
 
+/// A scene that is leaving: when it started and the poses it had then.
+struct Leaving {
+    scene: Scene,
+    since: Instant,
+    from: motion::Exit,
+}
+
+impl Leaving {
+    fn ms(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.since).as_secs_f32() * 1000.0
+    }
+
+    fn cover(&self, now: Instant) -> Pose {
+        motion::cover_exit(self.from.cover, self.ms(now))
+    }
+
+    fn texts(&self, now: Instant) -> [Pose; 4] {
+        let ms = self.ms(now);
+        [0, 1, 2, 3].map(|g| motion::text_exit(self.from.texts[g], g, ms))
+    }
+}
+
+/// Leaving scenes kept besides the shown one.
+const MAX_LEAVING: usize = 2;
+
 struct Entry {
     revision: u64,
     id: Shown,
@@ -596,7 +621,9 @@ fn word_crossfades(kind: Kind, old: Shown, old_word: &str, new: Shown, new_word:
 /// The scene on screen and, during a change, the one leaving it.
 pub struct Stage {
     shown: Option<Entry>,
-    leaving: Option<Scene>,
+    /// Scenes on their way out, oldest first: the shown one's predecessor, and one more when a
+    /// change interrupted a change (so at most three covers exist at once).
+    leaving: Vec<Leaving>,
     cover: Tween,
     dim: Tween,
     /// The previous scene's state word and glyph while they fade out over the new ones, and how far
@@ -609,7 +636,7 @@ impl Default for Stage {
         let now = Instant::now();
         Self {
             shown: None,
-            leaving: None,
+            leaving: Vec::new(),
             word: None,
             cover: Tween::new(1.0, COVER_SPAN, now),
             dim: Tween::new(0.0, DIM_SPAN, now),
@@ -638,10 +665,16 @@ impl Stage {
             cover_id: view.cover_id,
         };
         let scene = build()?;
+        self.change(view.revision, id, scene, now);
+        Ok(())
+    }
+
+    /// Shows `scene`: a cut, a fade or a slide, or in place of the running slide it belongs to.
+    fn change(&mut self, revision: u64, id: Shown, scene: Scene, now: Instant) {
         if let Some(entry) = &mut self.shown {
             if motion::joins(entry.id, id, entry.kind, Self::elapsed(entry, now)) {
-                (entry.revision, entry.id, entry.scene) = (view.revision, id, scene);
-                return Ok(());
+                (entry.revision, entry.id, entry.scene) = (revision, id, scene);
+                return;
             }
         }
         let old = self.shown.take();
@@ -658,7 +691,7 @@ impl Stage {
             let mut fade = Tween::new(0.0, 1.0, now);
             fade.set(now, 1.0, WORD_FADE_MS, Curve::InOut);
             self.word = old.map(|e| (e.scene, fade));
-            self.leaving = None;
+            self.leaving.clear();
         } else {
             // A later cut on the same track (a palette, the same word) lets a running fade finish.
             let same_track = old
@@ -667,20 +700,40 @@ impl Stage {
             if kind != Kind::Cut || !same_track {
                 self.word = None;
             }
-            // A change while another one runs drops the older leaving scene.
-            self.leaving = match kind {
-                Kind::Cut => None,
-                _ => old.map(|e| e.scene),
-            };
+            match (kind, old) {
+                (Kind::Cut, _) | (_, None) => self.leaving.clear(),
+                (Kind::Slide, Some(old)) => {
+                    // A scene still arriving leaves from where it is; the ones already leaving go on.
+                    let ms = Self::elapsed(&old, now);
+                    let from = match old.kind {
+                        Kind::Slide if ms < motion::DONE_MS => motion::entering(ms),
+                        Kind::Fade if ms < motion::DONE_MS => motion::fading_in(ms),
+                        _ => motion::Exit::REST,
+                    };
+                    self.leaving.push(Leaving {
+                        scene: old.scene,
+                        since: now,
+                        from,
+                    });
+                    let extra = self.leaving.len().saturating_sub(MAX_LEAVING);
+                    self.leaving.drain(..extra);
+                }
+                (Kind::Fade, Some(old)) => {
+                    self.leaving = vec![Leaving {
+                        scene: old.scene,
+                        since: now,
+                        from: motion::Exit::REST,
+                    }];
+                }
+            }
         }
         self.shown = Some(Entry {
-            revision: view.revision,
+            revision,
             id,
             scene,
             since: now,
             kind,
         });
-        Ok(())
     }
 
     fn elapsed(entry: &Entry, now: Instant) -> f32 {
@@ -701,7 +754,7 @@ impl Stage {
         self.dim.set(now, aim.dim, 1400.0, Curve::InOut);
         if let Some(entry) = &self.shown {
             if Self::elapsed(entry, now) >= motion::DONE_MS {
-                self.leaving = None;
+                self.leaving.clear();
             }
         }
     }
@@ -723,7 +776,7 @@ impl Stage {
     }
 
     pub fn in_transition(&self) -> bool {
-        self.leaving.is_some()
+        !self.leaving.is_empty()
     }
 
     /// When the running transition started.
@@ -745,19 +798,32 @@ impl Stage {
         let scene = &entry.scene;
         let level = self.level(now);
         let rest = [Pose::REST; 4];
-        match (&self.leaving, entry.kind) {
-            (Some(old), Kind::Slide) => {
-                old.room(renderer, 1.0, true, level);
+        match (self.leaving.as_slice(), entry.kind) {
+            (leaving @ [_, ..], Kind::Slide) => {
+                // The oldest room is the opaque base; each later one lies over it at the strength it
+                // had when it started to leave, and the new one fades in over all.
+                for (i, old) in leaving.iter().enumerate() {
+                    let (alpha, base) = if i == 0 {
+                        (1.0, true)
+                    } else {
+                        (old.from.room, false)
+                    };
+                    old.scene.room(renderer, alpha, base, level);
+                }
                 scene.room(renderer, motion::room_alpha(ms), false, level);
                 renderer.set_block(block);
                 scene.shadow(renderer, level);
-                old.cover(renderer, motion::cover_out(ms), level);
+                for old in leaving {
+                    old.scene.cover(renderer, old.cover(now), level);
+                }
                 scene.cover(renderer, motion::cover_in(ms), level);
-                old.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_out(g, ms)));
+                for old in leaving {
+                    old.scene.texts(renderer, &old.texts(now));
+                }
                 scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
             }
-            (Some(old), Kind::Fade) => {
-                old.room(renderer, 1.0, true, level);
+            ([old, ..], Kind::Fade) => {
+                old.scene.room(renderer, 1.0, true, level);
                 scene.room(renderer, motion::room_alpha(ms), false, level);
                 renderer.set_block(block);
                 scene.shadow(renderer, level);
@@ -765,7 +831,8 @@ impl Stage {
                     alpha,
                     ..Pose::REST
                 };
-                old.cover(renderer, fade(motion::cover_fade_out(ms)), level);
+                old.scene
+                    .cover(renderer, fade(motion::cover_fade_out(ms)), level);
                 scene.cover(renderer, fade(motion::cover_fade_in(ms)), level);
                 scene.texts(renderer, &rest);
             }
@@ -823,6 +890,81 @@ mod tests {
             }),
             ..Stage::default()
         }
+    }
+
+    fn shown_track(track: u64) -> Shown {
+        Shown {
+            playing: true,
+            track,
+            cover_id: track,
+        }
+    }
+
+    #[test]
+    fn a_second_change_midway_sends_the_arriving_scene_out_from_where_it_is() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, shown_track(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, shown_track(2), Scene::empty([2, 2, 2]), ms(2000));
+        stage.change(3, shown_track(3), Scene::empty([3, 3, 3]), ms(2300));
+        assert_eq!(stage.leaving.len(), 2, "the first one is still leaving too");
+        let want = motion::entering(300.0);
+        let newest = &stage.leaving[1];
+        assert_eq!(newest.cover(ms(2300)), want.cover, "no snap");
+        assert_eq!(newest.texts(ms(2300)), want.texts, "no snap");
+        assert!((newest.from.room - want.room).abs() < 1e-6);
+        // The older one went on from its own start.
+        assert_eq!(stage.leaving[0].cover(ms(2300)), motion::cover_out(300.0));
+    }
+
+    #[test]
+    fn a_slide_interrupting_a_cover_fade_leaves_the_cover_from_its_alpha() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        let same_track = |cover_id| Shown {
+            playing: true,
+            track: 1,
+            cover_id,
+        };
+        stage.change(1, same_track(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, same_track(2), Scene::empty([2, 2, 2]), ms(2000));
+        stage.change(3, shown_track(2), Scene::empty([3, 3, 3]), ms(2300));
+        let newest = stage.leaving.last().unwrap();
+        assert!((newest.cover(ms(2300)).alpha - motion::cover_fade_in(300.0)).abs() < 1e-6);
+        assert!(newest.cover(ms(2300)).alpha < 1.0, "it was still fading in");
+    }
+
+    #[test]
+    fn a_change_after_a_finished_slide_leaves_from_rest() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, shown_track(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, shown_track(2), Scene::empty([2, 2, 2]), ms(2000));
+        stage.advance(ms(2000 + motion::DONE_MS as u64 + 10));
+        assert!(!stage.in_transition());
+        stage.change(3, shown_track(3), Scene::empty([3, 3, 3]), ms(5000));
+        assert_eq!(stage.leaving.len(), 1);
+        assert_eq!(stage.leaving[0].from, motion::Exit::REST);
+    }
+
+    #[test]
+    fn at_most_three_covers_exist_at_once() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, shown_track(1), Scene::empty([1, 1, 1]), t0);
+        for track in 2..8 {
+            stage.change(
+                track,
+                shown_track(track),
+                Scene::empty([9, 9, 9]),
+                ms(2000 + 100 * track),
+            );
+        }
+        assert_eq!(stage.leaving.len(), 2, "the shown scene and two leaving");
     }
 
     #[test]
