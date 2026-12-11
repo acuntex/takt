@@ -23,7 +23,7 @@ exclude_re = [
   '^src/anim\.rs:87:33: replace < with <= in Tween::set',
   # `phase < 0.4` against `<=`: at exactly 0.4 both branches give 1.0, so the curve is continuous
   # there and no input tells them apart.
-  '^src/motion\.rs:133:23: replace < with <= in dot_pulse',
+  '^src/motion\.rs:\d+:23: replace < with <= in dot_pulse',
   # `Label::set` and `set_face` rasterise through SDL_ttf and upload to GL, which needs a window and a
   # context; what decides whether they run at all (`Label::stale`) is tested on its own.
   '^src/label\.rs:\d+:\d+: .*Label::set',
