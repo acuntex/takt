@@ -1,9 +1,12 @@
 //! Takt's native TV screen. So far: a sample scene on the brand background that Back closes.
 
+mod client;
 mod draw;
 mod event;
 mod ffi;
+mod http;
 mod pixels;
+mod status;
 mod text;
 
 use std::ffi::{c_void, CStr};
@@ -11,12 +14,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use client::Event;
 use draw::{Rect, Renderer, Texture};
 use text::{Face, Fonts};
 
 const BACKGROUND: [u8; 3] = [37, 16, 58];
 const LIGHT: [u8; 4] = [253, 240, 185, 255];
 const SAND: [u8; 4] = [182, 172, 163, 255];
+const DAEMON: &str = "127.0.0.1:3927";
 const ICON: &[u8] = include_bytes!("../../packaging/largeIcon.png");
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
 const FRAME: Duration = Duration::from_millis(16);
@@ -91,6 +96,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
     let renderer = Renderer::new(gl)?;
     let scene = sample_scene(&renderer, &Fonts::open(sdl, ttf)?)?;
+    let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
+    let events = client::spawn(daemon);
+    let mut shown = None;
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut first = true;
     loop {
@@ -103,6 +111,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     return Ok(());
                 }
             }
+        }
+
+        while let Ok(event) = events.try_recv() {
+            log_event(&event, &mut shown);
         }
 
         renderer.clear(BACKGROUND);
@@ -155,4 +167,23 @@ fn sample_scene(renderer: &Renderer, fonts: &Fonts) -> Result<Vec<(Texture, Rect
         }
     }
     Ok(scene)
+}
+
+/// Until the playing screen exists, what the daemon reports goes to stderr.
+fn log_event(event: &Event, shown: &mut Option<(status::State, Option<String>)>) {
+    match event {
+        Event::Online => eprintln!("takt-app: daemon online"),
+        Event::Offline => eprintln!("takt-app: daemon offline"),
+        Event::Status(status) => {
+            let now = (status.state, status.title.clone());
+            if shown.as_ref() != Some(&now) {
+                eprintln!("takt-app: status {:?} {:?}", now.0, now.1);
+                *shown = Some(now);
+            }
+        }
+        Event::Artwork { revision, image } => {
+            let size = image.as_ref().map(Vec::len);
+            eprintln!("takt-app: artwork revision {revision}, bytes {size:?}");
+        }
+    }
 }
