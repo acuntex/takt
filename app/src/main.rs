@@ -38,6 +38,8 @@ use text::Fonts;
 const DAEMON: &str = "127.0.0.1:3927";
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
 const FRAME: Duration = Duration::from_millis(16);
+/// How often a hidden window looks for events: nothing is drawn meanwhile.
+const HIDDEN_POLL: Duration = Duration::from_millis(100);
 /// How long the dock takes to slide in or out.
 const DOCK_SLIDE: Duration = Duration::from_millis(450);
 /// How long a screenshot waits for the daemon's artwork before it takes what it has.
@@ -137,6 +139,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     };
     let mut heard = false;
     let mut idle = idle::Idle::new(Instant::now());
+    // The window is hidden or minimised: events are still read, nothing is drawn.
+    let mut hidden = false;
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
@@ -175,6 +179,17 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     }
                 }
                 match input {
+                    Some(event::Input::Window(change)) => match change {
+                        event::Window::Hidden => hidden = true,
+                        event::Window::Shown => {
+                            hidden = false;
+                            idle.touch(started, view.playing);
+                        }
+                        // Home or an overlay took the focus: no dock, no focus look, the music and
+                        // the picture go on.
+                        event::Window::FocusLost => dock.close(),
+                        event::Window::FocusGained => {}
+                    },
                     Some(event::Input::Motion { x, y }) if track => {
                         dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
                     }
@@ -208,6 +223,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     }
                 }
             }
+        }
+        if hidden {
+            std::thread::sleep(HIDDEN_POLL);
+            continue;
         }
         if act_on(dock.tick(started), &mut control, started) {
             return Ok(());
