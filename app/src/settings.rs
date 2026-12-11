@@ -876,7 +876,8 @@ mod tests {
         assert_eq!(s.key_at(Key::Ok, t0), Act::SaveName("Den".into()));
         assert_eq!(s.draft(), None, "the edit is over");
         assert!(s.saved_note(at(t0, 2000)));
-        assert!(!s.saved_note(at(t0, 2700)), "the note lasts 2.6 s");
+        assert!(s.saved_note(at(t0, 2599)));
+        assert!(!s.saved_note(at(t0, 2600)), "the note lasts 2.6 s");
     }
 
     #[test]
@@ -938,6 +939,20 @@ mod tests {
         assert_eq!(s.key(Key::Back), Act::Closed);
         s.open(Instant::now());
         assert_eq!(s.draft(), None);
+    }
+
+    #[test]
+    fn while_editing_the_pointer_moves_the_focus_between_save_and_cancel() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        assert_eq!(s.focus(), Row::Name);
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Cancel);
+        s.pointer_moved(Some(Row::Name));
+        assert_eq!(s.focus(), Row::Name);
+        s.pointer_moved(Some(Row::Cancel));
+        s.pointer_moved(Some(Row::Done));
+        assert_eq!(s.focus(), Row::Cancel, "nothing else takes the pointer");
     }
 
     #[test]
