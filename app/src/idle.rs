@@ -256,6 +256,60 @@ mod tests {
     }
 
     #[test]
+    fn every_place_has_its_own_offset_and_the_block_fades_back_in_gradually() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), false);
+        let at = |ms: f32| idle.look(s(t0, 15.0 + ms / 1000.0), false);
+        let places = [
+            (-420.0, -220.0),
+            (460.0, 200.0),
+            (-440.0, 230.0),
+            (420.0, -210.0),
+        ];
+        for (n, place) in places.into_iter().enumerate() {
+            let look = at((n + 1) as f32 * 9_000.0 + 1_000.0);
+            assert_eq!((look.dx, look.dy), place, "hop {}", n + 1);
+        }
+        // 700 ms into the fade-in, which takes 1.4 s after the 0.9 s fade-out.
+        let mid = at(9_000.0 + 900.0 + 700.0);
+        assert!((mid.alpha - 0.5).abs() < 0.01, "{}", mid.alpha);
+    }
+
+    #[test]
+    fn the_shrink_and_the_dim_are_under_way_a_third_of_a_second_in() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 30.0), true);
+        let look = idle.look(s(t0, 30.3), true);
+        let shrink = OUT.at(300.0 / 600.0);
+        assert!((look.scale - (1.0 + (0.62 - 1.0) * shrink)).abs() < 1e-3);
+        assert!(
+            (look.dim - 0.45 * (300.0 / 1400.0)).abs() < 1e-3,
+            "{}",
+            look.dim
+        );
+        assert!((look.chrome - (1.0 - shrink)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn waking_in_a_hopped_place_brings_the_block_home_over_a_second() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 30.0), true);
+        let t = s(t0, 30.0 + 9.0 + 3.0);
+        let from = idle.look(t, true);
+        assert_eq!((from.dx, from.dy), (-420.0, -220.0));
+        assert!(idle.touch(t, true));
+        let mid = idle.look(s(t, 0.3), true);
+        let slow = OUT.at(0.3 / 1.0);
+        let quick = OUT.at(300.0 / 600.0);
+        assert!((mid.dx - from.dx * (1.0 - slow)).abs() < 1e-2, "{}", mid.dx);
+        assert!((mid.dy - from.dy * (1.0 - slow)).abs() < 1e-2, "{}", mid.dy);
+        assert!((mid.scale - (from.scale + (1.0 - from.scale) * quick)).abs() < 1e-3);
+    }
+
+    #[test]
     fn long_idle_without_playback_dims_to_three_quarters() {
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
