@@ -3,7 +3,7 @@
 //! One worker thread, so a slow or dead daemon never stalls the render loop. The PIN is read again
 //! for every command and a rejected command is dropped, never retried: the daemon counts wrong PINs.
 
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crate::event::Key;
@@ -131,17 +131,34 @@ impl Control {
     }
 }
 
-/// One command: read the PIN, post. Errors name the step and the status, never the PIN.
-fn run(addr: &str, command: impl Into<Command>, timeout: Duration) -> Result<(), String> {
-    let command = command.into();
+/// Asks the daemon for its PIN (it answers on loopback only). Errors never contain the PIN.
+fn fetch_pin(addr: &str, timeout: Duration) -> Result<String, String> {
     let (head, body) = http::get(addr, "/api/pin", timeout)?;
     if head.status != 200 {
         return Err(format!("PIN request: status {}", head.status));
     }
-    let pin = serde_json::from_slice::<serde_json::Value>(&body)
+    serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| v["pin"].as_str().map(str::to_owned))
-        .ok_or("PIN request: no PIN in the answer")?;
+        .ok_or_else(|| "PIN request: no PIN in the answer".to_owned())
+}
+
+/// Reads the PIN on its own thread; the answer arrives on the returned channel, `None` on failure.
+pub fn read_pin(addr: String) -> Receiver<Option<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pin = fetch_pin(&addr, TIMEOUT)
+            .map_err(|error| eprintln!("takt-app: {error}"))
+            .ok();
+        let _ = tx.send(pin);
+    });
+    rx
+}
+
+/// One command: read the PIN, post. Errors name the step and the status, never the PIN.
+fn run(addr: &str, command: impl Into<Command>, timeout: Duration) -> Result<(), String> {
+    let command = command.into();
+    let pin = fetch_pin(addr, timeout)?;
     let pin = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
     let json = format!(r#"{{"pin":{pin},{}}}"#, command.body());
     let head = http::post(addr, "/api/transport", &json, timeout)?;
