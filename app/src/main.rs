@@ -1,13 +1,18 @@
-//! Takt's native TV screen. So far: a sample scene on the brand background that Back closes.
+//! Takt's native TV screen: the playing screen, following the daemon. Back closes it.
 
+mod art;
 mod client;
 mod draw;
 mod event;
 mod ffi;
 mod http;
+mod palette;
 mod pixels;
+mod scene;
+mod screen;
 mod status;
 mod text;
+mod wrap;
 
 use std::ffi::{c_void, CStr};
 use std::path::PathBuf;
@@ -15,16 +20,16 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use client::Event;
-use draw::{Rect, Renderer, Texture};
-use text::{Face, Fonts};
+use draw::Renderer;
+use scene::Scene;
+use screen::Screen;
+use text::Fonts;
 
-const BACKGROUND: [u8; 3] = [37, 16, 58];
-const LIGHT: [u8; 4] = [253, 240, 185, 255];
-const SAND: [u8; 4] = [182, 172, 163, 255];
 const DAEMON: &str = "127.0.0.1:3927";
-const ICON: &[u8] = include_bytes!("../../packaging/largeIcon.png");
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
 const FRAME: Duration = Duration::from_millis(16);
+/// How long a screenshot waits for the daemon's artwork before it takes what it has.
+const SHOT_WAIT: Duration = Duration::from_secs(3);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_GL_CONTEXT_MAJOR_VERSION: i32 = 17;
@@ -95,12 +100,15 @@ fn run() -> Result<(), String> {
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
     let renderer = Renderer::new(gl)?;
-    let scene = sample_scene(&renderer, &Fonts::open(sdl, ttf)?)?;
+    let fonts = Fonts::open(sdl, ttf)?;
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon);
-    let mut shown = None;
+    let mut screen = Screen::new();
+    let mut scene: Option<(u64, Scene)> = None;
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut first = true;
+    let began = Instant::now();
+    let mut heard = false;
     loop {
         let started = Instant::now();
         // SAFETY: the buffer is as large as an SDL_Event and aligned for it.
@@ -114,22 +122,24 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
 
         while let Ok(event) = events.try_recv() {
-            log_event(&event, &mut shown);
+            heard |= matches!(event, Event::Artwork { .. });
+            screen.apply(event, started);
         }
 
-        renderer.clear(BACKGROUND);
-        for (texture, rect) in &scene {
-            renderer.draw(texture, *rect, [1.0; 4]);
+        let view = screen.view(started);
+        if scene.as_ref().map(|(revision, _)| *revision) != Some(view.revision) {
+            scene = Some((view.revision, Scene::build(&renderer, &fonts, &view)?));
         }
-        let track = Rect {
-            x: 870.0,
-            y: 748.0,
-            w: 954.0,
-            h: 6.0,
-        };
-        renderer.fill(track, [1.0, 1.0, 1.0, 0.14]);
+        if let Some((_, scene)) = &scene {
+            scene.draw(&renderer, view.progress);
+        }
 
         if let Some(path) = &shot {
+            // A screenshot waits for what the daemon has to say, but not forever.
+            if !heard && began.elapsed() < SHOT_WAIT {
+                std::thread::sleep(FRAME);
+                continue;
+            }
             return pixels::save_png(&renderer.read_frame(), path);
         }
         // SAFETY: the window and its context are alive.
@@ -138,52 +148,5 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             eprintln!("takt-app: first frame");
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
-    }
-}
-
-/// A placeholder until the playing screen exists: the icon where the cover will sit, and two lines.
-fn sample_scene(renderer: &Renderer, fonts: &Fonts) -> Result<Vec<(Texture, Rect)>, String> {
-    let icon = renderer.upload(&pixels::decode(ICON)?);
-    let cover = Rect {
-        x: 150.0,
-        y: 190.0,
-        w: 600.0,
-        h: 600.0,
-    };
-    let mut scene = vec![(icon, cover)];
-    for (face, size, line, color, y) in [
-        (Face::Display, 124, "TAKT", LIGHT, 420.0),
-        (Face::Sans, 46, "Native screen · drawing test", SAND, 600.0),
-    ] {
-        if let Some(image) = fonts.line(face, size, line, color)? {
-            let texture = renderer.upload(&image);
-            let rect = Rect {
-                x: 870.0,
-                y,
-                w: texture.width as f32,
-                h: texture.height as f32,
-            };
-            scene.push((texture, rect));
-        }
-    }
-    Ok(scene)
-}
-
-/// Until the playing screen exists, what the daemon reports goes to stderr.
-fn log_event(event: &Event, shown: &mut Option<(status::State, Option<String>)>) {
-    match event {
-        Event::Online => eprintln!("takt-app: daemon online"),
-        Event::Offline => eprintln!("takt-app: daemon offline"),
-        Event::Status(status) => {
-            let now = (status.state, status.title.clone());
-            if shown.as_ref() != Some(&now) {
-                eprintln!("takt-app: status {:?} {:?}", now.0, now.1);
-                *shown = Some(now);
-            }
-        }
-        Event::Artwork { revision, image } => {
-            let size = image.as_ref().map(Vec::len);
-            eprintln!("takt-app: artwork revision {revision}, bytes {size:?}");
-        }
     }
 }

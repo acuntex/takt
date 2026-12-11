@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+// A stand-in for the daemon's /events and /api/artwork, to look at the native screen without Music
+// Assistant: `node scripts/app-fake-daemon.js <scenario> [port]`, then
+// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart.
+"use strict";
+const http = require("http");
+const zlib = require("zlib");
+
+const SCENARIOS = {
+  playing: {
+    state: "playing",
+    title: "Neon Harbour",
+    artist: "Mara Vell",
+    album: "Harbour Lights",
+    color: {
+      background_dark: [58, 16, 48],
+      background_light: [245, 232, 236],
+      primary: [194, 54, 122],
+      accent: [255, 122, 89],
+      on_dark: [255, 240, 230],
+      on_light: [30, 12, 24],
+    },
+    art: [
+      [194, 54, 122],
+      [255, 160, 90],
+    ],
+  },
+  paused: {
+    state: "paused",
+    title: "Salt and Static",
+    artist: "Okonkwo & The Tides",
+    album: "Low Tide Radio",
+    color: {
+      background_dark: [10, 40, 52],
+      primary: [40, 150, 170],
+      accent: [120, 220, 200],
+      on_dark: [230, 250, 245],
+    },
+    art: [
+      [30, 120, 150],
+      [140, 230, 200],
+    ],
+  },
+  long: {
+    state: "playing",
+    title:
+      "The Extraordinarily Long Way Home Through Every Single Station Of The Night Line And Back Again",
+    artist: "A Choir Of Several Hundred Remarkably Patient Voices Singing Together In One Room",
+    album: "A Very Long Album Title That Goes On And On Past The Edge Of The Column",
+    color: null,
+    art: [
+      [90, 66, 74],
+      [219, 185, 196],
+    ],
+  },
+  noart: {
+    state: "playing",
+    title: "Unlisted",
+    artist: "juno & the lantern",
+    album: "",
+    color: { primary: [80, 110, 220], accent: [255, 200, 70] },
+    art: null,
+  },
+};
+
+function crc32(buffer) {
+  let crc = ~0;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+function chunk(type, data) {
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  out.write(type, 4, "latin1");
+  data.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+  return out;
+}
+
+// A 640x640 diagonal gradient with a bright disc, as a PNG.
+function artwork([from, to]) {
+  const size = 640;
+  const raw = Buffer.alloc(size * (size * 3 + 1));
+  for (let y = 0; y < size; y++) {
+    raw[y * (size * 3 + 1)] = 0;
+    for (let x = 0; x < size; x++) {
+      const t = (x + y) / (2 * size);
+      const disc = Math.hypot(x - 420, y - 220) < 120 ? 0.35 : 0;
+      for (let c = 0; c < 3; c++) {
+        const v = from[c] + (to[c] - from[c]) * t;
+        raw[y * (size * 3 + 1) + 1 + x * 3 + c] = Math.min(255, v + 255 * disc * 0.4);
+      }
+    }
+  }
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(size, 0);
+  head.writeUInt32BE(size, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", head),
+    chunk("IDAT", zlib.deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const scenario = SCENARIOS[process.argv[2] || "playing"];
+if (!scenario) {
+  console.error("scenarios: " + Object.keys(SCENARIOS).join(", "));
+  process.exit(2);
+}
+const port = Number(process.argv[3] || 3927);
+const image = scenario.art && artwork(scenario.art);
+const started = Date.now();
+
+function status() {
+  const elapsed = scenario.state === "playing" ? Date.now() - started : 0;
+  return JSON.stringify({
+    state: scenario.state,
+    title: scenario.title,
+    artist: scenario.artist,
+    album: scenario.album,
+    artwork_revision: image ? 1 : 0,
+    color: scenario.color,
+    progress_ms: 62000 + elapsed,
+    duration_ms: 214000,
+    playback_speed: 1000,
+    metadata_revision: 1,
+  });
+}
+
+http
+  .createServer((req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+      res.write("data: " + status() + "\n\n");
+      const timer = setInterval(() => res.write("data: " + status() + "\n\n"), 1000);
+      req.on("close", () => clearInterval(timer));
+    } else if (req.url.startsWith("/api/artwork") && image) {
+      res.writeHead(200, { "Content-Type": "image/png", ETag: '"1"', "Cache-Control": "no-store" });
+      res.end(image);
+    } else if (req.url.startsWith("/api/artwork")) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end('{"error":"no artwork"}');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  })
+  .listen(port, "127.0.0.1", () => console.error("fake daemon on 127.0.0.1:" + port));
