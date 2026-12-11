@@ -5,7 +5,7 @@ rewrites.
 
 ## Before the first command
 
-- The daemon depends on `syncspin-client` from crates.io, pinned to `=0.5.0`; a local `syncspin`
+- The daemon depends on `syncspin-client` from crates.io, pinned to `=0.6.0`; a local `syncspin`
   checkout is not needed.
 - Tools: Rust stable with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm, `gitleaks`,
   `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for builds and
