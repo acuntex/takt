@@ -4,22 +4,19 @@ The short version is in the [README](../README.md). This page has the details.
 
 ## Volume
 
-Music Assistant moves the TV's master volume and the TV reports back the level it actually reached,
-so the MA slider and the TV stay in step. Remote changes are reported to MA during playback.
+**The TV volume rules the loudness.** Takt never writes it: the remote (or the soundbar's own
+control) is the only way to change how loud Takt is. Music Assistant is always told 100; a volume
+command from it changes nothing and is answered with 100 again. Its slider stays visible because the
+Sendspin client always announces volume support.
 
-A level up to 40 is applied directly. Above 40, one MA command may raise the volume by at most 20
-points (TV 15 + MA 100 → TV 40; TV 40 + MA 100 → TV 60), and the applied value is reported back at
-once so the MA slider follows it. Lowering is always allowed. The guard applies per MA command:
-repeated unsafe commands are clamped and reported each time.
+Takt's own PulseAudio sink `pcm_output` (override with `TAKT_PULSE_SINK`) is set to 100 % at every
+stream start, so no level left behind there adds to the TV volume. A missing or failing `pactl` is
+logged and affects neither playback nor the daemon.
 
-While no Luna volume snapshot exists yet, an MA volume command is ignored instead of clamping from
-0, so the TV cannot drop to 40 by accident. The initial state reports 0 for safety until the first
-Luna snapshot arrives; a playback start re-reports whatever is known by then.
+The TV UI and `/api/status` show the TV's own level.
 
-**The audible level is the PulseAudio sink.** On this TV the TV master alone does not change the
-sound on the PulseAudio output path, so the daemon also sets `pcm_output` (override with
-`TAKT_PULSE_SINK`) using a perceptual curve: 20 → 45 %, 50 → 71 %, 100 → 100 %. A missing or failing
-`pactl` is logged and affects neither playback nor the daemon.
+Mute works from both sides: a Music Assistant mute sets the TV mute, and a mute from the remote is
+reported to Music Assistant while playing.
 
 ## Pause, mute and leaving the app
 

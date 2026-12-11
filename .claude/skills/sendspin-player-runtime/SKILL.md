@@ -9,10 +9,10 @@ description:
 
 `daemon/` is a native Rust player: Noise-encrypted Sendspin over WebSocket -> FLAC decode
 (GStreamer) -> PulseAudio sink `pcm_output`. The web UI only talks to the daemon's HTTP API/SSE. The
-Sendspin protocol itself (Noise handshake, session, volume policy, reconnect) lives in the external
-`syncspin` crate, pinned to an exact crates.io version; the daemon only maps its events onto the TV
-and the sink. Bumping it means changing that version in `daemon/Cargo.toml` after reviewing the
-upstream changelog.
+Sendspin protocol itself (Noise handshake, session, volume messages, reconnect) lives in the
+external `syncspin` crate, pinned to an exact crates.io version; the daemon only maps its events
+onto the TV and the sink. Bumping it means changing that version in `daemon/Cargo.toml` after
+reviewing the upstream changelog.
 
 ## Non-negotiables
 
@@ -21,12 +21,10 @@ upstream changelog.
 - **Stable identity.** The client ID and secret live in `/media/internal/takt.json` (0600, atomic
   writes). Keep the keypair across rebuilds and reinstalls; MA would see a new player and need
   re-approval.
-- **Volume guard.** A TV volume of 40 or below may move to any value. Above 40 one MA _request_ may
-  add at most **+20**; the client (`VolumePolicy{40, 20, threshold_floor}`) applies it and reports
-  the applied value, and the daemon moves the TV to match. A level the TV itself is at is never
-  clamped: it is reported unchanged with `ControlHandle::report_volume`, so MA's slider and
-  `/api/status` follow the real TV. Without a Luna snapshot the baseline is unknown and MA volume
-  commands are ignored until the first TV report; do not invent 0 as a baseline.
+- **Volume is the TV's.** The daemon never writes the TV volume. MA is always told 100 (`MA_VOLUME`
+  in `app.rs`, sent with `ControlHandle::report_volume`), also in answer to a volume command; the
+  client always advertises `volume`, so MA keeps its slider. The TV level is only read, for the UI
+  and `/api/status`.
 - **Mute is user intent.** An MA `mute` command or a mute pressed on the remote sets and records the
   TV mute, is reported to MA while playing, and survives track changes, seeks, pause/resume and
   reconnects. The daemon never mutes the TV on its own: on `stream/end` it stops the sink, and
@@ -34,9 +32,8 @@ upstream changelog.
   flush API; its buffer dies with the process). `Action::FlushSink` stays as the client's barrier
   and is a no-op here; the stop is what makes a pause silent. The next `stream/start` opens a fresh
   pipeline, and `[takt] pipeline open <n> ms` in the log measures that resume cost.
-- **Audible volume is the sink.** The TV master does not change the sound on this setup; the
-  PulseAudio sink does. Perceptual mapping: 20 -> 45 %, 50 -> 71 %, 100 -> 100 %. A missing `pactl`
-  logs and degrades, never stops audio.
+- **The sink stays at full scale.** `pcm_output` is set to 100 % at every stream start and never
+  follows the TV volume. A missing `pactl` logs and degrades, never stops audio.
 - **App leave is the daemon's.** A held Luna subscription
   (`com.webos.applicationManager/getForegroundAppInfo` with `{"subscribe":true}`) pushes every
   foreground change; `daemon/src/watchdog.rs` pauses once per departure while `Playing` through an
@@ -56,7 +53,7 @@ upstream changelog.
 
 | Path                          | Purpose                                                  |
 | ----------------------------- | -------------------------------------------------------- |
-| `syncspin-client` (crates.io) | Session, Noise handshake, events, volume policy          |
+| `syncspin-client` (crates.io) | Session, Noise handshake, events, volume reporting       |
 | `daemon/src/app.rs`           | Client event -> actions, volume/mute, pause stop         |
 | `daemon/src/sink/gst.rs`      | `Sink` impl: gst/pacat pipeline, header priming, flush   |
 | `daemon/src/sink/process.rs`  | GStreamer/pacat children, 1.5 s PCM bridge, analyzer tap |
@@ -75,5 +72,5 @@ node scripts/test-visual.js
 ```
 
 Hardware checks: `scripts/tv-ssh.sh 'curl -s http://127.0.0.1:3927/api/status'`,
-`node scripts/ma/ma.mjs players`, and `cat /tmp/takt.log` on the TV. Avoid loud volume changes while
-testing; MA `volume_level` 40 is a safe level here.
+`node scripts/ma/ma.mjs players`, and `cat /tmp/takt.log` on the TV. Takt plays at the TV's volume,
+so check it before starting playback.

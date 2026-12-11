@@ -75,8 +75,9 @@ checks the pull request title. Packaging, a deploy and the Channel check stay lo
 - **Encrypted Sendspin only** (Noise `KKpsk2`, Sentinel guest). No plaintext fallback.
 - **Keep `/media/internal/takt.json`.** A new keypair means MA sees a new player and needs a manual
   re-approval.
-- **Volume:** any change up to 40 is allowed; above 40 at most +20 per MA command, and the applied
-  value must be reported back. Details in `.claude/skills/sendspin-player-runtime`.
+- **Volume:** the TV's job. The daemon never writes the TV volume, sets its own sink to 100 % at
+  stream start and tells MA a fixed 100; mute works both ways. Details in
+  `.claude/skills/sendspin-player-runtime`.
 - **Performance:** animate only `transform`/`opacity`; no masks or transitions on large layers.
   Measure with `node scripts/tv/fps.js 4` before and after a UI change.
 
@@ -91,8 +92,8 @@ checks the pull request title. Packaging, a deploy and the Channel check stay lo
   answers **loopback only**. From the host you must read the PIN off the TV screen.
 - The daemon owns the leave rule: a held Lua foreground subscription pauses on a departure, with a 5
   s query fallback. The page has no leave rule; `GET /api/foreground` stays as the readout.
-- The audible level is the PulseAudio sink `pcm_output` (perceptual curve), not the TV master; the
-  daemon drives both. `TAKT_PULSE_SINK` and `TAKT_CONFIG` override sink and config path.
+- The TV volume rules the loudness; the PulseAudio sink `pcm_output` stays at 100 %.
+  `TAKT_PULSE_SINK` and `TAKT_CONFIG` override sink and config path.
 - Identifiers are fixed: crate/binary `takt`, app id `com.github.acuntex.takt`, LS2 service
   `com.github.acuntex.takt.service`, service directory
   `/media/developer/apps/usr/palm/services/com.github.acuntex.takt.service`, init script
