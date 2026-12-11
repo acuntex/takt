@@ -107,13 +107,9 @@ impl Screen {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
         if changed {
-            // A revision that is not above everything seen so far names the previous track's
-            // cover, which must not stay under the new title.
-            self.boundary = if status.artwork_revision > self.latest {
-                self.latest
-            } else {
-                self.latest.max(status.artwork_revision)
-            };
+            // Whatever revision is known so far belongs to the previous track: its cover must not
+            // stay under the new title, and only a newer image counts.
+            self.boundary = self.latest;
             self.set_image(None, None);
         }
         self.latest = self.latest.max(status.artwork_revision);
