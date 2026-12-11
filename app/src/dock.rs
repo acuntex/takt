@@ -145,6 +145,14 @@ impl Dock {
         self.seek.map(|seek| seek.target)
     }
 
+    /// Raises the dock with the focus on the Settings pill: Settings was just closed.
+    pub fn show_settings(&mut self, now: Instant) {
+        self.visible = true;
+        self.focus = Focus::Settings;
+        self.pressed = None;
+        self.last_input = now;
+    }
+
     /// Keeps the focus on something that can take it: called every frame, so a control that goes
     /// inert under the focus (the track stops) is left at once and an OK never lands on it.
     pub fn sync(&mut self, playing: &Playing) {

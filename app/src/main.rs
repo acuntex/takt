@@ -12,11 +12,14 @@ mod event;
 mod ffi;
 mod http;
 mod idle;
+mod label;
 mod motion;
 mod palette;
 mod pixels;
 mod scene;
 mod screen;
+mod settings;
+mod settings_draw;
 mod shapes;
 mod status;
 mod text;
@@ -34,6 +37,8 @@ use dock_draw::{DockArt, Show};
 use draw::Renderer;
 use scene::{Scene, Stage};
 use screen::{Mode, Screen};
+use settings::{Act, Settings};
+use settings_draw::SettingsArt;
 use text::Fonts;
 
 const DAEMON: &str = "127.0.0.1:3927";
@@ -44,6 +49,9 @@ const HIDDEN_POLL: Duration = Duration::from_millis(100);
 /// The dock's slide in, and out at 0.7 times that (the motion guide).
 const DOCK_IN_MS: f32 = 450.0;
 const DOCK_OUT_MS: f32 = 315.0;
+/// The Settings panel's rise, and its leaving at 0.7 times that.
+const SETTINGS_IN_MS: f32 = 500.0;
+const SETTINGS_OUT_MS: f32 = 350.0;
 /// How long a screenshot waits for the daemon's artwork before it takes what it has.
 const SHOT_WAIT: Duration = Duration::from_secs(3);
 
@@ -119,7 +127,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let fonts = Fonts::open(sdl, ttf)?;
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
-    let mut control = Control::spawn(daemon);
+    let mut control = Control::spawn(daemon.clone());
+    let mut settings = Settings::default();
+    let mut settings_art: Option<SettingsArt> = None;
+    let mut settings_tween = anim::Tween::new(0.0, 1.0, Instant::now());
+    let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
     let mut dock_art: Option<DockArt> = None;
@@ -193,6 +205,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::FocusLost => dock.close(),
                         event::Window::FocusGained => {}
                     },
+                    Some(event::Input::Motion { x, y }) if settings.is_open() => {
+                        settings.pointer_moved(settings_draw::hit(x as f32, y as f32));
+                    }
+                    Some(event::Input::Press { x, y }) if settings.is_open() => {
+                        settings.pointer_pressed(settings_draw::hit(x as f32, y as f32));
+                    }
+                    Some(event::Input::Release { x, y }) if settings.is_open() => {
+                        let act = settings.pointer_released(settings_draw::hit(x as f32, y as f32));
+                        settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
+                    }
                     Some(event::Input::Motion { x, y }) => {
                         dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
                     }
@@ -202,11 +224,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     }
                     Some(event::Input::Release { x, y }) => {
                         let hit = dock_draw::hit(x as f32, y as f32);
-                        if act_on(
-                            dock.pointer_released(hit, &playing, started),
-                            &mut control,
-                            started,
-                        ) {
+                        let act = dock.pointer_released(hit, &playing, started);
+                        if act == Do::OpenSettings {
+                            settings.open();
+                            dock.close();
+                        } else if act_on(act, &mut control, started) {
                             return Ok(());
                         }
                     }
@@ -215,8 +237,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
+                        if settings.is_open() {
+                            let act = settings.key(key);
+                            settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
+                            continue;
+                        }
                         let act = dock.key(key, &playing, started);
-                        if act_on(act, &mut control, started) {
+                        if act == Do::OpenSettings {
+                            settings.open();
+                            dock.close();
+                        } else if act_on(act, &mut control, started) {
                             return Ok(());
                         }
                     }
@@ -228,6 +258,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             continue;
         }
         dock.sync(&playing);
+        if let Some(answer) = &pin_answer {
+            if let Ok(pin) = answer.try_recv() {
+                if let Some(pin) = pin {
+                    settings.pin_read(pin);
+                }
+                pin_answer = None;
+            }
+        }
         if act_on(dock.tick(started), &mut control, started) {
             return Ok(());
         }
@@ -300,7 +338,50 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, at);
+            // TAKT_SETTINGS=pin|reveal|done shows the panel (with the PIN revealed, or Done focused).
+            if let Ok(what) = std::env::var("TAKT_SETTINGS") {
+                settings.open();
+                match what.as_str() {
+                    "reveal" => {
+                        settings.key(event::Key::Ok);
+                        settings.pin_read("4821".to_owned());
+                    }
+                    "done" => {
+                        settings.key(event::Key::Down);
+                    }
+                    _ => {}
+                }
+                dock.close();
+                dock_amount = 0.0;
+            }
+            let behind = if settings.is_open() { 1.0 } else { 0.0 };
+            draw_settings(
+                &mut settings_art,
+                &renderer,
+                &fonts,
+                &settings,
+                &view,
+                behind,
+                at - Duration::from_millis(600),
+            )?;
+            draw_scene(
+                &stage,
+                &renderer,
+                &idle,
+                &view,
+                1.0 - dock_amount,
+                behind,
+                at,
+            );
+            draw_settings(
+                &mut settings_art,
+                &renderer,
+                &fonts,
+                &settings,
+                &view,
+                behind,
+                at,
+            )?;
             draw_dock(
                 &mut dock_art,
                 &renderer,
@@ -321,7 +402,21 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             dock_tween.set(started, 0.0, DOCK_OUT_MS, anim::Curve::CoverOut);
         }
         dock_amount = dock_tween.value(started);
-        draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, started);
+        if settings.is_open() {
+            settings_tween.set(started, 1.0, SETTINGS_IN_MS, anim::Curve::Out);
+        } else {
+            settings_tween.set(started, 0.0, SETTINGS_OUT_MS, anim::Curve::CoverOut);
+        }
+        let behind = settings_tween.value(started);
+        draw_scene(
+            &stage,
+            &renderer,
+            &idle,
+            &view,
+            1.0 - dock_amount,
+            behind,
+            started,
+        );
         draw_dock(
             &mut dock_art,
             &renderer,
@@ -330,6 +425,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             dock_amount,
             &view,
             &playing,
+            started,
+        )?;
+        draw_settings(
+            &mut settings_art,
+            &renderer,
+            &fonts,
+            &settings,
+            &view,
+            behind,
             started,
         )?;
         // SAFETY: the window and its context are alive.
@@ -349,15 +453,26 @@ fn draw_scene(
     idle: &idle::Idle,
     view: &screen::View,
     line: f32,
+    behind: f32,
     now: Instant,
 ) {
     let look = idle.look(now, view.playing);
-    let block = (look != idle::Look::REST).then_some(draw::Block {
-        scale: look.scale,
-        dx: look.dx,
-        dy: look.dy,
-        alpha: look.alpha,
-    });
+    let block = (look != idle::Look::REST)
+        .then_some(draw::Block {
+            scale: look.scale,
+            dx: look.dx,
+            dy: look.dy,
+            alpha: look.alpha,
+        })
+        // Behind the Settings panel the cover and text group sits back: 0.94 and 0.22.
+        .or_else(|| {
+            (behind > 0.0).then_some(draw::Block {
+                scale: 1.0 - 0.06 * behind,
+                dx: 0.0,
+                dy: 0.0,
+                alpha: 1.0 - 0.78 * behind,
+            })
+        });
     stage.draw(renderer, view.progress, line * look.chrome, now, block);
     let overlay = look.overlay(stage.level(now).dim);
     if overlay > 0.0 {
@@ -368,6 +483,61 @@ fn draw_scene(
             h: draw::HEIGHT as f32,
         };
         renderer.fill(full, [0.0, 0.0, 0.0, overlay]);
+    }
+}
+
+/// Draws the Settings panel at `amount` (0 closed, 1 open).
+fn draw_settings(
+    art: &mut Option<SettingsArt>,
+    renderer: &Renderer,
+    fonts: &Fonts,
+    settings: &Settings,
+    view: &screen::View,
+    amount: f32,
+    now: Instant,
+) -> Result<(), String> {
+    if amount <= 0.0 {
+        return Ok(());
+    }
+    let art = art.get_or_insert_with(|| SettingsArt::build(renderer, now));
+    art.draw(
+        renderer,
+        fonts,
+        &settings_draw::Show {
+            now,
+            amount,
+            focus: settings.focus(),
+            pressed: settings.pressed(),
+            pin: settings.shown_pin(),
+            revealed: settings.revealed(),
+            server: &view.server,
+            link: match view.mode {
+                Mode::Offline => settings_draw::Link::Unreachable,
+                Mode::Brand(screen::Empty::Connecting) => settings_draw::Link::Connecting,
+                _ => settings_draw::Link::Connected,
+            },
+            player: &view.player,
+            palette: &view.palette,
+        },
+    )
+}
+
+/// Carries out what Settings asked for.
+fn settings_act(
+    act: Act,
+    dock: &mut Dock,
+    pin_answer: &mut Option<std::sync::mpsc::Receiver<Option<String>>>,
+    daemon: &str,
+    now: Instant,
+) {
+    match act {
+        Act::Nothing => {}
+        Act::ReadPin => *pin_answer = Some(control::read_pin(daemon.to_owned())),
+        Act::Closed => {
+            // A PIN still on its way belongs to the session that asked: it dies with it.
+            *pin_answer = None;
+            dock.show_settings(now);
+        }
     }
 }
 
