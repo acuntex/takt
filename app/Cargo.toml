@@ -1,0 +1,12 @@
+[package]
+name = "takt-app"
+version = "0.0.0"
+edition = "2021"
+description = "Takt — native TV screen for LG webOS"
+publish = false
+
+[dependencies]
+libloading = "=0.8.9"
+
+[profile.release]
+strip = true
