@@ -790,6 +790,63 @@ fn track_cleared_removes_the_metadata_and_keeps_playback_and_artwork() {
 }
 
 #[test]
+fn the_artist_image_has_its_own_channel_and_revision() {
+    let (mut app, _tv) = test_app();
+    let album = ArtworkImage {
+        format: ImageFormat::Jpeg,
+        data: vec![0xff, 0xd8, 0x0a],
+    };
+    let artist = ArtworkImage {
+        format: ImageFormat::Jpeg,
+        data: vec![0xff, 0xd8, 0x0b],
+    };
+    app.handle_event(PlaybackEvent::Artwork {
+        channel: 1,
+        image: Some(artist.clone()),
+    });
+    {
+        let state = app.shared_state();
+        let state = state.read().expect("state lock");
+        assert_eq!(
+            state
+                .artist_artwork
+                .as_ref()
+                .map(|image| image.data.clone()),
+            Some(artist.data.clone())
+        );
+        assert_eq!(state.artist_artwork_revision, 1);
+        assert!(state.artwork.is_none(), "the album is untouched");
+        assert_eq!(state.artwork_revision, 0);
+    }
+    app.handle_event(PlaybackEvent::Artwork {
+        channel: 0,
+        image: Some(album.clone()),
+    });
+    {
+        let state = app.shared_state();
+        let state = state.read().expect("state lock");
+        assert_eq!(state.artwork_revision, 1);
+        assert_eq!(state.artist_artwork_revision, 1, "the artist is untouched");
+        assert_eq!(
+            state
+                .artist_artwork
+                .as_ref()
+                .map(|image| image.data.clone()),
+            Some(artist.data.clone())
+        );
+    }
+    app.handle_event(PlaybackEvent::Artwork {
+        channel: 1,
+        image: None,
+    });
+    let state = app.shared_state();
+    let state = state.read().expect("state lock");
+    assert!(state.artist_artwork.is_none());
+    assert_eq!(state.artist_artwork_revision, 2, "a clear is a change too");
+    assert!(state.artwork.is_some());
+}
+
+#[test]
 fn artwork_replaces_and_clears_its_channel_by_revision() {
     let (mut app, _tv) = test_app();
     let first = ArtworkImage {
@@ -820,7 +877,7 @@ fn artwork_replaces_and_clears_its_channel_by_revision() {
     }
 
     app.handle_event(PlaybackEvent::Artwork {
-        channel: 1,
+        channel: 2,
         image: Some(second.clone()),
     });
     {
@@ -832,6 +889,7 @@ fn artwork_replaces_and_clears_its_channel_by_revision() {
             "a channel we did not advertise changes neither the image nor the revision"
         );
         assert_eq!(state.artwork_revision, 1);
+        assert_eq!(state.artist_artwork_revision, 0);
     }
 
     app.handle_event(PlaybackEvent::Artwork {

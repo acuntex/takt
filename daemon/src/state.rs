@@ -61,6 +61,12 @@ pub struct AppState {
     /// Monotonically increasing revision of artwork changes. Bumped for both a new image and a
     /// cleared channel, so the UI can reload the artwork it is showing.
     pub artwork_revision: u64,
+    /// The most recent artist image the server delivered on channel 1; served by
+    /// `GET /api/artwork/artist`, never part of the status JSON.
+    #[serde(skip)]
+    pub artist_artwork: Option<Arc<ArtworkImage>>,
+    /// Revision of the artist image, bumped for a new image and for a cleared channel.
+    pub artist_artwork_revision: u64,
     /// The server's color palette, when it sent one.
     pub color: Option<ThemeColors>,
     /// Track position in milliseconds at the time of the last metadata update.
@@ -102,6 +108,8 @@ impl AppState {
             artwork_url: None,
             artwork: None,
             artwork_revision: 0,
+            artist_artwork: None,
+            artist_artwork_revision: 0,
             color: None,
             progress_ms: None,
             duration_ms: None,

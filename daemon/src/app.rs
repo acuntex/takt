@@ -48,7 +48,7 @@ const DISCONNECT_ERROR_TIMEOUT: Duration = Duration::from_secs(30);
 /// A server that honours it waits this long before the first frame is due.
 const REQUIRED_LEAD_TIME_MS: u32 = 900;
 
-/// Edge length of the single artwork channel, in pixels.
+/// Edge length of each artwork channel (album and artist), in pixels.
 ///
 /// The UI draws the album image in a 620 px square card, so the 640 px source covers the card
 /// with headroom. The 1500 px ghost is a blurred copy of the same image, so a larger source
@@ -61,14 +61,20 @@ const ARTWORK_CHANNEL_PX: u32 = 640;
 /// can cost the client's memory on the TV.
 const MAX_ARTWORK_BYTES: usize = 1_048_576;
 
-/// The artwork channels this client asks for: one album image at the card size.
+/// The artwork channels this client asks for: the album image (channel 0) and the artist image
+/// (channel 1), both at the card size.
 fn artwork_channels() -> Vec<Option<ArtworkChannel>> {
-    vec![Some(ArtworkChannel {
-        source: ArtworkSource::Album,
-        format: ImageFormat::Jpeg,
-        width: ARTWORK_CHANNEL_PX,
-        height: ARTWORK_CHANNEL_PX,
-    })]
+    [ArtworkSource::Album, ArtworkSource::Artist]
+        .into_iter()
+        .map(|source| {
+            Some(ArtworkChannel {
+                source,
+                format: ImageFormat::Jpeg,
+                width: ARTWORK_CHANNEL_PX,
+                height: ARTWORK_CHANNEL_PX,
+            })
+        })
+        .collect()
 }
 
 /// The level Music Assistant is always told.
@@ -488,14 +494,21 @@ impl App {
                 Vec::new()
             }
             PlaybackEvent::Artwork { channel, image } => {
-                // The state keeps one artwork channel; another channel is not ours to show.
-                if channel != 0 {
-                    return Vec::new();
-                }
+                // Channel 0 is the album, channel 1 the artist; another channel is not ours.
                 let mut state = self.state.write().expect("app state lock poisoned");
-                state.artwork = image.map(Arc::new);
                 // A clear is a change too: the UI must drop the image it is showing.
-                state.artwork_revision = state.artwork_revision.wrapping_add(1);
+                match channel {
+                    0 => {
+                        state.artwork = image.map(Arc::new);
+                        state.artwork_revision = state.artwork_revision.wrapping_add(1);
+                    }
+                    1 => {
+                        state.artist_artwork = image.map(Arc::new);
+                        state.artist_artwork_revision =
+                            state.artist_artwork_revision.wrapping_add(1);
+                    }
+                    _ => {}
+                }
                 Vec::new()
             }
             PlaybackEvent::Color(colors) => {
@@ -746,9 +759,9 @@ impl App {
             // `set_output_delay`: a server that knows the receiver's chain can correct the group's
             // alignment without anyone walking to the TV. The sink still owns the value.
             client_config.output_delay_control = true;
-            // These two lines advertise the artwork role: a non-empty channel list, one album
-            // image at the card size. The enabled `color` feature advertises the colour role, and
-            // that role has no configuration.
+            // These two lines advertise the artwork role: a non-empty channel list, an album and
+            // an artist image at the card size. The enabled `color` feature advertises the colour
+            // role, and that role has no configuration.
             client_config.artwork_channels = artwork_channels();
             client_config.max_artwork_bytes = MAX_ARTWORK_BYTES;
             // Beats and loudness, dated by the server, for the native screen's reactivity. A
@@ -1127,13 +1140,17 @@ mod tests {
     }
 
     #[test]
-    fn the_artwork_channel_is_one_album_image_at_the_card_size() {
+    fn the_artwork_channels_are_an_album_and_an_artist_image_at_the_card_size() {
         let channels = artwork_channels();
-        assert_eq!(channels.len(), 1);
-        let channel = channels[0].expect("channel 0 is configured");
-        assert_eq!(channel.source, ArtworkSource::Album);
-        assert_eq!(channel.format, ImageFormat::Jpeg);
-        assert_eq!((channel.width, channel.height), (640, 640));
+        assert_eq!(channels.len(), 2);
+        let album = channels[0].expect("channel 0 is configured");
+        let artist = channels[1].expect("channel 1 is configured");
+        assert_eq!(album.source, ArtworkSource::Album);
+        assert_eq!(artist.source, ArtworkSource::Artist);
+        for channel in [album, artist] {
+            assert_eq!(channel.format, ImageFormat::Jpeg);
+            assert_eq!((channel.width, channel.height), (640, 640));
+        }
         assert_eq!(MAX_ARTWORK_BYTES, 1_048_576);
     }
 }

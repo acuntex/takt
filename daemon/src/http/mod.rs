@@ -26,7 +26,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use syncspin_client::ImageFormat;
+use syncspin_client::{ArtworkImage, ImageFormat};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -158,6 +158,7 @@ pub fn router(state: HttpState) -> Router {
         .route("/ping.png", get(ping_png))
         .route("/api/status", get(status))
         .route("/api/artwork", get(artwork))
+        .route("/api/artwork/artist", get(artist_artwork))
         .route("/api/foreground", get(foreground_app))
         .route("/api/pin", get(pin))
         .route("/api/transport", post(transport))
@@ -262,6 +263,22 @@ async fn artwork(State(state): State<HttpState>) -> Response {
         let app_state = state.app_state.read().expect("app state lock poisoned");
         (app_state.artwork.clone(), app_state.artwork_revision)
     };
+    image_response(image, revision)
+}
+
+/// The latest artist image, served exactly like the album image with its own revision.
+async fn artist_artwork(State(state): State<HttpState>) -> Response {
+    let (image, revision) = {
+        let app_state = state.app_state.read().expect("app state lock poisoned");
+        (
+            app_state.artist_artwork.clone(),
+            app_state.artist_artwork_revision,
+        )
+    };
+    image_response(image, revision)
+}
+
+fn image_response(image: Option<Arc<ArtworkImage>>, revision: u64) -> Response {
     let Some(image) = image else {
         return error_response(StatusCode::NOT_FOUND, "no artwork");
     };
