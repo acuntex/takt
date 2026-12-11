@@ -2,7 +2,7 @@
 // A stand-in for the daemon's /events and /api/artwork, to look at the native screen without Music
 // Assistant: `node scripts/app-fake-daemon.js <scenario> [port]`, then
 // `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart,
-// connecting, empty (no track), error;
+// connecting, empty (no track), error; dies is playing, then the daemon exits after 1.5 s;
 // cycle swaps between two tracks every 4 s, late sends the cover 4 s after the title.
 "use strict";
 const http = require("http");
@@ -125,8 +125,8 @@ const STEP_MS = 4000;
 const TRACKS = {
   cycle: [SCENARIOS.playing, { ...SCENARIOS.paused, state: "playing" }],
 };
-if (!SCENARIOS[mode] && mode !== "cycle" && mode !== "late") {
-  console.error("scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late"].join(", "));
+if (!SCENARIOS[mode] && mode !== "cycle" && mode !== "late" && mode !== "dies") {
+  console.error("scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late", "dies"].join(", "));
   process.exit(2);
 }
 const port = Number(process.argv[3] || 3927);
@@ -168,6 +168,8 @@ function status() {
     player_name: "Living Room",
   });
 }
+
+if (process.argv[2] === "dies") setTimeout(() => process.exit(0), 1500);
 
 http
   .createServer((req, res) => {
