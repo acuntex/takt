@@ -35,6 +35,7 @@ use crate::config::Config;
 use crate::foreground::{leave_verdict, ForegroundCache, LeaveVerdict};
 use crate::state::{AppState, SharedAppState};
 use crate::visual::{AudioVisual, SharedAudioVisual};
+use crate::viz::{SharedViz, VizQueue};
 
 pub const HTTP_BIND_ADDR: &str = "0.0.0.0:3927";
 pub const PIN_FILE_PATH: &str = "/tmp/takt.pin";
@@ -86,6 +87,8 @@ impl PinStore {
 pub struct HttpState {
     app_state: SharedAppState,
     visual: SharedAudioVisual,
+    /// Dated beats and loudness from the server, for the `viz` SSE event.
+    viz: SharedViz,
     config_path: PathBuf,
     pin: PinStore,
     commands: mpsc::UnboundedSender<String>,
@@ -107,6 +110,7 @@ impl HttpState {
         Self {
             app_state,
             visual: Arc::new(RwLock::new(AudioVisual::default())),
+            viz: Arc::new(RwLock::new(VizQueue::new(crate::viz::CAPACITY))),
             config_path: config_path.as_ref().to_path_buf(),
             pin,
             commands,
@@ -119,6 +123,12 @@ impl HttpState {
     /// Shares the daemon's analyzed PCM levels with the SSE audio stream.
     pub fn with_visual(mut self, visual: SharedAudioVisual) -> Self {
         self.visual = visual;
+        self
+    }
+
+    /// Shares the server's dated beats and loudness with the SSE stream.
+    pub fn with_viz(mut self, viz: SharedViz) -> Self {
+        self.viz = viz;
         self
     }
 
@@ -462,28 +472,43 @@ async fn events(
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let app_state = state.app_state;
     let visual = state.visual;
+    let viz = state.viz;
+    let cursor = viz.read().expect("viz lock poisoned").cursor();
     let mut interval = tokio::time::interval(AUDIO_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let stream = futures_util::stream::unfold(
-        (app_state, visual, interval, 0u32),
-        |(app_state, visual, mut interval, tick)| async move {
+    // One tick gives the status or the audio levels, and a `viz` event when the server's beats and
+    // loudness have news for this connection.
+    let ticks = futures_util::stream::unfold(
+        (app_state, visual, viz, cursor, interval, 0u32),
+        |(app_state, visual, viz, mut cursor, mut interval, tick)| async move {
             interval.tick().await;
             let tick = tick + 1;
-            let event = if tick == 1 || tick % STATUS_EVERY == 0 {
+            let mut events = Vec::with_capacity(2);
+            if tick == 1 || tick % STATUS_EVERY == 0 {
                 let data = serde_json::to_string(&snapshot(&app_state))
                     .expect("AppState always serializes");
-                Event::default().data(data)
+                events.push(Event::default().data(data));
             } else {
                 let levels = visual
                     .read()
                     .expect("visual state lock poisoned")
                     .snapshot();
                 let data = serde_json::to_string(&levels).expect("VisualLevels always serializes");
-                Event::default().event("audio").data(data)
-            };
-            Some((Ok(event), (app_state, visual, interval, tick)))
+                events.push(Event::default().event("audio").data(data));
+            }
+            let batch = viz
+                .read()
+                .expect("viz lock poisoned")
+                .batch(&mut cursor, std::time::Instant::now());
+            if let Some(batch) = batch {
+                events.push(Event::default().event("viz").data(batch.to_json()));
+            }
+            Some((events, (app_state, visual, viz, cursor, interval, tick)))
         },
     );
+    let stream = futures_util::StreamExt::flat_map(ticks, |events| {
+        futures_util::stream::iter(events.into_iter().map(Ok::<_, Infallible>))
+    });
     Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(KEEPALIVE_INTERVAL)

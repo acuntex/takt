@@ -910,9 +910,9 @@ checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 
 [[package]]
 name = "syncspin-client"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd145c3c1bf016f4cb4e2e0180321763054c50b9f1ec34e351d70bf405977602"
+checksum = "a389d25d4956b5afcd3d81fcdfa3c96ec8b91d0149f568e9c26840f68886d587"
 dependencies = [
  "anyhow",
  "base64",
@@ -928,9 +928,9 @@ dependencies = [
 
 [[package]]
 name = "syncspin-core"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a84d4d721e3e3cd4155527ccf98d09a139dc0b10f1e88e464d70b03f7b82d56"
+checksum = "82454690ea8d97f8ae2c81b407cd05959a43a979b49207f42533912c0790c548"
 dependencies = [
  "anyhow",
  "base64",

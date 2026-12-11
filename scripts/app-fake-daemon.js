@@ -162,7 +162,40 @@ http
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
       res.write("data: " + status() + "\n\n");
       const timer = setInterval(() => res.write("data: " + status() + "\n\n"), 1000);
-      req.on("close", () => clearInterval(timer));
+      // The daemon's `viz` event with all five types, dated 1.5 s ahead: a steady 120 BPM, a
+      // loudness wave, a gliding f_peak, a 16-band spectrum and a peak every two seconds.
+      res.write(
+        'event: viz\ndata: {"stream":{"beat":true,"downbeats":false,"loudness":true,' +
+          '"f_peak":true,"peak":true,"spectrum":16}}\n\n'
+      );
+      const LEAD = 1500;
+      let tick = 0;
+      const viz = setInterval(() => {
+        tick++;
+        const now = tick * 50;
+        const beats = [];
+        const loudness = [];
+        const at = now + LEAD;
+        if (at % 500 === 0) beats.push({ in_ms: LEAD, downbeat: false });
+        loudness.push({ in_ms: LEAD, level: Math.round(32768 + 20000 * Math.sin(at / 700)) });
+        const f_peak = [
+          { in_ms: LEAD, hz: Math.round(220 + 200 * Math.sin(at / 1900) + 200), amp: 30000 },
+        ];
+        const bins = [];
+        for (let b = 0; b < 16; b++) {
+          bins.push(Math.round(30000 + 25000 * Math.sin(at / 500 + b) * (1 - b / 20)));
+        }
+        const peaks = at % 2000 === 0 ? [{ in_ms: LEAD, strength: 180 }] : [];
+        res.write(
+          "event: viz\ndata: " +
+            JSON.stringify({ beats, loudness, f_peak, spectrum: [{ in_ms: LEAD, bins }], peaks }) +
+            "\n\n"
+        );
+      }, 50);
+      req.on("close", () => {
+        clearInterval(timer);
+        clearInterval(viz);
+      });
     } else if (req.url === "/api/pin") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end('{"pin":"4711"}');

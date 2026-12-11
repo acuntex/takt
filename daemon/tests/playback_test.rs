@@ -21,6 +21,8 @@ mod sink;
 mod state;
 #[path = "../src/visual.rs"]
 mod visual;
+#[path = "../src/viz.rs"]
+mod viz;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
