@@ -689,6 +689,20 @@ mod tests {
     }
 
     #[test]
+    fn closing_settings_raises_the_dock_on_the_pill() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        assert!(!dock.visible());
+        dock.show_settings(now);
+        assert!(dock.visible());
+        assert_eq!(dock.focus(), Focus::Settings);
+        dock.pointer_pressed(over(Focus::Settings), &playing(), now);
+        dock.show_settings(ms(now, 6_000));
+        assert_eq!(dock.pressed(), None, "a held press is forgotten");
+        dock.tick(ms(now, 12_000));
+        assert!(dock.visible(), "the hide timer restarted at the call");
+    }
+
+    #[test]
     fn the_pill_takes_a_press_even_when_the_transport_is_inert() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         open(&mut dock, now);
