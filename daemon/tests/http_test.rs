@@ -16,6 +16,8 @@ mod state;
 
 #[path = "../src/visual.rs"]
 mod visual;
+#[path = "../src/viz.rs"]
+mod viz;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -79,6 +81,7 @@ struct Fixture {
     router: Router,
     shared_state: SharedAppState,
     visual: SharedAudioVisual,
+    viz: viz::SharedViz,
     output_delay: Arc<AtomicU64>,
     commands: UnboundedReceiver<String>,
     config_path: PathBuf,
@@ -109,6 +112,7 @@ fn fixture_with_foreground(foreground: Option<ForegroundCache>) -> Fixture {
     }
     let (command_sender, commands) = tokio::sync::mpsc::unbounded_channel();
     let visual: SharedAudioVisual = Arc::new(RwLock::new(AudioVisual::default()));
+    let viz: viz::SharedViz = Arc::new(RwLock::new(viz::VizQueue::new(viz::CAPACITY)));
     let output_delay = Arc::new(AtomicU64::new(u64::from(config.output_delay_ms)));
     let mut http_state = HttpState::new(
         Arc::clone(&shared_state),
@@ -117,6 +121,7 @@ fn fixture_with_foreground(foreground: Option<ForegroundCache>) -> Fixture {
         command_sender,
     )
     .with_visual(Arc::clone(&visual))
+    .with_viz(Arc::clone(&viz))
     .with_output_delay(Arc::clone(&output_delay));
     if let Some(foreground) = foreground {
         http_state = http_state.with_foreground(foreground);
@@ -126,6 +131,7 @@ fn fixture_with_foreground(foreground: Option<ForegroundCache>) -> Fixture {
         router: router(http_state),
         shared_state,
         visual,
+        viz,
         output_delay,
         commands,
         config_path,
@@ -950,6 +956,77 @@ async fn events_emit_audio_levels_after_the_status_frame() {
     assert!((audio["bass"].as_f64().expect("bass") - 0.6).abs() < 0.01);
     assert!((audio["mid"].as_f64().expect("mid") - 0.4).abs() < 0.01);
     assert!((audio["treble"].as_f64().expect("treble") - 0.2).abs() < 0.01);
+}
+
+#[tokio::test]
+async fn events_carry_dated_beats_and_loudness_as_viz_events() {
+    let fixture = fixture();
+    {
+        let now = std::time::Instant::now();
+        let mut queue = fixture.viz.write().expect("viz lock");
+        queue.set_stream(Some(viz::StreamInfo {
+            beat: true,
+            loudness: true,
+            f_peak: true,
+            peak: true,
+            spectrum: 3,
+            ..viz::StreamInfo::default()
+        }));
+        queue.ingest(
+            now + Duration::from_millis(1500),
+            viz::Data::Beat { downbeat: false },
+        );
+        queue.ingest(now + Duration::from_millis(1200), viz::Data::Loudness(4242));
+        queue.ingest(
+            now + Duration::from_millis(1300),
+            viz::Data::FPeak { hz: 440, amp: 9000 },
+        );
+        queue.ingest(
+            now + Duration::from_millis(1310),
+            viz::Data::Spectrum(vec![1, 2, 3]),
+        );
+        queue.ingest(now + Duration::from_millis(1320), viz::Data::Peak(77));
+    }
+
+    let response = send(&fixture.router, request("GET", "/events", None)).await;
+    let mut body = response.into_body().into_data_stream();
+    let mut seen = String::new();
+    let mut viz_frame = None;
+    for _ in 0..4 {
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .expect("SSE frame timed out")
+            .expect("SSE stream ended")
+            .expect("SSE frame error");
+        let frame = String::from_utf8(frame.to_vec()).expect("UTF-8 SSE frame");
+        seen.push_str(&frame);
+        if frame.contains("event: viz") {
+            viz_frame = Some(frame);
+            break;
+        }
+    }
+    let frame = viz_frame.unwrap_or_else(|| panic!("no viz event in {seen}"));
+    let data = frame
+        .lines()
+        .find_map(|line| line.strip_prefix("data:"))
+        .expect("viz SSE data");
+    let value: Value = serde_json::from_str(data.trim()).expect("viz JSON");
+    assert_eq!(value["stream"]["beat"], true);
+    let in_ms = value["beats"][0]["in_ms"].as_i64().expect("beat in_ms");
+    assert!((1000..=1500).contains(&in_ms), "{in_ms}");
+    assert_eq!(value["loudness"][0]["level"], 4242);
+    assert_eq!(value["f_peak"][0]["hz"], 440);
+    assert_eq!(value["spectrum"][0]["bins"], serde_json::json!([1, 2, 3]));
+    assert_eq!(value["peaks"][0]["strength"], 77);
+    assert_eq!(value["stream"]["spectrum"], 3);
+
+    // Nothing new: the stream goes on with the usual frames and no second viz event.
+    let next = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await
+        .expect("SSE frame timed out")
+        .expect("SSE stream ended")
+        .expect("SSE frame error");
+    assert!(!String::from_utf8_lossy(&next).contains("event: viz"));
 }
 
 #[cfg(unix)]

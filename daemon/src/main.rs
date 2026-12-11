@@ -11,6 +11,7 @@ mod pulse;
 mod sink;
 mod state;
 mod visual;
+mod viz;
 mod watchdog;
 
 use std::path::PathBuf;
@@ -310,12 +311,14 @@ async fn main() -> Result<()> {
 
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
     let visual: SharedAudioVisual = Arc::new(RwLock::new(AudioVisual::default()));
+    let viz: viz::SharedViz = Arc::new(RwLock::new(viz::VizQueue::new(viz::CAPACITY)));
     // The sink reads this on every client/state and clock burst, so an HTTP config write applies
     // without a reconnect. The config is the seed; a change is logged by the handler.
     let output_delay = Arc::new(AtomicU64::new(u64::from(config.output_delay_ms)));
     let mut app = App::new(config, tv)
         .with_command_receiver(command_receiver)
         .with_visual(Arc::clone(&visual))
+        .with_viz(Arc::clone(&viz))
         .with_output_delay(Arc::clone(&output_delay));
     if let Some((volume, muted)) = initial_volume {
         app = app.with_tv_volume(volume, muted);
@@ -344,6 +347,7 @@ async fn main() -> Result<()> {
             let mut http_state =
                 http::HttpState::new(app.shared_state(), &config_path, pin, command_sender)
                     .with_visual(visual)
+                    .with_viz(viz)
                     .with_output_delay(Arc::clone(&output_delay));
             if let Some(foreground) = foreground_cache {
                 http_state = http_state.with_foreground(foreground);

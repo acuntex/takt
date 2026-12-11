@@ -29,6 +29,7 @@ use crate::foreground::{arm_grace, GraceUntil};
 use crate::sink::gst::{GstSink, GstSinkHandle, SharedOutputDelay};
 use crate::state::{AppState, PlaybackState, SharedAppState, ThemeColors};
 use crate::visual::SharedAudioVisual;
+use crate::viz::SharedViz;
 
 /// Upper bound for the client's reconnect delay: the sequence is 1, 2, 4 … 16, 30 seconds.
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -286,6 +287,8 @@ pub struct App {
     volume_receiver: Option<mpsc::UnboundedReceiver<(u8, bool)>>,
     /// Shared PCM levels for the reactive UI; `None` in hermetic fixtures.
     visual: Option<SharedAudioVisual>,
+    /// Dated beats and loudness from the server for `/events`; `None` in hermetic fixtures.
+    viz: Option<SharedViz>,
     /// Live post-port delay shared with the sink and the HTTP API. Zero in hermetic fixtures.
     output_delay: SharedOutputDelay,
     /// While an auto-open is raising the UI, the watchdog must not treat the foreign app that is
@@ -311,6 +314,7 @@ impl App {
             command_receiver: None,
             volume_receiver: None,
             visual: None,
+            viz: None,
             output_delay: Arc::new(AtomicU64::new(0)),
             grace: None,
             disconnected_since: None,
@@ -360,6 +364,12 @@ impl App {
     /// Shares analyzed PCM levels with the HTTP/UI layer. Fixtures leave this unset.
     pub fn with_visual(mut self, visual: SharedAudioVisual) -> Self {
         self.visual = Some(visual);
+        self
+    }
+
+    /// Shares the server's dated beats and loudness with the HTTP layer.
+    pub fn with_viz(mut self, viz: SharedViz) -> Self {
+        self.viz = Some(viz);
         self
     }
 
@@ -741,6 +751,9 @@ impl App {
             // that role has no configuration.
             client_config.artwork_channels = artwork_channels();
             client_config.max_artwork_bytes = MAX_ARTWORK_BYTES;
+            // Beats and loudness, dated by the server, for the native screen's reactivity. A
+            // server without the role simply never sends them.
+            client_config = client_config.with_visualizer(crate::viz::request());
 
             let (client, mut events) = match Client::connect(client_config, Box::new(sink)).await {
                 Ok(connection) => connection,
@@ -752,8 +765,16 @@ impl App {
                 }
             };
             self.control = Some(client.control());
+            if let Some(viz) = &self.viz {
+                // Nothing the old connection announced is valid on the new one.
+                viz.write().expect("viz lock poisoned").reset();
+            }
             let played = self.run_connection(&mut events).await;
             self.control = None;
+            if let Some(viz) = &self.viz {
+                // Between connections the stream is gone, whatever a late client is told.
+                viz.write().expect("viz lock poisoned").reset();
+            }
             // The event stream ended, so the connection task is done: report why it stopped.
             // A sink failure ends a connection for good, which is why the outer loop rebuilds
             // both the sink and the client here.
@@ -799,6 +820,12 @@ impl App {
 
             match input {
                 SessionInput::Event(event) => {
+                    if let (Some(viz), Some(control)) = (&self.viz, &self.control) {
+                        let mut queue = viz.write().expect("viz lock poisoned");
+                        if crate::viz::feed(&mut queue, &event, |us| control.instant_at(us)) {
+                            continue;
+                        }
+                    }
                     let event: PlaybackEvent = event.into();
                     if matches!(event, PlaybackEvent::StreamStart) {
                         played = true;

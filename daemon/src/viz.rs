@@ -1,0 +1,775 @@
+//! Beats and loudness from the server, dated, for the clients of `/events`.
+//!
+//! The queue keeps what `syncspin` reported ahead of its time. Each `/events` connection holds a
+//! [`Cursor`] and gets, on its tick, what is new for it as one [`Batch`]; times travel as "in how
+//! many milliseconds is it heard", counted from the moment of sending, so no clock is shared with
+//! the client. Everything is bounded: a reader that never reads costs nothing.
+
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use serde_json::{json, Map, Value};
+
+/// How many frames the queue keeps of each type: 3 s ahead at 30 per second is about 90.
+pub const CAPACITY: usize = 256;
+/// How many clears are remembered for connections that have not ticked since.
+const CLEARS: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Data {
+    Beat {
+        downbeat: bool,
+    },
+    /// 0 is -60 dB or less, 65535 is 0 dB.
+    Loudness(u16),
+    /// The dominant frequency in hertz (0 for none) and its level.
+    FPeak {
+        hz: u16,
+        amp: u16,
+    },
+    /// The levels of the display bins, low to high frequency.
+    Spectrum(Vec<u16>),
+    /// An onset and its strength.
+    Peak(u8),
+}
+
+impl Data {
+    /// Which per-type bound the frame counts against.
+    fn kind(&self) -> usize {
+        match self {
+            Data::Beat { .. } => 0,
+            Data::Loudness(_) => 1,
+            Data::FPeak { .. } => 2,
+            Data::Spectrum(_) => 3,
+            Data::Peak(_) => 4,
+        }
+    }
+}
+
+/// What the server's stream carries right now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamInfo {
+    pub beat: bool,
+    pub downbeats: bool,
+    pub loudness: bool,
+    pub f_peak: bool,
+    pub peak: bool,
+    /// Number of spectrum bins, 0 when no spectrum is streamed.
+    pub spectrum: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Clear {
+    All,
+    From(Instant),
+}
+
+struct Frame {
+    seq: u64,
+    at: Instant,
+    data: Data,
+}
+
+pub struct VizQueue {
+    capacity: usize,
+    frames: VecDeque<Frame>,
+    next_seq: u64,
+    stream: Option<StreamInfo>,
+    stream_epoch: u64,
+    clears: VecDeque<(u64, Clear)>,
+    clear_epoch: u64,
+}
+
+/// What one connection has already been told.
+pub struct Cursor {
+    next_seq: u64,
+    stream_epoch: u64,
+    clear_epoch: u64,
+}
+
+/// What is new for one connection, ready to be sent.
+pub struct Batch {
+    /// `Some(None)` is a stream that ended.
+    stream: Option<Option<StreamInfo>>,
+    clear: Option<Clear>,
+    now: Instant,
+    beats: Vec<(i64, bool)>,
+    loudness: Vec<(i64, u16)>,
+    f_peak: Vec<(i64, u16, u16)>,
+    spectrum: Vec<(i64, Vec<u16>)>,
+    peaks: Vec<(i64, u8)>,
+}
+
+fn signed_ms(at: Instant, now: Instant) -> i64 {
+    if at >= now {
+        i64::try_from((at - now).as_millis()).unwrap_or(i64::MAX)
+    } else {
+        -i64::try_from((now - at).as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+impl VizQueue {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            frames: VecDeque::new(),
+            next_seq: 0,
+            stream: None,
+            stream_epoch: 0,
+            clears: VecDeque::new(),
+            clear_epoch: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[cfg(test)]
+    pub fn pending_clears(&self) -> usize {
+        self.clears.len()
+    }
+
+    /// A frame the server announced, to be heard at `at`.
+    pub fn ingest(&mut self, at: Instant, data: Data) {
+        let kind = data.kind();
+        self.frames.push_back(Frame {
+            seq: self.next_seq,
+            at,
+            data,
+        });
+        self.next_seq += 1;
+        // Each type has its own bound, so a flood of one cannot push out another.
+        let held = self.frames.iter().filter(|f| f.data.kind() == kind).count();
+        if held > self.capacity {
+            if let Some(oldest) = self.frames.iter().position(|f| f.data.kind() == kind) {
+                self.frames.remove(oldest);
+            }
+        }
+    }
+
+    /// The server dropped its buffered frames: those from `from` on, or all of them.
+    pub fn clear(&mut self, from: Option<Instant>) {
+        let clear = match from {
+            Some(from) => {
+                self.frames.retain(|frame| frame.at < from);
+                Clear::From(from)
+            }
+            None => {
+                self.frames.clear();
+                Clear::All
+            }
+        };
+        self.clear_epoch += 1;
+        self.clears.push_back((self.clear_epoch, clear));
+        while self.clears.len() > CLEARS {
+            self.clears.pop_front();
+        }
+    }
+
+    pub fn set_stream(&mut self, stream: Option<StreamInfo>) {
+        if stream != self.stream {
+            self.stream = stream;
+            self.stream_epoch += 1;
+        }
+    }
+
+    /// A new connection to the server: nothing from the old one is valid.
+    pub fn reset(&mut self) {
+        self.clear(None);
+        self.set_stream(None);
+    }
+
+    /// A cursor for a client that connects now: it gets the stream state and every frame that is
+    /// not yet due, and is spared clears that happened before it came.
+    pub fn cursor(&self) -> Cursor {
+        Cursor {
+            next_seq: 0,
+            stream_epoch: 0,
+            clear_epoch: self.clear_epoch,
+        }
+    }
+
+    /// What is new for `cursor` as of `now`, or `None`.
+    pub fn batch(&self, cursor: &mut Cursor, now: Instant) -> Option<Batch> {
+        let stream = (cursor.stream_epoch != self.stream_epoch).then_some(self.stream);
+        let clear = self.clear_since(cursor.clear_epoch);
+        let mut batch = Batch {
+            stream,
+            clear,
+            now,
+            beats: Vec::new(),
+            loudness: Vec::new(),
+            f_peak: Vec::new(),
+            spectrum: Vec::new(),
+            peaks: Vec::new(),
+        };
+        for frame in self
+            .frames
+            .iter()
+            .filter(|f| f.seq >= cursor.next_seq && f.at > now)
+        {
+            let in_ms = signed_ms(frame.at, now);
+            match &frame.data {
+                Data::Beat { downbeat } => batch.beats.push((in_ms, *downbeat)),
+                Data::Loudness(level) => batch.loudness.push((in_ms, *level)),
+                Data::FPeak { hz, amp } => batch.f_peak.push((in_ms, *hz, *amp)),
+                Data::Spectrum(bins) => batch.spectrum.push((in_ms, bins.clone())),
+                Data::Peak(strength) => batch.peaks.push((in_ms, *strength)),
+            }
+        }
+        cursor.next_seq = self.next_seq;
+        cursor.stream_epoch = self.stream_epoch;
+        cursor.clear_epoch = self.clear_epoch;
+        let news = batch.stream.is_some()
+            || batch.clear.is_some()
+            || !batch.beats.is_empty()
+            || !batch.loudness.is_empty()
+            || !batch.f_peak.is_empty()
+            || !batch.spectrum.is_empty()
+            || !batch.peaks.is_empty();
+        news.then_some(batch)
+    }
+
+    /// The clears after `epoch`, as one: all beats everything, else the earliest `from`.
+    fn clear_since(&self, epoch: u64) -> Option<Clear> {
+        if epoch == self.clear_epoch {
+            return None;
+        }
+        // Clears older than the ones remembered are gone: assume the widest.
+        let oldest = self.clears.front().map_or(self.clear_epoch + 1, |c| c.0);
+        if epoch + 1 < oldest {
+            return Some(Clear::All);
+        }
+        let mut result: Option<Clear> = None;
+        for (_, clear) in self.clears.iter().filter(|c| c.0 > epoch) {
+            result = Some(match (result, *clear) {
+                (_, Clear::All) | (Some(Clear::All), _) => Clear::All,
+                (Some(Clear::From(a)), Clear::From(b)) => Clear::From(a.min(b)),
+                (None, from) => from,
+            });
+        }
+        result
+    }
+}
+
+impl Batch {
+    /// The `viz` event's data: only what is there. A client applies `clear` first and then adds
+    /// the frames of the same event, which were sent after the clear.
+    pub fn to_json(&self) -> String {
+        let mut map = Map::new();
+        if let Some(stream) = self.stream {
+            map.insert(
+                "stream".into(),
+                stream.map_or(Value::Null, |s| {
+                    json!({"beat": s.beat, "downbeats": s.downbeats, "loudness": s.loudness,
+                            "f_peak": s.f_peak, "peak": s.peak, "spectrum": s.spectrum})
+                }),
+            );
+        }
+        match self.clear {
+            Some(Clear::All) => {
+                map.insert("clear".into(), json!("all"));
+            }
+            Some(Clear::From(from)) => {
+                map.insert(
+                    "clear".into(),
+                    json!({"from_in_ms": signed_ms(from, self.now)}),
+                );
+            }
+            None => {}
+        }
+        if !self.beats.is_empty() {
+            let beats: Vec<Value> = self
+                .beats
+                .iter()
+                .map(|(in_ms, downbeat)| json!({"in_ms": in_ms, "downbeat": downbeat}))
+                .collect();
+            map.insert("beats".into(), Value::Array(beats));
+        }
+        if !self.loudness.is_empty() {
+            let loudness: Vec<Value> = self
+                .loudness
+                .iter()
+                .map(|(in_ms, level)| json!({"in_ms": in_ms, "level": level}))
+                .collect();
+            map.insert("loudness".into(), Value::Array(loudness));
+        }
+        if !self.f_peak.is_empty() {
+            let frames: Vec<Value> = self
+                .f_peak
+                .iter()
+                .map(|(in_ms, hz, amp)| json!({"in_ms": in_ms, "hz": hz, "amp": amp}))
+                .collect();
+            map.insert("f_peak".into(), Value::Array(frames));
+        }
+        if !self.spectrum.is_empty() {
+            let frames: Vec<Value> = self
+                .spectrum
+                .iter()
+                .map(|(in_ms, bins)| json!({"in_ms": in_ms, "bins": bins}))
+                .collect();
+            map.insert("spectrum".into(), Value::Array(frames));
+        }
+        if !self.peaks.is_empty() {
+            let frames: Vec<Value> = self
+                .peaks
+                .iter()
+                .map(|(in_ms, strength)| json!({"in_ms": in_ms, "strength": strength}))
+                .collect();
+            map.insert("peaks".into(), Value::Array(frames));
+        }
+        Value::Object(map).to_string()
+    }
+}
+
+/// The queue as the connection task and the HTTP handlers share it.
+pub type SharedViz = std::sync::Arc<std::sync::RwLock<VizQueue>>;
+
+/// What the daemon asks the server to stream: everything Music Assistant has, so the screen can
+/// show each type. The server answers with the layout it really streams.
+pub fn request() -> syncspin_client::VisualizerConfig {
+    syncspin_client::VisualizerConfig {
+        beat: true,
+        loudness: true,
+        f_peak: true,
+        peak: true,
+        spectrum: Some(syncspin_client::VisualizerSpectrum {
+            n_disp_bins: 16,
+            scale: syncspin_client::SpectrumScale::Mel,
+            f_min: 30,
+            f_max: 16_000,
+        }),
+        rate_max: 30,
+        ..syncspin_client::VisualizerConfig::default()
+    }
+}
+
+/// Feeds one client event into the queue. `at` converts a server timestamp (microseconds) into
+/// the local instant the audio is heard, `None` while the clock is unknown. Returns whether the
+/// event was a visualizer event.
+pub fn feed(
+    queue: &mut VizQueue,
+    event: &syncspin_client::Event,
+    at: impl Fn(i64) -> Option<Instant>,
+) -> bool {
+    use syncspin_client::{Event, VisualizerData};
+    match event {
+        Event::VisualizerStart(stream) => queue.set_stream(Some(StreamInfo {
+            beat: stream.beat,
+            downbeats: stream.downbeats,
+            loudness: stream.loudness,
+            f_peak: stream.f_peak,
+            peak: stream.peak,
+            spectrum: stream.spectrum.map_or(0, |layout| layout.n_disp_bins),
+        })),
+        Event::Visualizer(frame) => {
+            let data = match &frame.data {
+                VisualizerData::Beat { downbeat } => Some(Data::Beat {
+                    downbeat: *downbeat,
+                }),
+                VisualizerData::Loudness(level) => Some(Data::Loudness(*level)),
+                VisualizerData::FPeak {
+                    frequency_hz,
+                    amplitude,
+                } => Some(Data::FPeak {
+                    hz: *frequency_hz,
+                    amp: *amplitude,
+                }),
+                VisualizerData::Spectrum(bins) => Some(Data::Spectrum(bins.clone())),
+                VisualizerData::Peak(strength) => Some(Data::Peak(*strength)),
+                _ => None,
+            };
+            if let (Some(data), Some(when)) = (data, at(frame.timestamp_us)) {
+                queue.ingest(when, data);
+            }
+        }
+        Event::VisualizerClear { from_timestamp } => match from_timestamp {
+            Some(us) => match at(*us) {
+                Some(from) => queue.clear(Some(from)),
+                None => queue.clear(None),
+            },
+            None => queue.clear(None),
+        },
+        Event::VisualizerEnd => queue.set_stream(None),
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn at(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    fn info(beat: bool, downbeats: bool) -> StreamInfo {
+        StreamInfo {
+            beat,
+            downbeats,
+            ..StreamInfo::default()
+        }
+    }
+
+    fn beat() -> Data {
+        Data::Beat { downbeat: false }
+    }
+
+    fn json(batch: &Batch) -> serde_json::Value {
+        serde_json::from_str(&batch.to_json()).unwrap()
+    }
+
+    #[test]
+    fn frames_are_in_ms_from_now_and_sorted_by_kind() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 400), beat());
+        queue.ingest(at(now, 380), Data::Loudness(31_200));
+        queue.ingest(at(now, 900), Data::Beat { downbeat: true });
+        let batch = queue.batch(&mut cursor, now).unwrap();
+        let value = json(&batch);
+        assert_eq!(value["beats"][0]["in_ms"], 400);
+        assert_eq!(value["beats"][1]["downbeat"], true);
+        assert_eq!(
+            value["loudness"][0],
+            serde_json::json!({"in_ms": 380, "level": 31_200})
+        );
+        assert!(value.get("stream").is_none() && value.get("clear").is_none());
+    }
+
+    #[test]
+    fn nothing_new_gives_no_batch_and_nothing_is_sent_twice() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        assert!(queue.batch(&mut cursor, now).is_none());
+        queue.ingest(at(now, 500), beat());
+        assert!(queue.batch(&mut cursor, now).is_some());
+        assert!(queue.batch(&mut cursor, now).is_none());
+    }
+
+    #[test]
+    fn a_past_frame_is_not_sent() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(now, beat());
+        queue.ingest(at(now, 300), beat());
+        let later = at(now, 100);
+        let value = json(&queue.batch(&mut cursor, later).unwrap());
+        assert_eq!(value["beats"].as_array().unwrap().len(), 1);
+        assert_eq!(value["beats"][0]["in_ms"], 200);
+    }
+
+    #[test]
+    fn each_connection_has_its_own_cursor_and_a_late_one_gets_what_is_not_yet_due() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut first = queue.cursor();
+        queue.ingest(at(now, 500), beat());
+        assert!(queue.batch(&mut first, now).is_some());
+        let mut late = queue.cursor();
+        let value = json(&queue.batch(&mut late, now).unwrap());
+        assert_eq!(value["beats"].as_array().unwrap().len(), 1);
+        assert!(queue.batch(&mut first, now).is_none());
+        assert!(queue.batch(&mut late, now).is_none());
+    }
+
+    #[test]
+    fn a_clear_with_a_time_drops_later_frames_and_tells_the_client() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 300), beat());
+        queue.ingest(at(now, 900), beat());
+        assert!(queue.batch(&mut cursor, now).is_some());
+        queue.clear(Some(at(now, 600)));
+        let mut fresh = queue.cursor();
+        let value = json(&queue.batch(&mut fresh, now).unwrap());
+        assert_eq!(
+            value["beats"].as_array().unwrap().len(),
+            1,
+            "the 900 ms beat is void"
+        );
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["clear"], serde_json::json!({"from_in_ms": 600}));
+        assert!(value
+            .get("beats")
+            .is_none_or(|b| b.as_array().unwrap().is_empty()));
+    }
+
+    #[test]
+    fn a_clear_without_a_time_drops_everything() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 300), beat());
+        assert!(queue.batch(&mut cursor, now).is_some());
+        queue.clear(None);
+        queue.ingest(at(now, 700), Data::Loudness(5));
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["clear"], "all");
+        assert_eq!(value["loudness"][0]["in_ms"], 700);
+        assert!(value["beats"].as_array().is_none_or(Vec::is_empty));
+    }
+
+    #[test]
+    fn two_clears_between_ticks_combine_to_the_widest() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.clear(Some(at(now, 800)));
+        queue.clear(Some(at(now, 500)));
+        assert_eq!(
+            json(&queue.batch(&mut cursor, now).unwrap())["clear"]["from_in_ms"],
+            500
+        );
+        queue.clear(Some(at(now, 500)));
+        queue.clear(None);
+        assert_eq!(
+            json(&queue.batch(&mut cursor, now).unwrap())["clear"],
+            "all"
+        );
+    }
+
+    #[test]
+    fn the_stream_is_reported_when_it_changes_and_when_it_ends() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.set_stream(Some(info(false, false)));
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(
+            value["stream"],
+            serde_json::json!({"beat": false, "downbeats": false, "loudness": false,
+                "f_peak": false, "peak": false, "spectrum": 0})
+        );
+        queue.set_stream(Some(info(true, false)));
+        assert_eq!(
+            json(&queue.batch(&mut cursor, now).unwrap())["stream"]["beat"],
+            true
+        );
+        queue.set_stream(None);
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert!(value["stream"].is_null() && value.as_object().unwrap().contains_key("stream"));
+        // A client that comes in now learns the state at once.
+        queue.set_stream(Some(info(true, true)));
+        let mut late = queue.cursor();
+        assert_eq!(
+            json(&queue.batch(&mut late, now).unwrap())["stream"]["downbeats"],
+            true
+        );
+    }
+
+    #[test]
+    fn a_reset_forgets_frames_and_the_stream() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        queue.set_stream(Some(info(true, false)));
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 500), beat());
+        queue.reset();
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert!(value["stream"].is_null());
+        assert_eq!(value["clear"], "all");
+        assert!(value["beats"].as_array().is_none_or(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_burst_stays_bounded_and_keeps_the_newest() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        for i in 0..10_000_u64 {
+            queue.ingest(at(now, 1000 + i), Data::Loudness(i as u16));
+        }
+        assert!(queue.len() <= 512);
+        let mut cursor = queue.cursor();
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        let last = value["loudness"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last["in_ms"], 1000 + 9_999);
+    }
+
+    #[test]
+    fn a_cursor_that_missed_more_clears_than_are_remembered_gets_all() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        for i in 0..20_u64 {
+            queue.clear(Some(at(now, 1000 + i)));
+        }
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["clear"], "all");
+    }
+
+    #[test]
+    fn a_slow_reader_does_not_grow_anything() {
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        let _never_reads = queue.cursor();
+        for i in 0..5_000_u64 {
+            queue.ingest(at(now, i), beat());
+            queue.clear(Some(at(now, i + 10_000)));
+        }
+        assert!(queue.len() <= 512 && queue.pending_clears() <= 16);
+    }
+
+    #[test]
+    fn the_request_asks_for_all_five_types() {
+        let config = request();
+        assert!(config.beat && config.loudness && config.f_peak && config.peak);
+        let spectrum = config.spectrum.expect("a spectrum layout");
+        assert_eq!(spectrum.n_disp_bins, 16);
+        assert_eq!(
+            (spectrum.scale, spectrum.f_min, spectrum.f_max),
+            (syncspin_client::SpectrumScale::Mel, 30, 16_000)
+        );
+        assert_eq!(config.rate_max, 30);
+    }
+
+    #[test]
+    fn client_events_fill_the_queue() {
+        use syncspin_client::{Event, VisualizerData, VisualizerFrame, VisualizerStream};
+        let (mut queue, now) = (VizQueue::new(512), Instant::now());
+        // The server's clock reads 1_000_000 us at `now`.
+        let at = |us: i64| now.checked_add(Duration::from_micros((us - 1_000_000) as u64));
+        let start = Event::VisualizerStart(VisualizerStream {
+            beat: true,
+            downbeats: false,
+            loudness: true,
+            f_peak: false,
+            peak: false,
+            spectrum: None,
+            rate_max: 20,
+        });
+        assert!(feed(&mut queue, &start, at));
+        let beat = Event::Visualizer(VisualizerFrame {
+            timestamp_us: 1_500_000,
+            data: VisualizerData::Beat { downbeat: false },
+        });
+        let loud = Event::Visualizer(VisualizerFrame {
+            timestamp_us: 1_400_000,
+            data: VisualizerData::Loudness(777),
+        });
+        let peak = Event::Visualizer(VisualizerFrame {
+            timestamp_us: 1_400_000,
+            data: VisualizerData::Peak(9),
+        });
+        for event in [&beat, &loud, &peak] {
+            assert!(feed(&mut queue, event, at));
+        }
+        let mut cursor = queue.cursor();
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["stream"]["beat"], true);
+        assert_eq!(value["beats"][0]["in_ms"], 500);
+        assert_eq!(value["loudness"][0]["level"], 777);
+        assert_eq!(queue.len(), 3, "beat, loudness and peak are queued");
+        assert!(feed(
+            &mut queue,
+            &Event::VisualizerClear {
+                from_timestamp: Some(1_450_000)
+            },
+            at
+        ));
+        assert_eq!(
+            queue.len(),
+            2,
+            "the 500 ms beat is void, loudness and peak stay"
+        );
+        assert!(feed(&mut queue, &Event::VisualizerEnd, at));
+        assert!(json(&queue.batch(&mut cursor, now).unwrap())["stream"].is_null());
+        assert!(!feed(&mut queue, &Event::TrackCleared, at));
+    }
+
+    #[test]
+    fn a_frame_before_the_clock_is_known_is_dropped() {
+        use syncspin_client::{Event, VisualizerData, VisualizerFrame};
+        let mut queue = VizQueue::new(512);
+        let frame = Event::Visualizer(VisualizerFrame {
+            timestamp_us: 5,
+            data: VisualizerData::Loudness(1),
+        });
+        assert!(feed(&mut queue, &frame, |_| None));
+        assert_eq!(queue.len(), 0);
+    }
+
+    #[test]
+    fn all_five_types_reach_the_batch_with_their_own_keys() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 300), Data::FPeak { hz: 440, amp: 9000 });
+        queue.ingest(at(now, 310), Data::Spectrum(vec![1, 2, 3]));
+        queue.ingest(at(now, 320), Data::Peak(200));
+        queue.ingest(at(now, 330), beat());
+        queue.ingest(at(now, 340), Data::Loudness(7));
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(
+            value["f_peak"][0],
+            serde_json::json!({"in_ms": 300, "hz": 440, "amp": 9000})
+        );
+        assert_eq!(
+            value["spectrum"][0],
+            serde_json::json!({"in_ms": 310, "bins": [1, 2, 3]})
+        );
+        assert_eq!(
+            value["peaks"][0],
+            serde_json::json!({"in_ms": 320, "strength": 200})
+        );
+        assert_eq!(value["beats"][0]["in_ms"], 330);
+        assert_eq!(value["loudness"][0]["level"], 7);
+    }
+
+    #[test]
+    fn a_flood_of_one_type_does_not_push_out_another() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        queue.ingest(at(now, 5_000), beat());
+        for i in 0..10_000_u64 {
+            queue.ingest(at(now, 1000 + i), Data::Loudness(i as u16));
+        }
+        let mut cursor = queue.cursor();
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["beats"].as_array().unwrap().len(), 1);
+        assert_eq!(value["loudness"].as_array().unwrap().len(), 256);
+    }
+
+    #[test]
+    fn a_clear_with_a_time_drops_later_frames_of_every_type() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        queue.ingest(at(now, 300), Data::Spectrum(vec![1]));
+        queue.ingest(at(now, 900), Data::Spectrum(vec![2]));
+        queue.ingest(at(now, 900), Data::Peak(1));
+        queue.ingest(at(now, 900), Data::FPeak { hz: 1, amp: 1 });
+        queue.clear(Some(at(now, 600)));
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn the_stream_carries_every_flag_and_the_spectrum_size() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.set_stream(Some(StreamInfo {
+            beat: false,
+            downbeats: false,
+            loudness: true,
+            f_peak: true,
+            peak: false,
+            spectrum: 16,
+        }));
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(
+            value["stream"],
+            serde_json::json!({"beat": false, "downbeats": false, "loudness": true,
+                "f_peak": true, "peak": false, "spectrum": 16})
+        );
+        // MA announces twice, the second time with beats: one more change, nothing lost.
+        queue.set_stream(Some(StreamInfo {
+            beat: true,
+            downbeats: false,
+            loudness: true,
+            f_peak: true,
+            peak: false,
+            spectrum: 16,
+        }));
+        assert_eq!(
+            json(&queue.batch(&mut cursor, now).unwrap())["stream"]["beat"],
+            true
+        );
+    }
+}
