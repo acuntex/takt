@@ -37,6 +37,8 @@ const PAUSED_DIM: f32 = 0.22;
 /// 1400 ms), and the larger offline move takes the same time.
 const COVER_SPAN: f32 = 1.0 - PAUSED_COVER;
 const DIM_SPAN: f32 = PAUSED_DIM;
+/// The state word and glyph crossfade.
+const WORD_FADE_MS: f32 = 200.0;
 /// The same for a lost link; the danger colour is used nowhere else.
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
@@ -470,6 +472,15 @@ impl Scene {
         }
     }
 
+    /// The state word this scene shows.
+    fn word(&self) -> &'static str {
+        match (self.offline, self.paused) {
+            (true, _) => "OFFLINE · RECONNECTING",
+            (_, true) => "PAUSED",
+            _ => "PLAYING",
+        }
+    }
+
     /// Where the cover and the dimmer are heading for this scene's state.
     fn level(&self) -> Level {
         if self.offline {
@@ -573,12 +584,24 @@ struct Entry {
     kind: Kind,
 }
 
+/// Whether the state word crossfades: the same track, a cut, and a different word.
+fn word_crossfades(kind: Kind, old: Shown, old_word: &str, new: Shown, new_word: &str) -> bool {
+    kind == Kind::Cut
+        && old.playing
+        && new.playing
+        && old.track == new.track
+        && old_word != new_word
+}
+
 /// The scene on screen and, during a change, the one leaving it.
 pub struct Stage {
     shown: Option<Entry>,
     leaving: Option<Scene>,
     cover: Tween,
     dim: Tween,
+    /// The previous scene's state word and glyph while they fade out over the new ones, and how far
+    /// the new ones have faded in.
+    word: Option<(Scene, Tween)>,
 }
 
 impl Default for Stage {
@@ -587,6 +610,7 @@ impl Default for Stage {
         Self {
             shown: None,
             leaving: None,
+            word: None,
             cover: Tween::new(1.0, COVER_SPAN, now),
             dim: Tween::new(0.0, DIM_SPAN, now),
         }
@@ -625,11 +649,30 @@ impl Stage {
             self.seed(&scene, now);
         }
         let kind = motion::kind(old.as_ref().map(|e| e.id), id);
-        // A change while another one runs drops the older leaving scene.
-        self.leaving = match kind {
-            Kind::Cut => None,
-            _ => old.map(|e| e.scene),
-        };
+        // The same track with another state (playing, paused, offline): the state word and glyph
+        // crossfade over 200 ms instead of swapping.
+        let crossfade = old
+            .as_ref()
+            .is_some_and(|e| word_crossfades(kind, e.id, e.scene.word(), id, scene.word()));
+        if crossfade {
+            let mut fade = Tween::new(0.0, 1.0, now);
+            fade.set(now, 1.0, WORD_FADE_MS, Curve::InOut);
+            self.word = old.map(|e| (e.scene, fade));
+            self.leaving = None;
+        } else {
+            // A later cut on the same track (a palette, the same word) lets a running fade finish.
+            let same_track = old
+                .as_ref()
+                .is_some_and(|e| e.id.playing && id.playing && e.id.track == id.track);
+            if kind != Kind::Cut || !same_track {
+                self.word = None;
+            }
+            // A change while another one runs drops the older leaving scene.
+            self.leaving = match kind {
+                Kind::Cut => None,
+                _ => old.map(|e| e.scene),
+            };
+        }
         self.shown = Some(Entry {
             revision: view.revision,
             id,
@@ -646,6 +689,9 @@ impl Stage {
 
     /// Drops the leaving scene once the transition is over.
     pub fn advance(&mut self, now: Instant) {
+        if self.word.as_ref().is_some_and(|(_, f)| f.value(now) >= 1.0) {
+            self.word = None;
+        }
         // The cover and the dimmer ease toward the shown state: 700 ms and 1400 ms.
         let aim = self
             .shown
@@ -728,7 +774,22 @@ impl Stage {
                 renderer.set_block(block);
                 scene.shadow(renderer, level);
                 scene.cover(renderer, Pose::REST, level);
-                scene.texts(renderer, &rest);
+                match &self.word {
+                    Some((old, fade)) => {
+                        let f = fade.value(now);
+                        let gone = Pose {
+                            alpha: 0.0,
+                            ..Pose::REST
+                        };
+                        let with = |alpha| Pose {
+                            alpha,
+                            ..Pose::REST
+                        };
+                        old.texts(renderer, &[with(1.0 - f), gone, gone, gone]);
+                        scene.texts(renderer, &[with(f), Pose::REST, Pose::REST, Pose::REST]);
+                    }
+                    None => scene.texts(renderer, &rest),
+                }
             }
         }
         renderer.set_block(None);
@@ -821,5 +882,53 @@ mod tests {
         let level = stage.level(t0);
         assert!((level.cover - PAUSED_COVER).abs() < 1e-4);
         assert!((level.dim - PAUSED_DIM).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_state_word_crossfades_only_for_the_same_track_on_a_cut() {
+        let shown = |track| Shown {
+            playing: true,
+            track,
+            cover_id: 1,
+        };
+        assert!(word_crossfades(
+            Kind::Cut,
+            shown(1),
+            "PLAYING",
+            shown(1),
+            "PAUSED"
+        ));
+        assert!(!word_crossfades(
+            Kind::Cut,
+            shown(1),
+            "PAUSED",
+            shown(1),
+            "PAUSED"
+        ));
+        assert!(!word_crossfades(
+            Kind::Cut,
+            shown(1),
+            "PLAYING",
+            shown(2),
+            "PAUSED"
+        ));
+        assert!(!word_crossfades(
+            Kind::Slide,
+            shown(1),
+            "PLAYING",
+            shown(1),
+            "PAUSED"
+        ));
+        let empty = Shown {
+            playing: false,
+            ..shown(1)
+        };
+        assert!(!word_crossfades(
+            Kind::Cut,
+            empty,
+            "PLAYING",
+            shown(1),
+            "PAUSED"
+        ));
     }
 }
