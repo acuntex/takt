@@ -17,11 +17,11 @@ mod tvpower;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use audio::{
-    needs_volume_poll, next_subscription_retry_delay, parse_volume_reply, should_log_poll_failure,
-    Audio, AudioBackend, Echo, VolumeCallback, VolumeObservation, ECHO_WINDOW,
-    POLL_FAILURE_LOG_INTERVAL, SUBSCRIPTION_RETRY_INITIAL, SUBSCRIPTION_RETRY_MAX,
+    mute_reply_result, needs_volume_poll, next_subscription_retry_delay, parse_volume_reply,
+    should_log_poll_failure, Audio, AudioBackend, Echo, VolumeCallback, VolumeObservation,
+    ECHO_WINDOW, POLL_FAILURE_LOG_INTERVAL, SUBSCRIPTION_RETRY_INITIAL, SUBSCRIPTION_RETRY_MAX,
 };
 use autoopen::{
     foreground_decision, launch_accepted, launch_payload, parse_foreground_app,
@@ -43,6 +43,7 @@ struct FakeAudioShared {
     calls: Mutex<Vec<AudioCall>>,
     callback: Mutex<Option<VolumeCallback>>,
     notify_during_writes: AtomicBool,
+    fail_writes: AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -76,6 +77,9 @@ impl AudioBackend for FakeAudioBackend {
             .push(AudioCall::Muted(muted));
         if self.shared.notify_during_writes.load(Ordering::SeqCst) {
             self.emit(31, muted);
+        }
+        if self.shared.fail_writes.load(Ordering::SeqCst) {
+            return Err(anyhow!("injected write failure"));
         }
         Ok(())
     }
@@ -234,6 +238,44 @@ fn local_mute_does_not_rewrite_the_volume() {
         calls(&backend),
         vec![AudioCall::Subscribe, AudioCall::Muted(true)]
     );
+}
+
+/// The TV refuses `command`, then the remote moves the mute to the same value inside the echo
+/// window: that press must still be reported.
+fn remote_press_after_a_failed_command(command: bool) {
+    let (audio, backend, clock, events) = playing_audio();
+    backend.emit(31, !command);
+    backend.shared.fail_writes.store(true, Ordering::SeqCst);
+
+    audio
+        .set_muted(command)
+        .expect_err("the failure is returned");
+    clock.set_ms(100);
+    backend.emit(31, command);
+
+    assert_eq!(
+        recorded_events(&events),
+        vec![(31, !command), (31, command)]
+    );
+}
+
+#[test]
+fn a_failed_mute_does_not_swallow_a_later_remote_mute() {
+    remote_press_after_a_failed_command(true);
+}
+
+#[test]
+fn a_failed_unmute_does_not_swallow_a_later_remote_unmute() {
+    remote_press_after_a_failed_command(false);
+}
+
+#[test]
+fn only_return_value_true_accepts_a_mute_write() {
+    assert_eq!(mute_reply_result(r#"{"returnValue":true}"#), Ok(()));
+    for payload in [r#"{"returnValue":false,"errorText":"refused"}"#, "not json"] {
+        let error = mute_reply_result(payload).expect_err("the write failed");
+        assert!(error.contains(payload), "{error}");
+    }
 }
 
 #[derive(Clone, Default)]

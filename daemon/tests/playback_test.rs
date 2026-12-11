@@ -92,6 +92,14 @@ impl TvControl for FailingMuteTvControl {
     }
 }
 
+/// The action of a mute command that changes the state.
+fn mute_action(muted: bool) -> Action {
+    Action::SetMuted {
+        muted,
+        previous: !muted,
+    }
+}
+
 fn test_config() -> Config {
     serde_json::from_str(
         r#"{
@@ -311,7 +319,7 @@ fn a_removed_player_role_is_handled_like_an_ordinary_stream_end() {
             Action::UpdateState(PlaybackState::Paused),
         ]
     );
-    assert!(!actions.contains(&Action::SetMuted(true)));
+    assert!(!actions.contains(&mute_action(true)));
     assert_eq!(
         app.shared_state().read().expect("state lock").state,
         PlaybackState::Paused
@@ -347,7 +355,7 @@ async fn resume_after_pause_reopens_the_pipeline_without_muting_the_tv() {
         ]
     );
     assert!(
-        !resume.contains(&Action::SetMuted(false)),
+        !resume.contains(&mute_action(false)),
         "an idle pause leaves nothing muted, so a resume has nothing to lift"
     );
     app.execute_actions(resume).await.expect("actions execute");
@@ -370,16 +378,12 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
     start_playback(&mut app);
 
     let mute = app.handle_event(mute_command(true));
-    assert_eq!(
-        mute,
-        vec![Action::SetMuted(true)],
-        "MA's mute reaches the TV"
-    );
+    assert_eq!(mute, vec![mute_action(true)], "MA's mute reaches the TV");
 
     // The pause path stops the sink; it must not lift the mute the user asked for.
     let pause = app.handle_event(stream_end());
     assert!(pause.contains(&Action::StopSink));
-    assert!(!pause.contains(&Action::SetMuted(false)));
+    assert!(!pause.contains(&mute_action(false)));
 
     // The resume re-affirms the user's mute instead of overriding it.
     let resume = app.handle_event(stream_start());
@@ -393,7 +397,7 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
         ]
     );
     assert!(
-        !resume.contains(&Action::SetMuted(false)),
+        !resume.contains(&mute_action(false)),
         "a stream start must not lift a user mute"
     );
 
@@ -412,7 +416,7 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
         "a track change must not bring an already visible UI to the foreground again"
     );
     assert!(
-        !track_change.contains(&Action::SetMuted(false)),
+        !track_change.contains(&mute_action(false)),
         "a track change must not override the user's mute"
     );
     let state = app.shared_state();
@@ -452,7 +456,7 @@ fn a_user_mute_survives_a_pause_stop() {
         ]
     );
     assert!(
-        !resume.contains(&Action::SetMuted(false)),
+        !resume.contains(&mute_action(false)),
         "the user's mute must outlive the pause"
     );
     let state = app.shared_state();
@@ -469,7 +473,7 @@ fn disconnect_while_idle_does_not_mute_the_tv() {
         retry_in: Duration::from_secs(1),
     });
 
-    assert!(!actions.contains(&Action::SetMuted(true)));
+    assert!(!actions.contains(&mute_action(true)));
     assert!(
         actions.contains(&Action::StopSink),
         "the stop is unconditional; with no children it is a no-op"
@@ -566,7 +570,7 @@ fn resume_after_a_disconnect_reopens_the_pipeline_without_a_mute_command() {
 
     let resume = app.handle_event(stream_start());
     assert!(
-        !resume.contains(&Action::SetMuted(false)) && !resume.contains(&Action::SetMuted(true)),
+        !resume.contains(&mute_action(false)) && !resume.contains(&mute_action(true)),
         "a resume after a disconnect must not send any mute command"
     );
 }
@@ -585,7 +589,7 @@ fn remote_tv_mute_is_recorded_reported_and_survives_a_stream_start() {
 
     let start = app.handle_event(stream_start());
     assert!(
-        !start.contains(&Action::SetMuted(false)),
+        !start.contains(&mute_action(false)),
         "an external mute is user intent and must survive stream starts"
     );
     assert_eq!(
@@ -607,7 +611,7 @@ fn initial_tv_mute_survives_a_stream_start() {
 
     let start = app.handle_event(stream_start());
     assert!(
-        !start.contains(&Action::SetMuted(false)),
+        !start.contains(&mute_action(false)),
         "a TV that was already muted must stay muted when playback starts"
     );
     let state = app.shared_state();
@@ -902,7 +906,13 @@ async fn ma_mute_and_unmute_only_set_the_tv_mute() {
 
     for muted in [true, false] {
         let actions = app.handle_event(mute_command(muted));
-        assert_eq!(actions, vec![Action::SetMuted(muted)]);
+        assert_eq!(
+            actions,
+            vec![Action::SetMuted {
+                muted,
+                previous: !muted
+            }]
+        );
         app.execute_actions(actions)
             .await
             .expect("mute action executes");
@@ -957,7 +967,7 @@ fn ma_mute_is_applied_and_updates_the_mute_state() {
 
     let actions = app.handle_event(mute_command(true));
 
-    assert_eq!(actions, vec![Action::SetMuted(true)]);
+    assert_eq!(actions, vec![mute_action(true)]);
     let state = app.shared_state();
     let state = state.read().expect("state lock");
     assert_eq!(state.volume, Some(30));
@@ -991,7 +1001,7 @@ async fn a_failing_tv_mute_does_not_abort_the_disconnect_cleanup() {
     // A failing TV call is injected in front of the sink cleanup; this sentinel after it makes
     // continued dispatch observable without starting real processes. The old short-circuit
     // returned before cleanup and never reached it.
-    actions.insert(0, Action::SetMuted(true));
+    actions.insert(0, mute_action(true));
     actions.push(Action::ResetOutputVolume);
 
     let error = app
@@ -1008,6 +1018,35 @@ async fn a_failing_tv_mute_does_not_abort_the_disconnect_cleanup() {
         app.shared_state().read().expect("state lock").state,
         PlaybackState::Connecting
     );
+}
+
+#[tokio::test]
+async fn a_failed_mute_command_restores_and_reports_the_previous_state() {
+    // (state before, command): a mute, an unmute and a repeated mute.
+    for (before, command) in [(false, true), (true, false), (true, true)] {
+        let mut app = App::new(test_config(), Box::new(FailingMuteTvControl::default()));
+        app.handle_external_volume(30, before);
+        start_playback(&mut app);
+        let actions = app.handle_event(mute_command(command));
+
+        let report = app.apply_actions(actions).await;
+
+        assert_eq!(report, Some(before), "{before} -> {command}");
+        assert_eq!(app.shared_state().read().expect("state lock").muted, before);
+        assert!(
+            app.handle_external_volume(30, !before),
+            "a later remote change is still reported"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_successful_mute_command_needs_no_report() {
+    let (mut app, _tv) = test_app();
+    let actions = app.handle_event(mute_command(true));
+
+    assert_eq!(app.apply_actions(actions).await, None);
+    assert!(app.shared_state().read().expect("state lock").muted);
 }
 
 #[test]
