@@ -22,11 +22,14 @@ pub const PANEL: Rect = Rect {
 };
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
-/// The top of each row: PIN, Server, Player name; rows with a note are taller than the minimum 100.
-const ROW_TOPS: [f32; 3] = [246.0, 386.0, 526.0];
+/// The top of each row: PIN, Server, Player name, TV audio delay; rows with a note are taller than the minimum 100.
+const ROW_TOPS: [f32; 4] = [246.0, 386.0, 526.0, 646.0];
 const PIN_ROW_H: f32 = 140.0;
 const BUTTON_H: f32 = 72.0;
 const PIN_BUTTON_W: f32 = 220.0;
+/// The delay stepper: a round minus button, the value, a round plus button.
+const STEP_BUTTON: f32 = BUTTON_H;
+const STEP_VALUE_W: f32 = 190.0;
 /// The Done button sits above the status line at the panel's foot.
 const DONE: Rect = Rect {
     x: CONTENT_X,
@@ -56,6 +59,7 @@ pub struct Show<'a> {
     pub server: &'a str,
     pub link: Link,
     pub player: &'a str,
+    pub delay_ms: u16,
     pub palette: &'a Palette,
 }
 
@@ -68,11 +72,31 @@ fn pin_button() -> Rect {
     }
 }
 
+fn less_button() -> Rect {
+    Rect {
+        x: CONTENT_X + CONTENT_W - STEP_BUTTON * 2.0 - STEP_VALUE_W,
+        y: ROW_TOPS[3] + 14.0,
+        w: STEP_BUTTON,
+        h: STEP_BUTTON,
+    }
+}
+
+fn more_button() -> Rect {
+    Rect {
+        x: CONTENT_X + CONTENT_W - STEP_BUTTON,
+        ..less_button()
+    }
+}
+
 /// The control under a point: only the buttons take the pointer.
 pub fn hit(x: f32, y: f32) -> Option<Row> {
     let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     if inside(pin_button()) {
         Some(Row::Pin)
+    } else if inside(less_button()) {
+        Some(Row::Less)
+    } else if inside(more_button()) {
+        Some(Row::More)
     } else if inside(DONE) {
         Some(Row::Done)
     } else {
@@ -86,10 +110,18 @@ pub struct SettingsArt {
     inner: Texture,
     done_outer: Texture,
     done_inner: Texture,
+    step_outer: Texture,
+    step_inner: Texture,
     dot: Texture,
     title: Label,
     sub: Label,
-    labels: [Label; 3],
+    labels: [Label; 4],
+    value_delay: Label,
+    note_delay: Label,
+    minus: Label,
+    minus_ink: Label,
+    plus: Label,
+    plus_ink: Label,
     value_pin: Label,
     value_server: Label,
     value_name: Label,
@@ -100,9 +132,10 @@ pub struct SettingsArt {
     reveal_ink: Label,
     done: Label,
     done_ink: Label,
-    /// How focused each button is: the PIN button, Done.
-    focused: [Tween; 2],
-    pressed: [Tween; 2],
+    /// How focused each control is: the PIN button, the delay stepper, Done.
+    focused: [Tween; 3],
+    /// How held each button is: the PIN button, minus, plus, Done.
+    pressed: [Tween; 4],
 }
 
 impl SettingsArt {
@@ -115,10 +148,18 @@ impl SettingsArt {
             inner: up(shapes::rounded(w - 4, h - 4, 34.0)),
             done_outer: up(shapes::rounded(DONE.w as u32, h, 36.0)),
             done_inner: up(shapes::rounded(DONE.w as u32 - 4, h - 4, 34.0)),
+            step_outer: up(shapes::rounded(h, h, 36.0)),
+            step_inner: up(shapes::rounded(h - 4, h - 4, 34.0)),
             dot: up(shapes::disc(16)),
             title: Label::new(),
             sub: Label::new(),
-            labels: [Label::new(), Label::new(), Label::new()],
+            labels: [Label::new(), Label::new(), Label::new(), Label::new()],
+            value_delay: Label::new(),
+            note_delay: Label::new(),
+            minus: Label::new(),
+            minus_ink: Label::new(),
+            plus: Label::new(),
+            plus_ink: Label::new(),
             value_pin: Label::new(),
             value_server: Label::new(),
             value_name: Label::new(),
@@ -129,8 +170,8 @@ impl SettingsArt {
             reveal_ink: Label::new(),
             done: Label::new(),
             done_ink: Label::new(),
-            focused: [Tween::new(0.0, 1.0, now); 2],
-            pressed: [Tween::new(0.0, 1.0, now); 2],
+            focused: [Tween::new(0.0, 1.0, now); 3],
+            pressed: [Tween::new(0.0, 1.0, now); 4],
         }
     }
 
@@ -140,7 +181,11 @@ impl SettingsArt {
         }
         let p = show.palette;
         let now = show.now;
-        for (tween, row) in self.focused.iter_mut().zip([Row::Pin, Row::Done]) {
+        for (tween, row) in self
+            .focused
+            .iter_mut()
+            .zip([Row::Pin, Row::Delay, Row::Done])
+        {
             tween.set(
                 now,
                 f32::from(u8::from(show.focus == row)),
@@ -148,7 +193,11 @@ impl SettingsArt {
                 Curve::Out,
             );
         }
-        for (tween, row) in self.pressed.iter_mut().zip([Row::Pin, Row::Done]) {
+        for (tween, row) in self
+            .pressed
+            .iter_mut()
+            .zip([Row::Pin, Row::Less, Row::More, Row::Done])
+        {
             if show.pressed == Some(row) {
                 tween.set(now, 1.0, 80.0, Curve::Lin);
             } else {
@@ -201,6 +250,7 @@ impl SettingsArt {
                 renderer.draw(texture, r, color);
             }
         };
+        let height_of = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.height as f32);
         let width_of = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.width as f32);
 
         self.title
@@ -224,7 +274,7 @@ impl SettingsArt {
 
         // Row 1: the PIN.
         let top = |i: f32| ROW_TOPS[i as usize];
-        for i in 0..3 {
+        for i in 0..4 {
             renderer.fill(
                 place(Rect {
                     x: CONTENT_X,
@@ -235,10 +285,10 @@ impl SettingsArt {
                 tint(light, 0.1),
             );
         }
-        for (label, text) in self
-            .labels
-            .iter_mut()
-            .zip(["SETUP PIN", "SERVER", "PLAYER NAME"])
+        for (label, text) in
+            self.labels
+                .iter_mut()
+                .zip(["SETUP PIN", "SERVER", "PLAYER NAME", "TV AUDIO DELAY"])
         {
             label.set(renderer, fonts, 24, text, sand)?;
         }
@@ -358,6 +408,45 @@ impl SettingsArt {
             tint(light, 1.0),
         );
 
+        // Row 4: the TV audio delay. The value sits between the minus and plus buttons.
+        put(
+            renderer,
+            &self.labels[3],
+            CONTENT_X,
+            line(3.0),
+            tint(sand, 1.0),
+        );
+        self.note_delay.set(
+            renderer,
+            fonts,
+            24,
+            "Left and right change it, 10 ms a step",
+            mix(sand, p.bg, 0.25),
+        )?;
+        put(
+            renderer,
+            &self.note_delay,
+            CONTENT_X,
+            line(3.0) + 28.0 + 24.0,
+            tint(sand, 0.75),
+        );
+        self.value_delay
+            .set(renderer, fonts, 44, &format!("{} ms", show.delay_ms), light)?;
+        let value_x =
+            less_button().x + STEP_BUTTON + (STEP_VALUE_W - width_of(&self.value_delay)) / 2.0;
+        put(
+            renderer,
+            &self.value_delay,
+            value_x,
+            less_button().y + (STEP_BUTTON - height_of(&self.value_delay)) / 2.0,
+            tint(light, 1.0),
+        );
+        self.minus.set(renderer, fonts, 40, "\u{2212}", light)?;
+        self.minus_ink
+            .set(renderer, fonts, 40, "\u{2212}", p.onlt)?;
+        self.plus.set(renderer, fonts, 40, "+", light)?;
+        self.plus_ink.set(renderer, fonts, 40, "+", p.onlt)?;
+
         // The buttons.
         self.reveal.set(
             renderer,
@@ -375,6 +464,7 @@ impl SettingsArt {
         )?;
         self.done.set(renderer, fonts, 32, "Done", light)?;
         self.done_ink.set(renderer, fonts, 32, "Done", p.onlt)?;
+        // Rect, shapes, labels, and which focus tween and which press tween each button uses.
         let buttons = [
             (
                 pin_button(),
@@ -382,6 +472,23 @@ impl SettingsArt {
                 &self.inner,
                 &self.reveal,
                 &self.reveal_ink,
+                (0, 0),
+            ),
+            (
+                less_button(),
+                &self.step_outer,
+                &self.step_inner,
+                &self.minus,
+                &self.minus_ink,
+                (1, 1),
+            ),
+            (
+                more_button(),
+                &self.step_outer,
+                &self.step_inner,
+                &self.plus,
+                &self.plus_ink,
+                (1, 2),
             ),
             (
                 DONE,
@@ -389,11 +496,12 @@ impl SettingsArt {
                 &self.done_inner,
                 &self.done,
                 &self.done_ink,
+                (2, 3),
             ),
         ];
-        for (i, (rect, outer, inner, label, ink)) in buttons.into_iter().enumerate() {
-            let focused = self.focused[i].value(now);
-            let held = self.pressed[i].value(now);
+        for (rect, outer, inner, label, ink, (f, h)) in buttons {
+            let focused = self.focused[f].value(now);
+            let held = self.pressed[h].value(now);
             let s = button_scale(focused, held, 0.05);
             let r = place(rect);
             let grown = Rect {
@@ -429,5 +537,39 @@ impl SettingsArt {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn centre(r: Rect) -> (f32, f32) {
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn the_pointer_finds_the_buttons_and_nothing_else() {
+        let at = |r: Rect| {
+            let (x, y) = centre(r);
+            hit(x, y)
+        };
+        assert_eq!(at(pin_button()), Some(Row::Pin));
+        assert_eq!(at(less_button()), Some(Row::Less));
+        assert_eq!(at(more_button()), Some(Row::More));
+        assert_eq!(at(DONE), Some(Row::Done));
+        let between = less_button().x + STEP_BUTTON + STEP_VALUE_W / 2.0;
+        assert_eq!(hit(between, centre(less_button()).1), None);
+        assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0), None);
+        assert_eq!(hit(5.0, 5.0), None);
+    }
+
+    #[test]
+    fn the_stepper_sits_inside_the_panel_above_done() {
+        for r in [less_button(), more_button()] {
+            assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
+            assert!(r.y + r.h < DONE.y, "clear of the Done button");
+        }
+        assert!(less_button().x + STEP_BUTTON < more_button().x);
     }
 }

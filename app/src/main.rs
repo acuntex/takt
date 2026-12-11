@@ -212,7 +212,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         settings.pointer_pressed(settings_draw::hit(x as f32, y as f32));
                     }
                     Some(event::Input::Release { x, y }) if settings.is_open() => {
-                        let act = settings.pointer_released(settings_draw::hit(x as f32, y as f32));
+                        let act = settings
+                            .pointer_released_at(settings_draw::hit(x as f32, y as f32), started);
                         settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
                     }
                     Some(event::Input::Motion { x, y }) => {
@@ -238,7 +239,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
                         if settings.is_open() {
-                            let act = settings.key(key);
+                            let act = settings.key_at(key, started);
                             settings_act(act, &mut dock, &mut pin_answer, &daemon, started);
                             continue;
                         }
@@ -258,6 +259,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             continue;
         }
         dock.sync(&playing);
+        settings.sync_delay(view.output_delay_ms, started);
+        if let Some(ms) = settings.due_delay(started) {
+            control.set_delay(ms);
+        }
         if let Some(answer) = &pin_answer {
             if let Ok(pin) = answer.try_recv() {
                 if let Some(pin) = pin {
@@ -338,18 +343,26 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            // TAKT_SETTINGS=pin|reveal|done shows the panel (with the PIN revealed, or Done focused).
+            // TAKT_SETTINGS=pin|reveal|delay|done shows the panel with the PIN revealed or the focus
+            // on the delay stepper or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
                 settings.open();
+                let mut press = |key| settings.key_at(key, at);
                 match what.as_str() {
                     "reveal" => {
-                        settings.key(event::Key::Ok);
-                        settings.pin_read("4821".to_owned());
+                        press(event::Key::Ok);
+                    }
+                    "delay" => {
+                        press(event::Key::Down);
                     }
                     "done" => {
-                        settings.key(event::Key::Down);
+                        press(event::Key::Down);
+                        press(event::Key::Down);
                     }
                     _ => {}
+                }
+                if what == "reveal" {
+                    settings.pin_read("4821".to_owned());
                 }
                 dock.close();
                 dock_amount = 0.0;
@@ -517,6 +530,7 @@ fn draw_settings(
                 _ => settings_draw::Link::Connected,
             },
             player: &view.player,
+            delay_ms: settings.delay(),
             palette: &view.palette,
         },
     )

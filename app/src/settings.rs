@@ -2,18 +2,32 @@
 //!
 //! Pure model, no drawing and no I/O: a key gives back what the app should do ([`Act`]).
 
+use std::time::{Duration, Instant};
+
 use crate::event::Key;
 
 /// A row of the panel. Not all are focus targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     Pin,
+    Delay,
+    /// The stepper's minus and plus buttons: pointer targets that act on the Delay row.
+    Less,
+    More,
     Done,
 }
 
+/// The delay moves in steps of this many milliseconds, within the protocol's own bound.
+const STEP_MS: u16 = 10;
+const MAX_DELAY_MS: u16 = 5000;
+/// A step is posted this long after the last one, so a held key makes one request.
+const POST_AFTER: Duration = Duration::from_millis(300);
+/// A posted value that the daemon never reports (the request failed) stops holding the display.
+const SENT_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// add the name, the delay, the beat reaction and About here.
-pub const FOCUS_ORDER: [Row; 2] = [Row::Pin, Row::Done];
+pub const FOCUS_ORDER: [Row; 3] = [Row::Pin, Row::Delay, Row::Done];
 
 /// What a key asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +47,12 @@ pub struct Settings {
     pin: Option<String>,
     /// The button the pointer went down on.
     held: Option<Row>,
+    /// The delay shown: the daemon's value, or the target of steps still on their way.
+    delay: u16,
+    /// When the steps taken so far are to be posted.
+    post_at: Option<Instant>,
+    /// The value last posted and when, until the daemon reports it.
+    sent: Option<(u16, Instant)>,
 }
 
 impl Settings {
@@ -48,6 +68,11 @@ impl Settings {
     /// The pointer moved over a control (or off every control): it takes the focus.
     pub fn pointer_moved(&mut self, over: Option<Row>) {
         if let Some(row) = over.filter(|_| self.open) {
+            let row = if matches!(row, Row::Less | Row::More) {
+                Row::Delay
+            } else {
+                row
+            };
             if let Some(at) = FOCUS_ORDER.iter().position(|r| *r == row) {
                 self.focus = at;
             }
@@ -60,13 +85,58 @@ impl Settings {
     }
 
     /// The button went up: over the control it went down on, that control acts.
+    #[cfg(test)]
     pub fn pointer_released(&mut self, over: Option<Row>) -> Act {
+        self.pointer_released_at(over, Instant::now())
+    }
+
+    pub fn pointer_released_at(&mut self, over: Option<Row>, now: Instant) -> Act {
         let held = self.held.take();
-        if self.open && over.is_some() && over == held {
-            self.activate()
-        } else {
-            Act::Nothing
+        if !(self.open && over.is_some() && over == held) {
+            return Act::Nothing;
         }
+        match over {
+            Some(Row::Less) => self.step(-1, now),
+            Some(Row::More) => self.step(1, now),
+            _ => return self.activate(),
+        }
+        Act::Nothing
+    }
+
+    /// The delay to show.
+    pub fn delay(&self) -> u16 {
+        self.delay
+    }
+
+    /// The daemon reported its delay; it is shown unless steps are still on their way.
+    pub fn sync_delay(&mut self, reported: u16, now: Instant) {
+        if self.post_at.is_some() {
+            return;
+        }
+        // A posted value is shown until the daemon reports it, or gives up after a while.
+        if let Some((target, at)) = self.sent {
+            if reported != target && now < at + SENT_TIMEOUT {
+                return;
+            }
+            self.sent = None;
+        }
+        self.delay = reported;
+    }
+
+    /// The delay to post when 300 ms have passed since the last step; once per run of steps.
+    pub fn due_delay(&mut self, now: Instant) -> Option<u16> {
+        if self.post_at.is_some_and(|at| now >= at) {
+            self.post_at = None;
+            self.sent = Some((self.delay, now));
+            return Some(self.delay);
+        }
+        None
+    }
+
+    fn step(&mut self, direction: i32, now: Instant) {
+        let moved = i32::from(self.delay) + direction * i32::from(STEP_MS);
+        self.delay = moved.clamp(0, i32::from(MAX_DELAY_MS)) as u16;
+        self.post_at = Some(now + POST_AFTER);
     }
 
     pub fn focus(&self) -> Row {
@@ -105,7 +175,12 @@ impl Settings {
         }
     }
 
+    #[cfg(test)]
     pub fn key(&mut self, key: Key) -> Act {
+        self.key_at(key, Instant::now())
+    }
+
+    pub fn key_at(&mut self, key: Key, now: Instant) -> Act {
         if !self.open {
             return Act::Nothing;
         }
@@ -120,6 +195,10 @@ impl Settings {
                 Act::Nothing
             }
             Key::Ok => self.activate(),
+            Key::Left | Key::Right if self.focus() == Row::Delay => {
+                self.step(if key == Key::Right { 1 } else { -1 }, now);
+                Act::Nothing
+            }
             _ => Act::Nothing,
         }
     }
@@ -128,6 +207,7 @@ impl Settings {
     fn activate(&mut self) -> Act {
         match self.focus() {
             Row::Done => self.close(),
+            Row::Delay | Row::Less | Row::More => Act::Nothing,
             Row::Pin => {
                 self.revealed = !self.revealed;
                 if self.revealed && self.pin.is_none() {
@@ -164,9 +244,11 @@ mod tests {
         s.key(Key::Up);
         assert_eq!(s.focus(), Row::Pin);
         s.key(Key::Down);
+        s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
+        s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.focus(), Row::Pin);
     }
@@ -211,6 +293,7 @@ mod tests {
         let mut s = open();
         s.key(Key::Ok); // ReadPin requested
         s.key(Key::Down);
+        s.key(Key::Down);
         assert_eq!(s.key(Key::Ok), Act::Closed);
         s.pin_read("9999".into());
         s.open();
@@ -244,6 +327,140 @@ mod tests {
         assert_eq!(s.focus(), Row::Done);
         s.pointer_moved(None);
         assert_eq!(s.focus(), Row::Done);
+    }
+
+    use std::time::{Duration, Instant};
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    fn on_delay(reported: u16) -> Settings {
+        let mut s = open();
+        s.sync_delay(reported, Instant::now());
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Delay);
+        s
+    }
+
+    #[test]
+    fn the_focus_walks_pin_delay_done() {
+        let mut s = open();
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Delay);
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Done);
+    }
+
+    #[test]
+    fn left_and_right_step_the_delay_by_ten_and_clamp_at_the_ends() {
+        let mut s = on_delay(40);
+        s.key(Key::Right);
+        s.key(Key::Right);
+        assert_eq!(s.delay(), 60);
+        s.key(Key::Left);
+        assert_eq!(s.delay(), 50);
+        let mut low = on_delay(5);
+        low.key(Key::Left);
+        assert_eq!(low.delay(), 0);
+        low.key(Key::Left);
+        assert_eq!(low.delay(), 0);
+        let mut high = on_delay(4995);
+        high.key(Key::Right);
+        assert_eq!(high.delay(), 5000);
+        high.key(Key::Right);
+        assert_eq!(high.delay(), 5000);
+    }
+
+    #[test]
+    fn left_and_right_do_nothing_off_the_delay_row() {
+        let mut s = open();
+        s.sync_delay(40, Instant::now());
+        s.key(Key::Right);
+        assert_eq!(s.delay(), 40);
+    }
+
+    #[test]
+    fn the_delay_is_posted_once_300_ms_after_the_last_step() {
+        let t0 = Instant::now();
+        let mut s = on_delay(40);
+        s.key_at(Key::Right, t0);
+        s.key_at(Key::Right, at(t0, 200));
+        assert_eq!(
+            s.due_delay(at(t0, 450)),
+            None,
+            "300 ms count from the last step"
+        );
+        assert_eq!(s.due_delay(at(t0, 500)), Some(60));
+        assert_eq!(s.due_delay(at(t0, 900)), None, "sent once");
+    }
+
+    #[test]
+    fn a_step_survives_closing_and_is_still_posted() {
+        let t0 = Instant::now();
+        let mut s = on_delay(40);
+        s.key_at(Key::Right, t0);
+        s.key(Key::Back);
+        assert_eq!(s.due_delay(at(t0, 300)), Some(50));
+    }
+
+    #[test]
+    fn the_reported_delay_does_not_overwrite_a_step_still_on_its_way() {
+        let t0 = Instant::now();
+        let mut s = on_delay(40);
+        s.key_at(Key::Right, t0);
+        s.sync_delay(40, t0);
+        assert_eq!(s.delay(), 50, "the shown value is the target");
+        s.due_delay(at(t0, 300));
+        s.sync_delay(50, t0);
+        assert_eq!(s.delay(), 50);
+        s.sync_delay(70, t0);
+        assert_eq!(s.delay(), 70, "once nothing is pending, the daemon rules");
+    }
+
+    #[test]
+    fn a_posted_step_holds_the_display_until_the_daemon_reports_it() {
+        let t0 = Instant::now();
+        let mut s = on_delay(40);
+        s.key_at(Key::Right, t0);
+        s.key_at(Key::Right, t0);
+        assert_eq!(s.due_delay(at(t0, 300)), Some(60));
+        s.sync_delay(40, at(t0, 310));
+        assert_eq!(s.delay(), 60, "the old status does not snap it back");
+        s.key_at(Key::Right, at(t0, 320));
+        assert_eq!(s.delay(), 70, "the next step builds on the target");
+        assert_eq!(s.due_delay(at(t0, 620)), Some(70));
+        s.sync_delay(70, at(t0, 700));
+        s.sync_delay(90, at(t0, 800));
+        assert_eq!(s.delay(), 90, "reported: the daemon rules again");
+    }
+
+    #[test]
+    fn a_post_the_daemon_never_reports_stops_holding_after_two_seconds() {
+        let t0 = Instant::now();
+        let mut s = on_delay(40);
+        s.key_at(Key::Right, t0);
+        s.due_delay(at(t0, 300));
+        s.sync_delay(40, at(t0, 1500));
+        assert_eq!(s.delay(), 50);
+        s.sync_delay(40, at(t0, 2400));
+        assert_eq!(s.delay(), 40, "the post failed; the daemon's value shows");
+    }
+
+    #[test]
+    fn the_stepper_buttons_step_on_release_and_focus_the_row() {
+        let t0 = Instant::now();
+        let mut s = open();
+        s.sync_delay(40, t0);
+        s.pointer_pressed(Some(Row::More));
+        assert_eq!(s.focus(), Row::Delay);
+        assert_eq!(s.pointer_released_at(Some(Row::More), t0), Act::Nothing);
+        assert_eq!(s.delay(), 50);
+        s.pointer_pressed(Some(Row::Less));
+        s.pointer_released_at(Some(Row::Less), t0);
+        s.pointer_pressed(Some(Row::Less));
+        s.pointer_released_at(Some(Row::Less), t0);
+        assert_eq!(s.delay(), 30);
     }
 
     #[test]
