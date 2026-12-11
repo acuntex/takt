@@ -681,6 +681,79 @@ mod tests {
     }
 
     #[test]
+    fn the_pill_takes_a_press_even_when_the_transport_is_inert() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.pointer_pressed(over(Focus::Settings), &inert(), now);
+        assert_eq!(dock.pressed(), Some(Focus::Settings));
+        assert_eq!(
+            dock.pointer_released(over(Focus::Settings), &inert(), now),
+            Do::OpenSettings
+        );
+    }
+
+    #[test]
+    fn sync_only_leaves_the_seek_bar_when_it_lost_its_length() {
+        let live = Playing {
+            duration_ms: None,
+            ..playing()
+        };
+        for (focus, playing, expect) in [
+            (Focus::Seek, live, Focus::Play),
+            (Focus::Seek, self::playing(), Focus::Seek),
+            (Focus::Next, live, Focus::Next),
+        ] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            open(&mut dock, now);
+            dock.focus = focus;
+            dock.sync(&playing);
+            assert_eq!(dock.focus(), expect, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn sync_keeps_only_a_held_pill_when_the_transport_goes_inert() {
+        for (held, kept) in [
+            (Focus::Next, None),
+            (Focus::Settings, Some(Focus::Settings)),
+        ] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            open(&mut dock, now);
+            dock.pressed = Some(held);
+            dock.sync(&inert());
+            assert_eq!(dock.pressed(), kept, "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_leaves_the_seek_bar_only_when_it_lost_its_length() {
+        let live = Playing {
+            duration_ms: None,
+            ..playing()
+        };
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.focus = Focus::Next;
+        assert_eq!(
+            dock.key(Key::Ok, &live, now),
+            Do::Transport(Transport::Next),
+            "a stream without a length still skips"
+        );
+        dock.focus = Focus::Seek;
+        dock.key(Key::Left, &live, now);
+        assert_ne!(dock.focus(), Focus::Seek, "the bar is gone under the focus");
+    }
+
+    #[test]
+    fn pressing_a_transport_control_that_went_inert_does_nothing() {
+        for focus in [Focus::Prev, Focus::Play, Focus::Next, Focus::Seek] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            dock.focus = focus;
+            assert_eq!(dock.press(&inert(), now), Do::Nothing, "{focus:?}");
+        }
+    }
+
+    #[test]
     fn sync_moves_the_focus_off_a_control_that_went_inert_before_any_key() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         open(&mut dock, now);
