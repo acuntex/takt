@@ -3,8 +3,12 @@
 //! The shapes are built once per palette; the two time labels and the state line are rebuilt when
 //! their text changes. Positions follow the mockup on the 1920x1080 canvas.
 
+use std::time::Instant;
+
+use crate::anim::{Curve, Tween};
 use crate::dock::{Focus, Hit};
 use crate::draw::{Rect, Renderer, Texture};
+use crate::palette::mix;
 use crate::palette::Palette;
 use crate::pixels::Rgba;
 use crate::shapes::{self, Icon};
@@ -92,6 +96,8 @@ pub fn hit(x: f32, y: f32) -> Option<Hit> {
 pub struct Show<'a> {
     /// 0 hidden, 1 fully shown; the slide and the fade follow it.
     pub amount: f32,
+    /// The frame's time, the one clock every tween reads.
+    pub now: Instant,
     pub focus: Focus,
     /// The control the button is held down on.
     pub pressed: Option<Focus>,
@@ -160,6 +166,16 @@ pub struct DockArt {
     elapsed: Label,
     remaining: Label,
     state: Label,
+    /// How focused each control is, 0 to 1: the seek bar, Previous, Play/Pause, Next.
+    focused: [Tween; 4],
+    /// How far each button is pressed in, 0 to 1: Previous, Play/Pause, Next.
+    pressed: [Tween; 3],
+}
+
+/// The scale of a round button: focus grows it, a held button shrinks it to 0.96 instead.
+pub fn button_scale(focused: f32, pressed: f32) -> f32 {
+    let at_focus = 1.0 + 0.08 * focused;
+    at_focus + (0.96 - at_focus) * pressed
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.
@@ -174,7 +190,7 @@ pub fn clock(ms: u64) -> String {
 
 impl DockArt {
     /// The shapes are white and tinted when drawn, so one set serves every palette.
-    pub fn build(renderer: &Renderer) -> Self {
+    pub fn build(renderer: &Renderer, now: Instant) -> Self {
         let up = |image: Rgba| renderer.upload(&image);
         Self {
             panel: up(shapes::rounded(PANEL.w as u32, PANEL.h as u32, 40.0)),
@@ -190,6 +206,8 @@ impl DockArt {
             elapsed: Label::new(),
             remaining: Label::new(),
             state: Label::new(),
+            focused: [Tween::new(0.0, 1.0, now); 4],
+            pressed: [Tween::new(0.0, 1.0, now); 3],
         }
     }
 
@@ -198,9 +216,28 @@ impl DockArt {
             return Ok(());
         }
         let p = show.palette;
-        let eased = 1.0 - (1.0 - show.amount).powi(3);
+        let now = show.now;
+        // Focus and the press look glide: each control has its own tween, so a fast run of keys
+        // leaves two or three fading at once.
+        let order = [Focus::Seek, Focus::Prev, Focus::Play, Focus::Next];
+        for (tween, focus) in self.focused.iter_mut().zip(order) {
+            tween.set(
+                now,
+                f32::from(u8::from(show.focus == focus)),
+                180.0,
+                Curve::Out,
+            );
+        }
+        for (tween, focus) in self.pressed.iter_mut().zip(&order[1..]) {
+            if show.pressed == Some(*focus) {
+                tween.set(now, 1.0, 80.0, Curve::Lin);
+            } else {
+                tween.set(now, 0.0, 180.0, Curve::Out);
+            }
+        }
+        // The slide and the fade follow the dock's own tween, which is already eased.
         let alpha = (show.amount * 1.3).min(1.0);
-        let dy = SLIDE * (1.0 - eased);
+        let dy = SLIDE * (1.0 - show.amount);
         let tint = |[r, g, b]: [u8; 3], a: f32| {
             [
                 f32::from(r) / 255.0,
@@ -219,8 +256,8 @@ impl DockArt {
         if let (Some(position), Some(duration)) = (show.position_ms, show.duration_ms) {
             let shown = show.seek_ms.unwrap_or(position).min(duration);
             let ratio = (shown as f64 / duration as f64).clamp(0.0, 1.0) as f32;
-            let focused = show.focus == Focus::Seek;
-            let grow = if focused { 3.0 } else { 0.0 };
+            let seek_focus = self.focused[0].value(now);
+            let grow = 3.0 * seek_focus;
             let track = Rect {
                 y: l.track.y - grow + dy,
                 h: l.track.h + 2.0 * grow,
@@ -234,7 +271,12 @@ impl DockArt {
                 },
                 tint(p.acc, 1.0),
             );
-            if focused || show.seek_ms.is_some() {
+            let knob_alpha = if show.seek_ms.is_some() {
+                1.0
+            } else {
+                seek_focus
+            };
+            if knob_alpha > 0.0 {
                 let knob = Rect {
                     x: track.x + track.w * ratio - 14.0,
                     y: track.y + track.h / 2.0 - 14.0,
@@ -242,7 +284,7 @@ impl DockArt {
                     h: 28.0,
                 };
                 let color = if show.seek_ms.is_some() { p.acc } else { p.lt };
-                renderer.draw(&self.knob, knob, tint(color, 1.0));
+                renderer.draw(&self.knob, knob, tint(color, knob_alpha));
             }
             self.elapsed
                 .set(renderer, fonts, 26, &clock(shown), p.text)?;
@@ -288,33 +330,32 @@ impl DockArt {
             ),
             (Focus::Next, l.next, &self.next, false),
         ];
-        for (focus, rect, icon, big) in buttons {
-            let focused = show.focus == focus;
+        for (i, (_, rect, icon, big)) in buttons.into_iter().enumerate() {
+            let focused = self.focused[i + 1].value(now);
+            let held = self.pressed[i].value(now);
             let rect = at(rect);
             let (disc, ring) = if big {
                 (&self.big, &self.big_ring)
             } else {
                 (&self.small, &self.small_ring)
             };
-            if focused {
-                // Focus grows the button; the button held down shrinks it a little instead.
-                let scale = if show.pressed == Some(focus) {
-                    0.96
-                } else {
-                    1.08
-                };
+            // Unfocused: a ring, and for Play a faint fill. Focused: the light disc. They cross-fade.
+            if focused < 1.0 {
+                let rest = 1.0 - focused;
+                if big {
+                    renderer.draw(disc, rect, tint(p.text, 0.1 * rest));
+                }
+                renderer.draw(ring, rect, tint(p.text, 0.4 * rest));
+            }
+            if focused > 0.0 {
+                let scale = button_scale(focused, held);
                 let grown = Rect {
                     x: rect.x - rect.w * (scale - 1.0) / 2.0,
                     y: rect.y - rect.h * (scale - 1.0) / 2.0,
                     w: rect.w * scale,
                     h: rect.h * scale,
                 };
-                renderer.draw(disc, grown, tint(p.lt, 1.0));
-            } else {
-                if big {
-                    renderer.draw(disc, rect, tint(p.text, 0.1));
-                }
-                renderer.draw(ring, rect, tint(p.text, 0.4));
+                renderer.draw(disc, grown, tint(p.lt, focused));
             }
             let side = icon.width as f32;
             let at_icon = Rect {
@@ -323,11 +364,7 @@ impl DockArt {
                 w: side,
                 h: side,
             };
-            renderer.draw(
-                icon,
-                at_icon,
-                tint(if focused { p.onlt } else { p.lt }, 1.0),
-            );
+            renderer.draw(icon, at_icon, tint(mix(p.lt, p.onlt, focused), 1.0));
         }
 
         // The state line.
@@ -441,5 +478,17 @@ mod tests {
         assert_eq!(clock(61_999), "1:01");
         assert_eq!(clock(3_599_000), "59:59");
         assert_eq!(clock(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn a_button_grows_with_focus_and_shrinks_while_held() {
+        assert_eq!(button_scale(0.0, 0.0), 1.0);
+        assert!((button_scale(1.0, 0.0) - 1.08).abs() < 1e-6);
+        assert!((button_scale(1.0, 1.0) - 0.96).abs() < 1e-6);
+        let half = button_scale(0.5, 0.0);
+        assert!(
+            half > 1.0 && half < 1.08,
+            "in between while the focus fades"
+        );
     }
 }
