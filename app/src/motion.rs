@@ -268,6 +268,27 @@ mod tests {
     }
 
     #[test]
+    fn a_text_group_waits_its_35_ms_step_before_it_leaves() {
+        let from = Pose::REST;
+        for group in 0..4 {
+            let start = group as f32 * 35.0;
+            assert_eq!(text_exit(from, group, start), from, "group {group} waits");
+            let half = text_exit(from, group, start + 120.0);
+            assert_eq!(half, from.lerp(TEXT_GONE, EASE_IN.at(0.5)), "group {group}");
+        }
+    }
+
+    #[test]
+    fn a_fading_scene_brings_its_room_in_on_the_room_curve() {
+        for ms in [0.0, 300.0, 900.0] {
+            let fading = fading_in(ms);
+            assert_eq!(fading.room, room_alpha(ms), "{ms}");
+            assert_eq!(fading.cover.alpha, cover_fade_in(ms), "{ms}");
+        }
+        assert!(fading_in(300.0).room < 1.0);
+    }
+
+    #[test]
     fn leaving_from_rest_is_the_old_leaving_motion() {
         for ms in [0.0, 100.0, 300.0, 420.0, 900.0] {
             assert_eq!(cover_exit(Pose::REST, ms), cover_out(ms));
