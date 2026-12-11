@@ -1,5 +1,6 @@
 //! Takt's native TV screen: the playing screen, following the daemon. Back closes it.
 
+mod anim;
 mod art;
 mod client;
 mod control;
@@ -40,8 +41,9 @@ const DAEMON: &str = "127.0.0.1:3927";
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a hidden window looks for events: nothing is drawn meanwhile.
 const HIDDEN_POLL: Duration = Duration::from_millis(100);
-/// How long the dock takes to slide in or out.
-const DOCK_SLIDE: Duration = Duration::from_millis(450);
+/// The dock's slide in, and out at 0.7 times that (the motion guide).
+const DOCK_IN_MS: f32 = 450.0;
+const DOCK_OUT_MS: f32 = 315.0;
 /// How long a screenshot waits for the daemon's artwork before it takes what it has.
 const SHOT_WAIT: Duration = Duration::from_secs(3);
 
@@ -122,7 +124,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut dock = Dock::new();
     let mut dock_art: Option<DockArt> = None;
     let mut dock_amount = 0.0_f32;
-    let mut last_frame = Instant::now();
+    let mut dock_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut last_track = 0;
     let mut stage = Stage::default();
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
@@ -288,6 +290,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 idle = idle::Idle::new(at - Duration::from_secs_f32(secs));
                 idle.update(at, view.playing);
             }
+            // A still frame has no history: draw the dock once earlier, so its focus and press
+            // tweens have run their course by the frame that is saved (the scene redraws over it).
+            draw_dock(
+                &mut dock_art,
+                &renderer,
+                &fonts,
+                &dock,
+                dock_amount,
+                &view,
+                &playing,
+                at - Duration::from_millis(600),
+            )?;
             draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, at);
             draw_dock(
                 &mut dock_art,
@@ -297,17 +311,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 dock_amount,
                 &view,
                 &playing,
+                at,
             )?;
             return pixels::save_png(&renderer.read_frame(), path);
         }
-        let dt = started.saturating_duration_since(last_frame).as_secs_f32();
-        last_frame = started;
-        let step = dt / DOCK_SLIDE.as_secs_f32();
-        dock_amount = if dock.visible() {
-            (dock_amount + step).min(1.0)
+        // The dock comes in softly and leaves shorter and accelerating; a key during the exit
+        // reverses it from where it is.
+        if dock.visible() {
+            dock_tween.set(started, 1.0, DOCK_IN_MS, anim::Curve::Out);
         } else {
-            (dock_amount - step).max(0.0)
-        };
+            dock_tween.set(started, 0.0, DOCK_OUT_MS, anim::Curve::CoverOut);
+        }
+        dock_amount = dock_tween.value(started);
         draw_scene(&stage, &renderer, &idle, &view, 1.0 - dock_amount, started);
         draw_dock(
             &mut dock_art,
@@ -317,6 +332,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             dock_amount,
             &view,
             &playing,
+            started,
         )?;
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
@@ -373,6 +389,7 @@ fn act_on(act: Do, control: &mut Control, now: Instant) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments, reason = "one call site per frame")]
 fn draw_dock(
     art: &mut Option<DockArt>,
     renderer: &Renderer,
@@ -381,16 +398,18 @@ fn draw_dock(
     amount: f32,
     view: &screen::View,
     playing: &Playing,
+    now: Instant,
 ) -> Result<(), String> {
     if amount <= 0.0 {
         return Ok(());
     }
-    let art = art.get_or_insert_with(|| DockArt::build(renderer));
+    let art = art.get_or_insert_with(|| DockArt::build(renderer, now));
     art.draw(
         renderer,
         fonts,
         &Show {
             amount,
+            now,
             focus: dock.focus(),
             pressed: dock.pressed(),
             playing: playing.playing,
