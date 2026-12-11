@@ -11,23 +11,23 @@
     {
       "id": "com.github.acuntex.takt",
       "title": "Takt",
-      "iconUri": "https://raw.githubusercontent.com/acuntex/takt/v0.1.0/docs/assets/icon.png",
-      "manifestUrl": "https://github.com/acuntex/takt/releases/download/v0.1.0/com.github.acuntex.takt.manifest.json",
+      "iconUri": "https://raw.githubusercontent.com/acuntex/takt/v0.1.1/docs/assets/icon.png",
+      "manifestUrl": "https://github.com/acuntex/takt/releases/download/v0.1.1/com.github.acuntex.takt.manifest.json",
       "manifest": {
         "id": "com.github.acuntex.takt",
-        "version": "0.1.0",
+        "version": "0.1.1",
         "type": "web",
         "title": "Takt",
         "appDescription": "A Music Assistant player for rooted LG webOS 4 TVs.",
-        "iconUri": "https://raw.githubusercontent.com/acuntex/takt/v0.1.0/docs/assets/icon.png",
+        "iconUri": "https://raw.githubusercontent.com/acuntex/takt/v0.1.1/docs/assets/icon.png",
         "sourceUrl": "https://github.com/acuntex/takt",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/acuntex/takt/releases/download/v0.1.0/com.github.acuntex.takt_0.1.0_all.ipk",
+        "ipkUrl": "https://github.com/acuntex/takt/releases/download/v0.1.1/com.github.acuntex.takt_0.1.1_all.ipk",
         "ipkHash": {
-          "sha256": "4b362119e0d3d197791eda821f6913a504c1cb20791f3b1ff0619d60b0a68408"
+          "sha256": "a40fcdf89a372ce0cd37a8901fe7d4c064ab3c0cc7ce08a7ebbc0d61c5ddf42f"
         },
-        "ipkSize": 2123818,
-        "installedSize": 4714697
+        "ipkSize": 2174486,
+        "installedSize": 4811905
       },
       "pool": "main",
       "requirements": {
