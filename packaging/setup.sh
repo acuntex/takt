@@ -44,7 +44,7 @@ for TREE in /var/luna-service2 /var/luna-service2-dev; do
     cat >"$TREE/manifests.d/$APP.json" <<EOF
 {
   "id": "$APP",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "serviceFiles": ["$TREE/services.d/$SERVICE"],
   "roleFiles": [
     "$TREE/roles.d/$SERVICE.json",

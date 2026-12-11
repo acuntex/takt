@@ -8,7 +8,7 @@
   "apiPermissionFiles": [
     "/var/luna-service2-dev/api-permissions.d/com.github.acuntex.takt.service.api.json"
   ],
-  "version": "0.1.0",
+  "version": "0.1.1",
   "clientPermissionFiles": [
     "/var/luna-service2-dev/client-permissions.d/com.github.acuntex.takt.service.service.json",
     "/var/luna-service2-dev/client-permissions.d/com.github.acuntex.takt.service.root.json",
