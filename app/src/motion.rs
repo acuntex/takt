@@ -1,0 +1,334 @@
+//! The track change as a timeline: easing curves and where each moving part is after so many
+//! milliseconds. Pure functions; `scene` turns the poses into rectangles and tints.
+//!
+//! Numbers and curves are the mockup's `layers()`.
+
+/// When a transition is over and only the new scene remains.
+pub const DONE_MS: f32 = 1500.0;
+
+/// A CSS `cubic-bezier(x1, y1, x2, y2)` timing function.
+#[derive(Clone, Copy)]
+pub struct Bezier(f32, f32, f32, f32);
+
+pub const EASE_IN_OUT: Bezier = Bezier::new(0.42, 0.0, 0.58, 1.0);
+const EASE_IN: Bezier = Bezier::new(0.42, 0.0, 1.0, 1.0);
+const COVER_OUT: Bezier = Bezier::new(0.4, 0.0, 1.0, 1.0);
+const EXPO_OUT: Bezier = Bezier::new(0.16, 1.0, 0.3, 1.0);
+
+impl Bezier {
+    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self(x1, y1, x2, y2)
+    }
+
+    /// The eased value for progress `x` in 0 to 1.
+    pub fn at(self, x: f32) -> f32 {
+        if x <= 0.0 {
+            return 0.0;
+        }
+        if x >= 1.0 {
+            return 1.0;
+        }
+        let axis = |a: f32, b: f32, t: f32| {
+            let u = 1.0 - t;
+            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+        };
+        // Solve axis_x(t) = x by bisection; 24 halvings are far below a pixel.
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let mid = (low + high) / 2.0;
+            if axis(self.0, self.2, mid) < x {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        axis(self.1, self.3, (low + high) / 2.0).clamp(0.0, 1.0)
+    }
+}
+
+/// Offset in pixels, scale and opacity of a moving part, relative to its resting place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pose {
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: f32,
+    pub alpha: f32,
+}
+
+impl Pose {
+    pub const REST: Pose = Pose {
+        dx: 0.0,
+        dy: 0.0,
+        scale: 1.0,
+        alpha: 1.0,
+    };
+
+    fn lerp(self, to: Pose, t: f32) -> Pose {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Pose {
+            dx: mix(self.dx, to.dx),
+            dy: mix(self.dy, to.dy),
+            scale: mix(self.scale, to.scale),
+            alpha: mix(self.alpha, to.alpha),
+        }
+    }
+}
+
+/// How far a part with `delay` and `duration` has come after `ms`, 0 to 1.
+fn done(ms: f32, delay: f32, duration: f32) -> f32 {
+    ((ms - delay) / duration).clamp(0.0, 1.0)
+}
+
+/// What identifies a shown scene for deciding how to get from one to the next.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// A track is on screen (not Takt's own background).
+    pub playing: bool,
+    pub track: u64,
+    pub cover_id: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Replace at once: pause, palette, first track after idle.
+    Cut,
+    /// A new track: cover slides, text rises, room crossfades.
+    Slide,
+    /// The same track with a different cover: the cover and room fade.
+    Fade,
+}
+
+pub fn kind(old: Option<Shown>, new: Shown) -> Kind {
+    match old {
+        Some(old) if old.playing && new.playing => {
+            if new.track != old.track {
+                Kind::Slide
+            } else if new.cover_id != old.cover_id {
+                Kind::Fade
+            } else {
+                Kind::Cut
+            }
+        }
+        _ => Kind::Cut,
+    }
+}
+
+/// Whether `new` belongs to the transition of `old` that started `ms` ago and is of kind `running`:
+/// the same track while a slide is under way (its artwork, a palette) replaces the entering scene
+/// in place instead of starting a second motion.
+pub fn joins(old: Shown, new: Shown, running: Kind, ms: f32) -> bool {
+    running == Kind::Slide && ms < DONE_MS && old.playing && new.playing && old.track == new.track
+}
+
+/// The new room fades in over the old one.
+pub fn room_alpha(ms: f32) -> f32 {
+    EASE_IN_OUT.at(done(ms, 0.0, 1500.0))
+}
+
+/// The leaving cover slides away to the left.
+pub fn cover_out(ms: f32) -> Pose {
+    let gone = Pose {
+        dx: -110.0,
+        dy: 0.0,
+        scale: 0.92,
+        alpha: 0.0,
+    };
+    Pose::REST.lerp(gone, COVER_OUT.at(done(ms, 0.0, 420.0)))
+}
+
+/// The entering cover comes in from the right, after a short wait.
+pub fn cover_in(ms: f32) -> Pose {
+    let from = Pose {
+        dx: 150.0,
+        dy: 0.0,
+        scale: 0.96,
+        alpha: 0.0,
+    };
+    from.lerp(Pose::REST, EXPO_OUT.at(done(ms, 120.0, 720.0)))
+}
+
+/// Same track, new cover: the old one fades out while the new one fades in.
+pub fn cover_fade_out(ms: f32) -> f32 {
+    1.0 - done(ms, 0.0, 400.0)
+}
+
+pub fn cover_fade_in(ms: f32) -> f32 {
+    done(ms, 0.0, 600.0)
+}
+
+/// Group `group` (state line, title, artist, album) of the leaving text.
+pub fn text_out(group: usize, ms: f32) -> Pose {
+    let gone = Pose {
+        dx: 0.0,
+        dy: -20.0,
+        scale: 1.0,
+        alpha: 0.0,
+    };
+    Pose::REST.lerp(gone, EASE_IN.at(done(ms, group as f32 * 35.0, 240.0)))
+}
+
+/// Group `group` of the entering text, rising line by line.
+pub fn text_in(group: usize, ms: f32) -> Pose {
+    let from = Pose {
+        dx: 0.0,
+        dy: 36.0,
+        scale: 1.0,
+        alpha: 0.0,
+    };
+    from.lerp(
+        Pose::REST,
+        EXPO_OUT.at(done(ms, 220.0 + group as f32 * 70.0, 560.0)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    fn shown(playing: bool, track: u64, cover_id: u64) -> Shown {
+        Shown {
+            playing,
+            track,
+            cover_id,
+        }
+    }
+
+    #[test]
+    fn the_cover_arriving_during_a_slide_joins_it() {
+        // The title comes first and its artwork a moment later: one motion, not two.
+        let (a, b) = (shown(true, 2, 1), shown(true, 2, 2));
+        assert!(joins(a, b, Kind::Slide, 80.0));
+        assert!(joins(a, shown(true, 2, 1), Kind::Slide, 80.0));
+        assert!(!joins(a, b, Kind::Slide, DONE_MS));
+        assert!(!joins(a, b, Kind::Fade, 80.0));
+        assert!(!joins(a, shown(true, 3, 2), Kind::Slide, 80.0));
+        assert!(!joins(a, shown(false, 2, 1), Kind::Slide, 80.0));
+    }
+
+    #[test]
+    fn a_new_track_slides() {
+        assert_eq!(
+            kind(Some(shown(true, 1, 1)), shown(true, 2, 2)),
+            Kind::Slide
+        );
+        assert_eq!(
+            kind(Some(shown(true, 1, 1)), shown(true, 2, 1)),
+            Kind::Slide
+        );
+    }
+
+    #[test]
+    fn late_artwork_in_the_same_track_fades() {
+        assert_eq!(kind(Some(shown(true, 1, 0)), shown(true, 1, 1)), Kind::Fade);
+    }
+
+    #[test]
+    fn a_pause_a_palette_or_nothing_cuts() {
+        assert_eq!(kind(Some(shown(true, 1, 1)), shown(true, 1, 1)), Kind::Cut);
+    }
+
+    #[test]
+    fn the_first_track_after_idle_cuts() {
+        assert_eq!(kind(Some(shown(false, 1, 0)), shown(true, 2, 1)), Kind::Cut);
+        assert_eq!(kind(None, shown(true, 1, 0)), Kind::Cut);
+    }
+
+    #[test]
+    fn idle_after_a_track_cuts() {
+        assert_eq!(kind(Some(shown(true, 2, 1)), shown(false, 2, 1)), Kind::Cut);
+    }
+
+    #[test]
+    fn a_bezier_runs_from_zero_to_one_and_stays_inside() {
+        for curve in [
+            Bezier::new(0.4, 0.0, 1.0, 1.0),
+            Bezier::new(0.16, 1.0, 0.3, 1.0),
+            Bezier::new(0.42, 0.0, 0.58, 1.0),
+        ] {
+            assert!(close(curve.at(0.0), 0.0) && close(curve.at(1.0), 1.0));
+            let mut last = 0.0;
+            for i in 0..=100 {
+                let y = curve.at(i as f32 / 100.0);
+                assert!((0.0..=1.0001).contains(&y) && y >= last - 1e-4, "{i}: {y}");
+                last = y;
+            }
+        }
+    }
+
+    #[test]
+    fn css_ease_in_out_is_half_at_the_middle() {
+        assert!(close(EASE_IN_OUT.at(0.5), 0.5));
+        assert!(EASE_IN_OUT.at(0.25) < 0.25 && EASE_IN_OUT.at(0.75) > 0.75);
+    }
+
+    #[test]
+    fn before_the_delay_an_entering_part_is_invisible() {
+        assert_eq!(cover_in(0.0).alpha, 0.0);
+        assert_eq!(cover_in(119.0).alpha, 0.0);
+        assert!(cover_in(300.0).alpha > 0.0);
+        assert_eq!(text_in(2, 220.0 + 2.0 * 70.0 - 1.0).alpha, 0.0);
+        assert!(text_in(2, 220.0 + 2.0 * 70.0 + 100.0).alpha > 0.0);
+        assert_eq!(cover_in(0.0).dx, 150.0);
+        assert!(close(cover_in(0.0).scale, 0.96));
+    }
+
+    #[test]
+    fn a_leaving_cover_ends_invisible_and_an_entering_one_at_rest() {
+        assert_eq!(cover_out(0.0), Pose::REST);
+        let gone = cover_out(420.0);
+        assert!(close(gone.alpha, 0.0) && close(gone.dx, -110.0) && close(gone.scale, 0.92));
+        let rest = cover_in(120.0 + 720.0);
+        assert!(close(rest.alpha, 1.0) && close(rest.dx, 0.0) && close(rest.scale, 1.0));
+    }
+
+    #[test]
+    fn text_groups_are_staggered() {
+        // Group 1 starts 35 ms after group 0 on the way out and 70 ms on the way in.
+        assert!(text_out(0, 100.0).alpha < text_out(1, 100.0).alpha);
+        assert!(text_in(0, 400.0).alpha > text_in(1, 400.0).alpha);
+        assert!(close(text_out(3, 3.0 * 35.0 + 240.0).dy, -20.0));
+        assert!(close(text_in(3, 220.0 + 3.0 * 70.0 + 560.0).dy, 0.0));
+    }
+
+    #[test]
+    fn the_fade_is_linear_and_the_room_follows_ease_in_out() {
+        assert!(close(cover_fade_out(200.0), 0.5));
+        assert!(close(cover_fade_in(300.0), 0.5));
+        assert!(close(room_alpha(750.0), 0.5));
+    }
+
+    #[test]
+    fn times_outside_the_timeline_clamp() {
+        assert_eq!(cover_out(-50.0), cover_out(0.0));
+        assert_eq!(text_in(1, 99_999.0), Pose::REST);
+        assert_eq!(room_alpha(-1.0), 0.0);
+        assert_eq!(room_alpha(1e9), 1.0);
+    }
+
+    #[test]
+    fn every_pose_stays_in_range_for_any_time() {
+        let mut ms = -100.0;
+        while ms < 3000.0 {
+            let mut poses = vec![cover_out(ms), cover_in(ms)];
+            for g in 0..4 {
+                poses.push(text_out(g, ms));
+                poses.push(text_in(g, ms));
+            }
+            for p in poses {
+                assert!((0.0..=1.0).contains(&p.alpha), "{ms}: {p:?}");
+                assert!(
+                    p.dx.is_finite() && p.dy.is_finite() && p.scale > 0.0,
+                    "{ms}: {p:?}"
+                );
+            }
+            for a in [room_alpha(ms), cover_fade_in(ms), cover_fade_out(ms)] {
+                assert!((0.0..=1.0).contains(&a), "{ms}: {a}");
+            }
+            ms += 7.0;
+        }
+    }
+}

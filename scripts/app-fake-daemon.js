@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the daemon's /events and /api/artwork, to look at the native screen without Music
 // Assistant: `node scripts/app-fake-daemon.js <scenario> [port]`, then
-// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart.
+// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart;
+// cycle swaps between two tracks every 4 s, late sends the cover 4 s after the title.
 "use strict";
 const http = require("http");
 const zlib = require("zlib");
@@ -108,24 +109,46 @@ function artwork([from, to]) {
   ]);
 }
 
-const scenario = SCENARIOS[process.argv[2] || "playing"];
-if (!scenario) {
-  console.error("scenarios: " + Object.keys(SCENARIOS).join(", "));
+const mode = process.argv[2] || "playing";
+const STEP_MS = 4000;
+const TRACKS = {
+  cycle: [SCENARIOS.playing, { ...SCENARIOS.paused, state: "playing" }],
+};
+if (!SCENARIOS[mode] && mode !== "cycle" && mode !== "late") {
+  console.error("scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late"].join(", "));
   process.exit(2);
 }
 const port = Number(process.argv[3] || 3927);
-const image = scenario.art && artwork(scenario.art);
 const started = Date.now();
+const images = new Map();
+
+// What the daemon would say now: the track, the artwork revision and its image, if any.
+function current() {
+  const elapsed = Date.now() - started;
+  let track = SCENARIOS[mode] || SCENARIOS.playing;
+  let revision = track.art ? 1 : 0;
+  if (mode === "cycle") {
+    const step = Math.floor(elapsed / STEP_MS);
+    track = TRACKS.cycle[step % 2];
+    revision = step + 1;
+  } else if (mode === "late") {
+    revision = elapsed >= STEP_MS ? 1 : 0;
+  }
+  const art = revision && track.art;
+  if (art && !images.has(track)) images.set(track, artwork(track.art));
+  return { track, revision, image: art ? images.get(track) : null };
+}
 
 function status() {
-  const elapsed = scenario.state === "playing" ? Date.now() - started : 0;
+  const { track, revision } = current();
+  const elapsed = track.state === "playing" ? Date.now() - started : 0;
   return JSON.stringify({
-    state: scenario.state,
-    title: scenario.title,
-    artist: scenario.artist,
-    album: scenario.album,
-    artwork_revision: image ? 1 : 0,
-    color: scenario.color,
+    state: track.state,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    artwork_revision: revision,
+    color: track.color,
     progress_ms: 62000 + elapsed,
     duration_ms: 214000,
     playback_speed: 1000,
@@ -140,8 +163,13 @@ http
       res.write("data: " + status() + "\n\n");
       const timer = setInterval(() => res.write("data: " + status() + "\n\n"), 1000);
       req.on("close", () => clearInterval(timer));
-    } else if (req.url.startsWith("/api/artwork") && image) {
-      res.writeHead(200, { "Content-Type": "image/png", ETag: '"1"', "Cache-Control": "no-store" });
+    } else if (req.url.startsWith("/api/artwork") && current().image) {
+      const { image, revision } = current();
+      res.writeHead(200, {
+        "Content-Type": "image/png",
+        ETag: '"' + revision + '"',
+        "Cache-Control": "no-store",
+      });
       res.end(image);
     } else if (req.url.startsWith("/api/artwork")) {
       res.writeHead(404, { "Content-Type": "application/json" });
