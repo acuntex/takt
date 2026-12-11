@@ -35,6 +35,10 @@ pub struct View {
     pub cover: Cover,
     /// Changes whenever the scene has to be rebuilt; progress is not part of it.
     pub revision: u64,
+    /// Bumped when title, artist or album change: a new track.
+    pub track: u64,
+    /// Bumped when the shown cover changes.
+    pub cover_id: u64,
 }
 
 #[derive(PartialEq)]
@@ -62,6 +66,7 @@ pub struct Screen {
     image: Option<Rc<Rgba>>,
     /// Bumped when the shown cover changes.
     cover_id: u64,
+    track: u64,
     key: Option<Key>,
     revision: u64,
 }
@@ -78,6 +83,7 @@ impl Screen {
             bytes: None,
             image: None,
             cover_id: 0,
+            track: 0,
             key: None,
             revision: 0,
         }
@@ -109,6 +115,7 @@ impl Screen {
         if changed {
             // Whatever revision is known so far belongs to the previous track: its cover must not
             // stay under the new title, and only a newer image counts.
+            self.track += 1;
             self.boundary = self.latest;
             self.set_image(None, None);
         }
@@ -215,6 +222,8 @@ impl Screen {
                 None => Cover::Sleeve,
             },
             revision: self.revision,
+            track: self.track,
+            cover_id: self.cover_id,
         }
     }
 }
@@ -345,6 +354,26 @@ mod tests {
         screen.apply(Event::Status(Box::new(status("Three", 2))), now);
         artwork(&mut screen, 2, Some(png(40)), now);
         assert!(!is_sleeve(&screen, now));
+    }
+
+    #[test]
+    fn the_view_tells_a_new_track_from_a_new_cover() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        let first = screen.view(now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let with_cover = screen.view(now);
+        assert_eq!(with_cover.track, first.track);
+        assert!(with_cover.cover_id > first.cover_id);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), now);
+        let next = screen.view(now);
+        assert!(next.track > with_cover.track);
+        // Pausing changes neither.
+        let mut paused = status("Two", 7);
+        paused.state = State::Paused;
+        screen.apply(Event::Status(Box::new(paused)), now);
+        let after = screen.view(now);
+        assert_eq!((after.track, after.cover_id), (next.track, next.cover_id));
     }
 
     #[test]

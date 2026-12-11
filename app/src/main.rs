@@ -6,6 +6,7 @@ mod draw;
 mod event;
 mod ffi;
 mod http;
+mod motion;
 mod palette;
 mod pixels;
 mod scene;
@@ -21,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use client::Event;
 use draw::Renderer;
-use scene::Scene;
+use scene::{Scene, Stage};
 use screen::Screen;
 use text::Fonts;
 
@@ -104,10 +105,19 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon);
     let mut screen = Screen::new();
-    let mut scene: Option<(u64, Scene)> = None;
+    let mut stage = Stage::default();
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut first = true;
     let began = Instant::now();
+    let shot_at: Option<u64> = std::env::var("TAKT_SHOT_AT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    // A change in the fake daemon's cycle comes after a few seconds.
+    let shot_wait = if shot_at.is_some() {
+        Duration::from_secs(15)
+    } else {
+        Duration::ZERO
+    };
     let mut heard = false;
     loop {
         let started = Instant::now();
@@ -127,21 +137,29 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
 
         let view = screen.view(started);
-        if scene.as_ref().map(|(revision, _)| *revision) != Some(view.revision) {
-            scene = Some((view.revision, Scene::build(&renderer, &fonts, &view)?));
-        }
-        if let Some((_, scene)) = &scene {
-            scene.draw(&renderer, view.progress);
-        }
+        stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
+        stage.advance(started);
 
         if let Some(path) = &shot {
-            // A screenshot waits for what the daemon has to say, but not forever.
-            if !heard && began.elapsed() < SHOT_WAIT {
+            // A screenshot waits for what the daemon has to say, but not forever; with
+            // TAKT_SHOT_AT_MS it waits for a track change and shows the frame that long into it.
+            let waited = began.elapsed();
+            let at = match shot_at {
+                Some(ms) => stage
+                    .started()
+                    .filter(|_| stage.in_transition())
+                    .map(|since| since + Duration::from_millis(ms)),
+                None => (heard && !stage.in_transition()).then_some(started),
+            };
+            let Some(at) = at.or_else(|| (waited >= SHOT_WAIT.max(shot_wait)).then_some(started))
+            else {
                 std::thread::sleep(FRAME);
                 continue;
-            }
+            };
+            stage.draw(&renderer, view.progress, at);
             return pixels::save_png(&renderer.read_frame(), path);
         }
+        stage.draw(&renderer, view.progress, started);
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {

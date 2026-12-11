@@ -4,7 +4,10 @@
 //! 954 px wide, bottom-aligned at y = 710, progress line at y = 748.
 
 use crate::art;
+use std::time::Instant;
+
 use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
+use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::{mix, Palette};
 use crate::screen::{Cover, Mode, View};
 use crate::text::{Face, Fonts};
@@ -44,7 +47,8 @@ pub struct Scene {
     paused: bool,
     shadow: Option<Part>,
     cover: Vec<Part>,
-    texts: Vec<Part>,
+    /// Text parts with their group: 0 state line, 1 title, 2 artist, 3 album.
+    texts: Vec<(usize, Part)>,
     /// The state glyph: a triangle texture for playing, `None` for the two bars of paused.
     glyph: Option<Part>,
     glyph_at: Rect,
@@ -98,7 +102,7 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            scene.texts.push(Part { texture, rect });
+            scene.texts.push((0, Part { texture, rect }));
         }
         Ok(scene)
     }
@@ -209,7 +213,11 @@ impl Scene {
         let state = fonts.line(Face::Sans, 32, word, rgba(p.acc))?;
 
         let mut y = COLUMN_BOTTOM;
-        let mut place = |scene: &mut Self, image: Option<crate::pixels::Rgba>, x: f32, gap: f32| {
+        let mut place = |scene: &mut Self,
+                         group: usize,
+                         image: Option<crate::pixels::Rgba>,
+                         x: f32,
+                         gap: f32| {
             let Some(image) = image else { return };
             let texture = renderer.upload(&image);
             y -= texture.height as f32;
@@ -219,11 +227,11 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            scene.texts.push(Part { texture, rect });
+            scene.texts.push((group, Part { texture, rect }));
             y -= gap;
         };
-        place(self, album, COLUMN_X, 6.0);
-        place(self, artist, COLUMN_X, GAP);
+        place(self, 3, album, COLUMN_X, 6.0);
+        place(self, 2, artist, COLUMN_X, GAP);
 
         y -= slot * fitted.lines.len() as f32;
         let top = y;
@@ -238,7 +246,7 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            self.texts.push(Part { texture, rect });
+            self.texts.push((1, Part { texture, rect }));
         }
         y -= GAP;
 
@@ -259,7 +267,7 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            self.texts.push(Part { texture, rect });
+            self.texts.push((0, Part { texture, rect }));
             if !self.paused {
                 self.glyph = Some(Part {
                     texture: renderer.upload(&art::triangle(26, 26, p.acc)),
@@ -270,8 +278,9 @@ impl Scene {
         Ok(())
     }
 
-    /// One frame. `progress` is 0 to 1 and is the only thing that moves between rebuilds.
-    pub fn draw(&self, renderer: &Renderer, progress: f32) {
+    /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
+    /// without it the room is laid over what is there at `alpha`.
+    pub fn room(&self, renderer: &Renderer, alpha: f32, base: bool) {
         let full = Rect {
             x: 0.0,
             y: 0.0,
@@ -279,51 +288,226 @@ impl Scene {
             h: HEIGHT as f32,
         };
         let [r, g, b] = self.tint.map(|c| f32::from(c) / 255.0);
-        renderer.clear(self.clear);
+        let alpha = if base { 1.0 } else { alpha };
+        if base {
+            renderer.clear(self.clear);
+        } else {
+            let [cr, cg, cb] = self.clear.map(|c| f32::from(c) / 255.0);
+            renderer.fill(full, [cr, cg, cb, alpha]);
+        }
         if let Some(room) = &self.room {
-            renderer.draw(room, full, [1.0; 4]);
-            renderer.fill(full, [r, g, b, ROOM_TINT]);
+            renderer.draw(room, full, [1.0, 1.0, 1.0, alpha]);
+            renderer.fill(full, [r, g, b, ROOM_TINT * alpha]);
         }
         if let Some(vignette) = &self.vignette {
-            renderer.draw(vignette, full, [1.0; 4]);
+            renderer.draw(vignette, full, [1.0, 1.0, 1.0, alpha]);
         }
         if self.paused {
-            renderer.fill(full, [0.0, 0.0, 0.0, PAUSED_DIM]);
+            renderer.fill(full, [0.0, 0.0, 0.0, PAUSED_DIM * alpha]);
         }
-        let alpha = if self.paused { PAUSED_COVER } else { 1.0 };
+    }
+
+    fn cover_alpha(&self) -> f32 {
+        if self.paused {
+            PAUSED_COVER
+        } else {
+            1.0
+        }
+    }
+
+    pub fn shadow(&self, renderer: &Renderer) {
         if let Some(shadow) = &self.shadow {
-            renderer.draw(&shadow.texture, shadow.rect, [1.0, 1.0, 1.0, alpha]);
+            let tint = [1.0, 1.0, 1.0, self.cover_alpha()];
+            renderer.draw(&shadow.texture, shadow.rect, tint);
+        }
+    }
+
+    /// The cover and what is drawn on a sleeve, moved and scaled as one about the cover's centre.
+    pub fn cover(&self, renderer: &Renderer, pose: Pose) {
+        let pivot = (COVER_X + COVER / 2.0, COVER_Y + COVER / 2.0);
+        let alpha = self.cover_alpha() * pose.alpha;
+        if alpha <= 0.0 {
+            return;
         }
         for part in &self.cover {
-            renderer.draw(&part.texture, part.rect, [1.0, 1.0, 1.0, alpha]);
+            let rect = Rect {
+                x: pivot.0 + (part.rect.x - pivot.0) * pose.scale + pose.dx,
+                y: pivot.1 + (part.rect.y - pivot.1) * pose.scale + pose.dy,
+                w: part.rect.w * pose.scale,
+                h: part.rect.h * pose.scale,
+            };
+            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, alpha]);
         }
-        for part in &self.texts {
-            renderer.draw(&part.texture, part.rect, [1.0; 4]);
+    }
+
+    /// Text, with one pose per group (state line, title, artist, album).
+    pub fn texts(&self, renderer: &Renderer, poses: &[Pose; 4]) {
+        for (group, part) in &self.texts {
+            let pose = poses[*group];
+            if pose.alpha <= 0.0 {
+                continue;
+            }
+            let rect = Rect {
+                y: part.rect.y + pose.dy,
+                ..part.rect
+            };
+            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, pose.alpha]);
         }
-        let [ar, ag, ab] = self.acc.map(|c| f32::from(c) / 255.0);
+        let pose = poses[0];
+        let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
         if let Some(glyph) = &self.glyph {
-            renderer.draw(&glyph.texture, glyph.rect, [1.0; 4]);
-        } else if self.paused {
+            let rect = Rect {
+                y: glyph.rect.y + pose.dy,
+                ..glyph.rect
+            };
+            renderer.draw(&glyph.texture, rect, [1.0, 1.0, 1.0, pose.alpha]);
+        } else if self.paused && self.track {
             let bar = Rect {
                 w: 8.0,
+                y: self.glyph_at.y + pose.dy,
                 ..self.glyph_at
             };
-            renderer.fill(bar, [ar, ag, ab, 1.0]);
+            renderer.fill(bar, [r, g, b, pose.alpha]);
             renderer.fill(
                 Rect {
                     x: bar.x + 15.0,
                     ..bar
                 },
-                [ar, ag, ab, 1.0],
+                [r, g, b, pose.alpha],
             );
         }
-        if self.track {
-            renderer.fill(PROGRESS, [1.0, 1.0, 1.0, 0.14]);
-            let done = Rect {
-                w: PROGRESS.w * progress.clamp(0.0, 1.0),
-                ..PROGRESS
-            };
-            renderer.fill(done, [ar, ag, ab, 1.0]);
+    }
+
+    /// The progress line, the one thing that moves between rebuilds.
+    pub fn progress(&self, renderer: &Renderer, progress: f32) {
+        if !self.track {
+            return;
         }
+        let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
+        renderer.fill(PROGRESS, [1.0, 1.0, 1.0, 0.14]);
+        let done = Rect {
+            w: PROGRESS.w * progress.clamp(0.0, 1.0),
+            ..PROGRESS
+        };
+        renderer.fill(done, [r, g, b, 1.0]);
+    }
+}
+
+struct Entry {
+    revision: u64,
+    id: Shown,
+    scene: Scene,
+    since: Instant,
+    kind: Kind,
+}
+
+/// The scene on screen and, during a change, the one leaving it.
+#[derive(Default)]
+pub struct Stage {
+    shown: Option<Entry>,
+    leaving: Option<Scene>,
+}
+
+impl Stage {
+    /// Builds a scene for `view` when it differs from the shown one and starts the transition.
+    pub fn update(
+        &mut self,
+        view: &View,
+        build: impl FnOnce() -> Result<Scene, String>,
+        now: Instant,
+    ) -> Result<(), String> {
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|e| e.revision == view.revision)
+        {
+            return Ok(());
+        }
+        let id = Shown {
+            playing: !matches!(view.mode, Mode::Brand(_)),
+            track: view.track,
+            cover_id: view.cover_id,
+        };
+        let scene = build()?;
+        if let Some(entry) = &mut self.shown {
+            if motion::joins(entry.id, id, entry.kind, Self::elapsed(entry, now)) {
+                (entry.revision, entry.id, entry.scene) = (view.revision, id, scene);
+                return Ok(());
+            }
+        }
+        let old = self.shown.take();
+        let kind = motion::kind(old.as_ref().map(|e| e.id), id);
+        // A change while another one runs drops the older leaving scene.
+        self.leaving = match kind {
+            Kind::Cut => None,
+            _ => old.map(|e| e.scene),
+        };
+        self.shown = Some(Entry {
+            revision: view.revision,
+            id,
+            scene,
+            since: now,
+            kind,
+        });
+        Ok(())
+    }
+
+    fn elapsed(entry: &Entry, now: Instant) -> f32 {
+        now.saturating_duration_since(entry.since).as_secs_f32() * 1000.0
+    }
+
+    /// Drops the leaving scene once the transition is over.
+    pub fn advance(&mut self, now: Instant) {
+        if let Some(entry) = &self.shown {
+            if Self::elapsed(entry, now) >= motion::DONE_MS {
+                self.leaving = None;
+            }
+        }
+    }
+
+    pub fn in_transition(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// When the running transition started.
+    pub fn started(&self) -> Option<Instant> {
+        self.shown.as_ref().map(|e| e.since)
+    }
+
+    pub fn draw(&self, renderer: &Renderer, progress: f32, now: Instant) {
+        let Some(entry) = &self.shown else { return };
+        let ms = Self::elapsed(entry, now);
+        let scene = &entry.scene;
+        let rest = [Pose::REST; 4];
+        match (&self.leaving, entry.kind) {
+            (Some(old), Kind::Slide) => {
+                old.room(renderer, 1.0, true);
+                scene.room(renderer, motion::room_alpha(ms), false);
+                scene.shadow(renderer);
+                old.cover(renderer, motion::cover_out(ms));
+                scene.cover(renderer, motion::cover_in(ms));
+                old.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_out(g, ms)));
+                scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
+            }
+            (Some(old), Kind::Fade) => {
+                old.room(renderer, 1.0, true);
+                scene.room(renderer, motion::room_alpha(ms), false);
+                scene.shadow(renderer);
+                let fade = |alpha| Pose {
+                    alpha,
+                    ..Pose::REST
+                };
+                old.cover(renderer, fade(motion::cover_fade_out(ms)));
+                scene.cover(renderer, fade(motion::cover_fade_in(ms)));
+                scene.texts(renderer, &rest);
+            }
+            _ => {
+                scene.room(renderer, 1.0, true);
+                scene.shadow(renderer);
+                scene.cover(renderer, Pose::REST);
+                scene.texts(renderer, &rest);
+            }
+        }
+        scene.progress(renderer, progress);
     }
 }
