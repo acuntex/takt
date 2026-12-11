@@ -182,6 +182,11 @@ mod tests {
         // The identity row is centred as a whole: dot, 16, text.
         assert_eq!(c.identity_dot.x, (1920.0 - (16.0 + 16.0 + 600.0)) / 2.0);
         assert_eq!(c.identity.x, c.identity_dot.x + 32.0);
+        assert_eq!(
+            c.identity_dot.y + 8.0,
+            c.identity.y + 18.0,
+            "the dot sits on the middle of the text"
+        );
     }
 
     #[test]
