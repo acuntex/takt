@@ -144,15 +144,23 @@ pub fn room_alpha(ms: f32) -> f32 {
 }
 
 /// The leaving cover slides away to the left.
+#[cfg(test)]
 pub fn cover_out(ms: f32) -> Pose {
-    let gone = Pose {
-        dx: -110.0,
-        dy: 0.0,
-        scale: 0.92,
-        alpha: 0.0,
-    };
-    Pose::REST.lerp(gone, COVER_OUT.at(done(ms, 0.0, 420.0)))
+    cover_exit(Pose::REST, ms)
 }
+
+const COVER_GONE: Pose = Pose {
+    dx: -110.0,
+    dy: 0.0,
+    scale: 0.92,
+    alpha: 0.0,
+};
+const TEXT_GONE: Pose = Pose {
+    dx: 0.0,
+    dy: -20.0,
+    scale: 1.0,
+    alpha: 0.0,
+};
 
 /// The entering cover comes in from the right, after a short wait.
 pub fn cover_in(ms: f32) -> Pose {
@@ -165,6 +173,55 @@ pub fn cover_in(ms: f32) -> Pose {
     from.lerp(Pose::REST, EXPO_OUT.at(done(ms, 120.0, 720.0)))
 }
 
+/// The poses of a scene's moving parts at the moment it starts to leave.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exit {
+    pub cover: Pose,
+    pub texts: [Pose; 4],
+    /// How visible its room is.
+    pub room: f32,
+}
+
+impl Exit {
+    /// A scene that had settled.
+    pub const REST: Exit = Exit {
+        cover: Pose::REST,
+        texts: [Pose::REST; 4],
+        room: 1.0,
+    };
+}
+
+/// A scene `ms` into its arrival: what it looks like if it has to leave now.
+pub fn entering(ms: f32) -> Exit {
+    Exit {
+        cover: cover_in(ms),
+        texts: [0, 1, 2, 3].map(|group| text_in(group, ms)),
+        room: room_alpha(ms),
+    }
+}
+
+/// A scene `ms` into a same-track cover fade: what it looks like if it has to leave now.
+pub fn fading_in(ms: f32) -> Exit {
+    Exit {
+        cover: Pose {
+            alpha: cover_fade_in(ms),
+            ..Pose::REST
+        },
+        room: room_alpha(ms),
+        ..Exit::REST
+    }
+}
+
+/// The cover leaving `ms` after it started, from the pose `from`.
+pub fn cover_exit(from: Pose, ms: f32) -> Pose {
+    from.lerp(COVER_GONE, COVER_OUT.at(done(ms, 0.0, 420.0)))
+}
+
+/// Group `group` of the text leaving `ms` after it started, from the pose `from`.
+pub fn text_exit(from: Pose, group: usize, ms: f32) -> Pose {
+    from.lerp(TEXT_GONE, EASE_IN.at(done(ms, group as f32 * 35.0, 240.0)))
+}
+
 /// Same track, new cover: the old one fades out while the new one fades in.
 pub fn cover_fade_out(ms: f32) -> f32 {
     1.0 - done(ms, 0.0, 400.0)
@@ -175,14 +232,9 @@ pub fn cover_fade_in(ms: f32) -> f32 {
 }
 
 /// Group `group` (state line, title, artist, album) of the leaving text.
+#[cfg(test)]
 pub fn text_out(group: usize, ms: f32) -> Pose {
-    let gone = Pose {
-        dx: 0.0,
-        dy: -20.0,
-        scale: 1.0,
-        alpha: 0.0,
-    };
-    Pose::REST.lerp(gone, EASE_IN.at(done(ms, group as f32 * 35.0, 240.0)))
+    text_exit(Pose::REST, group, ms)
 }
 
 /// Group `group` of the entering text, rising line by line.
@@ -213,6 +265,32 @@ mod tests {
             track,
             cover_id,
         }
+    }
+
+    #[test]
+    fn leaving_from_rest_is_the_old_leaving_motion() {
+        for ms in [0.0, 100.0, 300.0, 420.0, 900.0] {
+            assert_eq!(cover_exit(Pose::REST, ms), cover_out(ms));
+            for group in 0..4 {
+                assert_eq!(text_exit(Pose::REST, group, ms), text_out(group, ms));
+            }
+        }
+    }
+
+    #[test]
+    fn a_scene_interrupted_while_arriving_leaves_from_where_it_is() {
+        let arriving = entering(300.0);
+        // No snap: at the instant it starts to leave it is exactly where it was.
+        assert_eq!(cover_exit(arriving.cover, 0.0), arriving.cover);
+        for (group, text) in arriving.texts.into_iter().enumerate() {
+            assert_eq!(text_exit(text, group, 0.0), text);
+        }
+        // It still ends where a leaving scene ends: gone.
+        let end = cover_exit(arriving.cover, 420.0);
+        assert!(close(end.alpha, 0.0) && close(end.dx, -110.0) && close(end.scale, 0.92));
+        // And it moves toward it monotonically in x.
+        assert!(cover_exit(arriving.cover, 200.0).dx < arriving.cover.dx);
+        assert!(close(arriving.room, room_alpha(300.0)));
     }
 
     #[test]
