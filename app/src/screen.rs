@@ -617,6 +617,17 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_length_counts_as_no_length() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut s = status("One", 0);
+        (s.duration_ms, s.progress_ms) = (Some(0), Some(5));
+        feed(&mut screen, s, now);
+        let view = screen.view(now);
+        assert_eq!((view.duration_ms, view.position_ms), (None, None));
+        assert_eq!(view.progress, 0.0);
+    }
+
+    #[test]
     fn a_lost_link_while_paused_keeps_the_paused_look_through_the_guard() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         let mut paused = status("One", 0);
