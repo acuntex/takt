@@ -3,6 +3,8 @@
 mod art;
 mod client;
 mod control;
+mod dock;
+mod dock_draw;
 mod draw;
 mod event;
 mod ffi;
@@ -12,6 +14,7 @@ mod palette;
 mod pixels;
 mod scene;
 mod screen;
+mod shapes;
 mod status;
 mod text;
 mod wrap;
@@ -23,14 +26,18 @@ use std::time::{Duration, Instant};
 
 use client::Event;
 use control::Control;
+use dock::{Do, Dock, Playing};
+use dock_draw::{DockArt, Show};
 use draw::Renderer;
 use scene::{Scene, Stage};
-use screen::Screen;
+use screen::{Mode, Screen};
 use text::Fonts;
 
 const DAEMON: &str = "127.0.0.1:3927";
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
 const FRAME: Duration = Duration::from_millis(16);
+/// How long the dock takes to slide in or out.
+const DOCK_SLIDE: Duration = Duration::from_millis(450);
 /// How long a screenshot waits for the daemon's artwork before it takes what it has.
 const SHOT_WAIT: Duration = Duration::from_secs(3);
 
@@ -108,6 +115,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let events = client::spawn(daemon.clone());
     let mut control = Control::spawn(daemon);
     let mut screen = Screen::new();
+    let mut dock = Dock::new();
+    let mut dock_art: Option<DockArt> = None;
+    let mut dock_amount = 0.0_f32;
+    let mut last_frame = Instant::now();
+    let mut last_track = 0;
     let mut stage = Stage::default();
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut first = true;
@@ -124,6 +136,24 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     loop {
         let started = Instant::now();
+        while let Ok(event) = events.try_recv() {
+            heard |= matches!(event, Event::Artwork { .. });
+            screen.apply(event, started);
+        }
+        let view = screen.view(started);
+        // The dock controls a track; without one only Back means something.
+        let track = matches!(view.mode, Mode::Playing | Mode::Paused);
+        let playing = Playing {
+            playing: view.playing,
+            position_ms: view.position_ms,
+            duration_ms: view.duration_ms,
+        };
+        if !track {
+            dock.close();
+        }
+        if std::mem::replace(&mut last_track, view.track) != view.track {
+            dock.new_track();
+        }
         // SAFETY: the buffer is as large as an SDL_Event and aligned for it.
         unsafe {
             while (sdl.SDL_PollEvent)(raw.as_mut_ptr().cast()) != 0 {
@@ -135,17 +165,21 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
+                        let act = if track || key == event::Key::Back {
+                            dock.key(key, &playing, started)
+                        } else {
+                            Do::Nothing
+                        };
+                        if act_on(act, &mut control, started) {
+                            return Ok(());
+                        }
                     }
                 }
             }
         }
-
-        while let Ok(event) = events.try_recv() {
-            heard |= matches!(event, Event::Artwork { .. });
-            screen.apply(event, started);
+        if act_on(dock.tick(started), &mut control, started) {
+            return Ok(());
         }
-
-        let view = screen.view(started);
         stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
         stage.advance(started);
 
@@ -165,10 +199,40 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 std::thread::sleep(FRAME);
                 continue;
             };
-            stage.draw(&renderer, view.progress, at);
+            if let Some(focus) = std::env::var("TAKT_DOCK").ok().filter(|_| track) {
+                show_dock_for_shot(&mut dock, &focus, &playing, started);
+                dock_amount = 1.0;
+            }
+            stage.draw(&renderer, view.progress, 1.0 - dock_amount, at);
+            draw_dock(
+                &mut dock_art,
+                &renderer,
+                &fonts,
+                &dock,
+                dock_amount,
+                &view,
+                &playing,
+            )?;
             return pixels::save_png(&renderer.read_frame(), path);
         }
-        stage.draw(&renderer, view.progress, started);
+        let dt = started.saturating_duration_since(last_frame).as_secs_f32();
+        last_frame = started;
+        let step = dt / DOCK_SLIDE.as_secs_f32();
+        dock_amount = if dock.visible() {
+            (dock_amount + step).min(1.0)
+        } else {
+            (dock_amount - step).max(0.0)
+        };
+        stage.draw(&renderer, view.progress, 1.0 - dock_amount, started);
+        draw_dock(
+            &mut dock_art,
+            &renderer,
+            &fonts,
+            &dock,
+            dock_amount,
+            &view,
+            &playing,
+        )?;
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
@@ -176,4 +240,55 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
+}
+
+/// Carries out what the dock asked for; true when the app should end.
+fn act_on(act: Do, control: &mut Control, now: Instant) -> bool {
+    match act {
+        Do::Nothing => {}
+        Do::Transport(transport) => control.transport(transport, now),
+        Do::SeekTo(position_ms) => control.seek(position_ms),
+        Do::Quit => return true,
+    }
+    false
+}
+
+fn draw_dock(
+    art: &mut Option<DockArt>,
+    renderer: &Renderer,
+    fonts: &Fonts,
+    dock: &Dock,
+    amount: f32,
+    view: &screen::View,
+    playing: &Playing,
+) -> Result<(), String> {
+    if amount <= 0.0 {
+        return Ok(());
+    }
+    let art = art.get_or_insert_with(|| DockArt::build(renderer));
+    art.draw(
+        renderer,
+        fonts,
+        &Show {
+            amount,
+            focus: dock.focus(),
+            playing: playing.playing,
+            position_ms: playing.position_ms,
+            duration_ms: playing.duration_ms,
+            seek_ms: dock.seek_target(),
+            palette: &view.palette,
+        },
+    )
+}
+
+/// Opens the dock with the focus on `focus` for a screenshot.
+fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Instant) {
+    use event::Key;
+    dock.key(Key::Down, playing, now);
+    match focus {
+        "prev" => dock.key(Key::Left, playing, now),
+        "next" => dock.key(Key::Right, playing, now),
+        "seek" => dock.key(Key::Up, playing, now),
+        _ => Do::Nothing,
+    };
 }

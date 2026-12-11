@@ -12,7 +12,6 @@ pub const SCANCODE_AT: usize = if cfg!(target_arch = "arm") { 20 } else { 16 };
 const QUIT: u32 = 0x100;
 const KEY_DOWN: u32 = 0x300;
 const ESCAPE: i32 = 41;
-const WEBOS_BACK: i32 = 482;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -61,8 +60,10 @@ pub fn key(scancode: i32) -> Option<Key> {
     })
 }
 
+/// Closing the window or Escape ends the app. Back is the dock's to route: it closes the dock
+/// first and ends the app only when the dock is closed.
 pub fn quits(input: Input) -> bool {
-    matches!(input, Input::Quit | Input::Key(ESCAPE | WEBOS_BACK))
+    matches!(input, Input::Quit | Input::Key(ESCAPE))
 }
 
 #[cfg(test)]
@@ -129,7 +130,7 @@ mod tests {
     #[test]
     fn back_escape_and_quit_end_the_app() {
         assert!(quits(Input::Quit));
-        assert!(quits(Input::Key(482)));
+        assert!(!quits(Input::Key(482)), "Back goes through the dock");
         assert!(quits(Input::Key(41)));
         assert!(!quits(Input::Key(40)));
     }

@@ -379,17 +379,17 @@ impl Scene {
     }
 
     /// The progress line, the one thing that moves between rebuilds.
-    pub fn progress(&self, renderer: &Renderer, progress: f32) {
-        if !self.track {
+    pub fn progress(&self, renderer: &Renderer, progress: f32, alpha: f32) {
+        if !self.track || alpha <= 0.0 {
             return;
         }
         let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
-        renderer.fill(PROGRESS, [1.0, 1.0, 1.0, 0.14]);
+        renderer.fill(PROGRESS, [1.0, 1.0, 1.0, 0.14 * alpha]);
         let done = Rect {
             w: PROGRESS.w * progress.clamp(0.0, 1.0),
             ..PROGRESS
         };
-        renderer.fill(done, [r, g, b, 1.0]);
+        renderer.fill(done, [r, g, b, alpha]);
     }
 }
 
@@ -474,7 +474,8 @@ impl Stage {
         self.shown.as_ref().map(|e| e.since)
     }
 
-    pub fn draw(&self, renderer: &Renderer, progress: f32, now: Instant) {
+    /// `line` is how visible the thin progress line is: the dock has its own bar.
+    pub fn draw(&self, renderer: &Renderer, progress: f32, line: f32, now: Instant) {
         let Some(entry) = &self.shown else { return };
         let ms = Self::elapsed(entry, now);
         let scene = &entry.scene;
@@ -508,6 +509,6 @@ impl Stage {
                 scene.texts(renderer, &rest);
             }
         }
-        scene.progress(renderer, progress);
+        scene.progress(renderer, progress, line);
     }
 }
