@@ -11,12 +11,31 @@ pub const SCANCODE_AT: usize = if cfg!(target_arch = "arm") { 20 } else { 16 };
 
 const QUIT: u32 = 0x100;
 const KEY_DOWN: u32 = 0x300;
+const MOUSE_MOTION: u32 = 0x400;
+const MOUSE_DOWN: u32 = 0x401;
+const MOUSE_UP: u32 = 0x402;
+const LEFT_BUTTON: u8 = 1;
 const ESCAPE: i32 = 41;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
     Quit,
     Key(i32),
+    /// The pointer moved to this point, in screen pixels.
+    Motion {
+        x: i32,
+        y: i32,
+    },
+    /// The left button went down at this point.
+    Press {
+        x: i32,
+        y: i32,
+    },
+    /// The left button went up at this point.
+    Release {
+        x: i32,
+        y: i32,
+    },
 }
 
 pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
@@ -24,6 +43,20 @@ pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
     match u32::from_ne_bytes(word(0)) {
         QUIT => Some(Input::Quit),
         KEY_DOWN => Some(Input::Key(i32::from_ne_bytes(word(scancode_at)))),
+        // A mouse event has the same extra field as a key event: where the key's scancode sits, the
+        // button byte sits, and x and y follow after it.
+        MOUSE_MOTION => Some(Input::Motion {
+            x: i32::from_ne_bytes(word(scancode_at + 4)),
+            y: i32::from_ne_bytes(word(scancode_at + 8)),
+        }),
+        MOUSE_DOWN if raw[scancode_at] == LEFT_BUTTON => Some(Input::Press {
+            x: i32::from_ne_bytes(word(scancode_at + 4)),
+            y: i32::from_ne_bytes(word(scancode_at + 8)),
+        }),
+        MOUSE_UP if raw[scancode_at] == LEFT_BUTTON => Some(Input::Release {
+            x: i32::from_ne_bytes(word(scancode_at + 4)),
+            y: i32::from_ne_bytes(word(scancode_at + 8)),
+        }),
         _ => None,
     }
 }
@@ -124,7 +157,44 @@ mod tests {
     #[test]
     fn key_up_and_other_events_are_ignored() {
         assert_eq!(decode(&raw(0x301, Some((20, 482))), 20), None);
-        assert_eq!(decode(&raw(0x400, None), 20), None);
+        assert_eq!(decode(&raw(0x403, None), 20), None, "the wheel");
+    }
+
+    fn pointer(kind: u32, at: usize, x: i32, y: i32, button: u8) -> [u8; EVENT_SIZE] {
+        let mut raw = raw(kind, Some((at + 4, x)));
+        raw[at + 8..at + 12].copy_from_slice(&y.to_ne_bytes());
+        raw[at] = button;
+        raw
+    }
+
+    #[test]
+    fn motion_and_a_left_press_carry_their_position_at_the_target_offsets() {
+        // webOS: the scancode is at 20, so a mouse event's x is at 24 and y at 28.
+        assert_eq!(
+            decode(&pointer(0x400, 20, 960, 540, 0), 20),
+            Some(Input::Motion { x: 960, y: 540 })
+        );
+        assert_eq!(
+            decode(&pointer(0x401, 20, 100, 200, 1), 20),
+            Some(Input::Press { x: 100, y: 200 })
+        );
+        // Upstream SDL: scancode at 16, x at 20, y at 24.
+        assert_eq!(
+            decode(&pointer(0x401, 16, 7, 8, 1), 16),
+            Some(Input::Press { x: 7, y: 8 })
+        );
+    }
+
+    #[test]
+    fn other_buttons_are_not_presses() {
+        for button in [2, 3] {
+            assert_eq!(decode(&pointer(0x401, 20, 1, 1, button), 20), None);
+        }
+        assert_eq!(
+            decode(&pointer(0x402, 20, 3, 4, 1), 20),
+            Some(Input::Release { x: 3, y: 4 })
+        );
+        assert_eq!(decode(&pointer(0x402, 20, 1, 1, 3), 20), None);
     }
 
     #[test]

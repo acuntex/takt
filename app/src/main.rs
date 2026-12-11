@@ -162,6 +162,26 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if input.is_some_and(event::quits) {
                     return Ok(());
                 }
+                match input {
+                    Some(event::Input::Motion { x, y }) if track => {
+                        dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
+                    }
+                    Some(event::Input::Press { x, y }) if track => {
+                        let hit = dock_draw::hit(x as f32, y as f32);
+                        dock.pointer_pressed(hit, &playing, started);
+                    }
+                    Some(event::Input::Release { x, y }) if track => {
+                        let hit = dock_draw::hit(x as f32, y as f32);
+                        if act_on(
+                            dock.pointer_released(hit, &playing, started),
+                            &mut control,
+                            started,
+                        ) {
+                            return Ok(());
+                        }
+                    }
+                    _ => {}
+                }
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
@@ -201,6 +221,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             };
             if let Some(focus) = std::env::var("TAKT_DOCK").ok().filter(|_| track) {
                 show_dock_for_shot(&mut dock, &focus, &playing, started);
+                dock_amount = 1.0;
+            }
+            // TAKT_POINTER=x,y puts the pointer there, as a hover would.
+            if let Some((x, y)) = std::env::var("TAKT_POINTER")
+                .ok()
+                .and_then(|v| v.split_once(',').map(|(x, y)| (x.to_owned(), y.to_owned())))
+                .and_then(|(x, y)| {
+                    Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+                })
+                .filter(|_| track)
+            {
+                dock.pointer_moved(dock_draw::hit(x, y), &playing, started);
                 dock_amount = 1.0;
             }
             stage.draw(&renderer, view.progress, 1.0 - dock_amount, at);
@@ -272,6 +304,7 @@ fn draw_dock(
         &Show {
             amount,
             focus: dock.focus(),
+            pressed: dock.pressed(),
             playing: playing.playing,
             position_ms: playing.position_ms,
             duration_ms: playing.duration_ms,
