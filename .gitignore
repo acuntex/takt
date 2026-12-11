@@ -33,3 +33,7 @@ CLAUDE.local.md
 .claude/settings.local.json
 .serena/
 *.pem
+
+# cargo-mutants output
+mutants.out/
+mutants.out.old/

@@ -1,0 +1,4 @@
+# Settings for `cargo mutants` in the daemon, used by the CI job and by a local run alike.
+#
+# A surviving mutant is a test gap or an exemption with a reason, never a number to accept. Put an
+# exemption in `exclude_re` with a comment saying why the mutant cannot change behaviour.
