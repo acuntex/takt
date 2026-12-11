@@ -167,6 +167,40 @@ mod tests {
     }
 
     #[test]
+    fn a_move_forward_from_half_way_takes_half_the_time() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 0.5, 1000.0, Curve::Lin);
+        tween.set(ms(t0, 500), 1.0, 1000.0, Curve::Lin);
+        assert!((tween.value(ms(t0, 500)) - 0.5).abs() < 1e-3);
+        assert!(
+            (tween.value(ms(t0, 750)) - 0.75).abs() < 1e-3,
+            "half of 1000 ms"
+        );
+        assert_eq!(tween.value(ms(t0, 1000)), 1.0);
+    }
+
+    #[test]
+    fn a_target_on_the_other_side_of_zero_is_a_new_target() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.5, 1.0, t0);
+        tween.set(t0, -0.5, 1000.0, Curve::Lin);
+        assert_eq!(tween.value(ms(t0, 1000)), -0.5);
+        assert!(tween.value(ms(t0, 500)) < 0.5, "it is under way");
+    }
+
+    #[test]
+    fn the_same_target_again_does_not_restart_the_move() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 1.0, 1000.0, Curve::Lin);
+        tween.set(ms(t0, 500), 1.0, 4000.0, Curve::Lin); // a slower ask for the same target
+        assert!((tween.value(ms(t0, 500)) - 0.5).abs() < 1e-3);
+        assert!((tween.value(ms(t0, 750)) - 0.75).abs() < 1e-3, "same pace");
+        assert_eq!(tween.value(ms(t0, 1000)), 1.0, "not later");
+    }
+
+    #[test]
     fn the_range_scales_a_small_property_move() {
         // A translate of 230 px: a 115 px return is half the span, so half the time.
         let t0 = Instant::now();
