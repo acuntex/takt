@@ -468,6 +468,25 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_the_seek_bar_of_a_stream_without_a_length_is_ignored() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        let live = Playing {
+            duration_ms: None,
+            ..playing()
+        };
+        dock.pointer_pressed(over(Focus::Seek), &live, now);
+        assert_eq!(dock.pressed(), None);
+        assert_eq!(dock.focus(), Focus::Play);
+        dock.pointer_pressed(over(Focus::Next), &live, now);
+        assert_eq!(
+            dock.pressed(),
+            Some(Focus::Next),
+            "the other buttons still work"
+        );
+    }
+
+    #[test]
     fn hiding_the_dock_forgets_a_held_button() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         open(&mut dock, now);
