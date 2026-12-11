@@ -361,12 +361,7 @@ fn draw_scene(
         alpha: look.alpha,
     });
     stage.draw(renderer, view.progress, line * look.chrome, now, block);
-    let own = match view.mode {
-        Mode::Paused => 0.22,
-        Mode::Offline => 0.55,
-        _ => 0.0,
-    };
-    let overlay = look.overlay(own);
+    let overlay = look.overlay(stage.level(now).dim);
     if overlay > 0.0 {
         let full = draw::Rect {
             x: 0.0,
