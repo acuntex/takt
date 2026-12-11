@@ -8,10 +8,11 @@ use std::time::Instant;
 
 use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::motion::{self, Kind, Pose, Shown};
-use crate::palette::{mix, Palette};
-use crate::screen::{Cover, Mode, View};
+use crate::palette::mix;
+use crate::screen::{Cover, Empty, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
+use crate::{empty, shapes};
 
 const COVER: f32 = 600.0;
 const COVER_X: f32 = 150.0;
@@ -33,15 +34,33 @@ const PAUSED_COVER: f32 = 0.62;
 const PAUSED_DIM: f32 = 0.22;
 const ROOM_TINT: f32 = 0.52;
 const GAP: f32 = 22.0;
+const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
+const LIGHT: [u8; 3] = [253, 240, 185];
+const SAND: [u8; 3] = [182, 172, 163];
+const NEON: [u8; 3] = [184, 53, 192];
 
 struct Part {
     texture: Texture,
     rect: Rect,
 }
 
+/// The pieces of an empty screen's centre column.
+struct Brand {
+    symbol: Part,
+    symbol_dot: Part,
+    title: Option<Part>,
+    hint: Option<Part>,
+    identity: Option<Part>,
+    identity_dot: Part,
+    neon: bool,
+    dots: Option<(Texture, [Rect; 3])>,
+}
+
 pub struct Scene {
     clear: [u8; 3],
     room: Option<Texture>,
+    room_tint: f32,
+    brand: Option<Brand>,
     tint: [u8; 3],
     vignette: Option<Texture>,
     paused: bool,
@@ -63,7 +82,7 @@ fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
 impl Scene {
     pub fn build(renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<Self, String> {
         match view.mode {
-            Mode::Brand(line) => Self::brand(renderer, fonts, line),
+            Mode::Brand(kind) => Self::brand(renderer, fonts, view, kind),
             Mode::Playing | Mode::Paused => Self::playing(renderer, fonts, view),
         }
     }
@@ -72,6 +91,8 @@ impl Scene {
         Self {
             clear,
             room: None,
+            room_tint: ROOM_TINT,
+            brand: None,
             tint: clear,
             vignette: None,
             paused: false,
@@ -90,21 +111,117 @@ impl Scene {
         }
     }
 
-    /// Takt's own background and one centred line.
-    fn brand(renderer: &Renderer, fonts: &Fonts, line: &str) -> Result<Self, String> {
-        let p = Palette::resolve(None);
-        let mut scene = Self::empty(p.bg);
-        if let Some(image) = fonts.line(Face::Sans, 46, line, rgba(p.text))? {
-            let texture = renderer.upload(&image);
-            let rect = Rect {
-                x: (WIDTH as f32 - texture.width as f32) / 2.0,
-                y: (HEIGHT as f32 - texture.height as f32) / 2.0,
-                w: texture.width as f32,
-                h: texture.height as f32,
-            };
-            scene.texts.push((0, Part { texture, rect }));
-        }
+    /// Takt's own background and the centre column of one empty screen.
+    fn brand(renderer: &Renderer, fonts: &Fonts, view: &View, kind: Empty) -> Result<Self, String> {
+        let mut scene = Self::empty(BRAND_NIGHT);
+        scene.room = Some(renderer.upload(&art::brand_room(96, 54)));
+        scene.room_tint = 0.0;
+        let words = empty::copy(kind, &view.server, &view.player);
+        let max = 1500;
+        let sans = |size: i32, text: &str| {
+            let w = |s: &str| fonts.width(Face::Sans, size, s);
+            wrap::ellipsize(text, max, &w)
+        };
+        let title = fonts.line(Face::Display, 110, words.title, rgba(LIGHT))?;
+        let hint = fonts.line(Face::Sans, 38, &sans(38, &words.hint), rgba(SAND))?;
+        let identity = match &words.identity {
+            Some(text) => fonts.line(Face::Sans, 30, &sans(30, text), rgba(SAND))?,
+            None => None,
+        };
+        let size = |image: &Option<crate::pixels::Rgba>| {
+            image
+                .as_ref()
+                .map_or((0.0, 0.0), |i| (i.width as f32, i.height as f32))
+        };
+        let column = empty::layout(
+            size(&title),
+            size(&hint),
+            identity.as_ref().map(|i| (i.width as f32, i.height as f32)),
+        );
+        let part = |image: Option<crate::pixels::Rgba>, rect: Rect| {
+            image.map(|image| Part {
+                texture: renderer.upload(&image),
+                rect,
+            })
+        };
+        let symbol = empty::SYMBOL as u32;
+        scene.brand = Some(Brand {
+            symbol: Part {
+                texture: renderer.upload(&shapes::symbol(symbol)),
+                rect: column.symbol,
+            },
+            symbol_dot: Part {
+                texture: renderer.upload(&shapes::disc(19 * symbol / 100)),
+                rect: Rect {
+                    x: column.symbol.x + column.symbol.w * 0.405,
+                    y: column.symbol.y + column.symbol.h * 0.725,
+                    w: column.symbol.w * 0.19,
+                    h: column.symbol.h * 0.19,
+                },
+            },
+            title: part(title, column.title),
+            hint: part(hint, column.hint),
+            identity: part(identity, column.identity),
+            identity_dot: Part {
+                texture: renderer.upload(&shapes::disc(empty::IDENTITY_DOT as u32)),
+                rect: column.identity_dot,
+            },
+            neon: words.neon,
+            dots: words.dots.then(|| {
+                (
+                    renderer.upload(&shapes::disc(empty::DOT as u32)),
+                    column.dots,
+                )
+            }),
+        });
         Ok(scene)
+    }
+
+    /// The empty screen's centre column, `ms` after it appeared: it fades in over 600 ms and the
+    /// dots pulse.
+    pub fn brand_column(&self, renderer: &Renderer, ms: f32) {
+        let Some(brand) = &self.brand else { return };
+        let fade = (ms / 600.0).clamp(0.0, 1.0);
+        let tint = |[r, g, b]: [u8; 3], alpha: f32| {
+            [
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                alpha * fade,
+            ]
+        };
+        renderer.draw(&brand.symbol.texture, brand.symbol.rect, tint(LIGHT, 1.0));
+        renderer.draw(
+            &brand.symbol_dot.texture,
+            brand.symbol_dot.rect,
+            tint(NEON, 1.0),
+        );
+        for part in [&brand.title, &brand.hint, &brand.identity]
+            .into_iter()
+            .flatten()
+        {
+            renderer.draw(&part.texture, part.rect, [1.0, 1.0, 1.0, fade]);
+        }
+        if brand.identity.is_some() {
+            let colour = if brand.neon { NEON } else { SAND };
+            renderer.draw(
+                &brand.identity_dot.texture,
+                brand.identity_dot.rect,
+                tint(colour, 1.0),
+            );
+        }
+        if let Some((texture, rects)) = &brand.dots {
+            for (i, rect) in rects.iter().enumerate() {
+                let (alpha, scale) = motion::dot_pulse(ms, i);
+                let grown = Rect {
+                    x: rect.x - rect.w * (scale - 1.0) / 2.0,
+                    y: rect.y - rect.h * (scale - 1.0) / 2.0,
+                    w: rect.w * scale,
+                    h: rect.h * scale,
+                };
+                renderer.draw(texture, grown, tint(LIGHT, alpha));
+            }
+        }
     }
 
     fn playing(renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<Self, String> {
@@ -297,7 +414,7 @@ impl Scene {
         }
         if let Some(room) = &self.room {
             renderer.draw(room, full, [1.0, 1.0, 1.0, alpha]);
-            renderer.fill(full, [r, g, b, ROOM_TINT * alpha]);
+            renderer.fill(full, [r, g, b, self.room_tint * alpha]);
         }
         if let Some(vignette) = &self.vignette {
             renderer.draw(vignette, full, [1.0, 1.0, 1.0, alpha]);
@@ -510,5 +627,6 @@ impl Stage {
             }
         }
         scene.progress(renderer, progress, line);
+        scene.brand_column(renderer, ms);
     }
 }

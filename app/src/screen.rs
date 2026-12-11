@@ -10,11 +10,21 @@ use crate::palette::Palette;
 use crate::pixels::{self, Rgba};
 use crate::status::{State, Status};
 
+/// Which empty screen Takt shows when there is no track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Empty {
+    /// The daemon has not answered yet, or has gone.
+    Waiting,
+    Connecting,
+    Nothing,
+    Error,
+}
+
 pub enum Mode {
     Playing,
     Paused,
-    /// Takt's own background with one line of text.
-    Brand(&'static str),
+    /// Takt's own background with the centre column of one `Empty`.
+    Brand(Empty),
 }
 
 pub enum Cover {
@@ -43,12 +53,17 @@ pub struct View {
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    /// The Music Assistant server and this player's name, for the empty screens; empty if unknown.
+    pub server: String,
+    pub player: String,
 }
 
 #[derive(PartialEq)]
 struct Key {
     mode: u8,
-    line: &'static str,
+    kind: Option<Empty>,
+    server: String,
+    player: String,
     title: String,
     artist: String,
     album: String,
@@ -151,15 +166,22 @@ impl Screen {
 
     fn mode(&self) -> Mode {
         match (&self.status, self.online) {
-            (None, _) | (_, false) => Mode::Brand("Waiting for Takt"),
+            (None, _) | (_, false) => Mode::Brand(Empty::Waiting),
             (Some(s), true) => match s.state {
                 State::Playing => Mode::Playing,
                 State::Paused => Mode::Paused,
-                State::Idle => Mode::Brand("Nothing is playing"),
-                State::Connecting => Mode::Brand("Connecting to Music Assistant"),
-                State::Error => Mode::Brand("Something went wrong"),
+                State::Idle => Mode::Brand(Empty::Nothing),
+                State::Connecting => Mode::Brand(Empty::Connecting),
+                State::Error => Mode::Brand(Empty::Error),
             },
         }
+    }
+
+    /// The server and the player name from the status, trimmed; empty when unknown.
+    fn identity(&self) -> (String, String) {
+        self.status.as_ref().map_or_else(Default::default, |s| {
+            (s.server.trim().to_owned(), s.player_name.trim().to_owned())
+        })
     }
 
     fn texts(&self) -> (String, String, String) {
@@ -182,14 +204,21 @@ impl Screen {
 
     fn key(&self) -> Key {
         let (title, artist, album) = self.texts();
-        let (mode, line) = match self.mode() {
-            Mode::Playing => (0, ""),
-            Mode::Paused => (1, ""),
-            Mode::Brand(line) => (2, line),
+        let (mode, kind) = match self.mode() {
+            Mode::Playing => (0, None),
+            Mode::Paused => (1, None),
+            Mode::Brand(kind) => (2, Some(kind)),
+        };
+        // Only the empty screens show who and where; a rename while playing is no rebuild.
+        let (server, player) = match kind {
+            Some(_) => self.identity(),
+            None => Default::default(),
         };
         Key {
             mode,
-            line,
+            kind,
+            server,
+            player,
             title,
             artist,
             album,
@@ -224,7 +253,10 @@ impl Screen {
 
     pub fn view(&self, now: Instant) -> View {
         let (title, artist, album) = self.texts();
+        let (server, player) = self.identity();
         View {
+            server,
+            player,
             mode: self.mode(),
             title,
             artist,
@@ -478,6 +510,74 @@ mod tests {
         idle.state = State::Idle;
         feed(&mut screen, idle, now);
         assert!(matches!(screen.view(now).mode, Mode::Brand(_)));
+    }
+
+    fn kind(screen: &Screen, now: Instant) -> Empty {
+        match screen.view(now).mode {
+            Mode::Brand(kind) => kind,
+            _ => panic!("not a brand screen"),
+        }
+    }
+
+    #[test]
+    fn the_brand_screen_has_a_kind_per_state() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        assert_eq!(kind(&screen, now), Empty::Waiting, "no status yet");
+        for (state, want) in [
+            (State::Connecting, Empty::Connecting),
+            (State::Idle, Empty::Nothing),
+            (State::Error, Empty::Error),
+        ] {
+            let mut s = status("", 0);
+            s.state = state;
+            feed(&mut screen, s, now);
+            assert_eq!(kind(&screen, now), want, "{state:?}");
+        }
+        screen.apply(Event::Offline, now);
+        assert_eq!(kind(&screen, now), Empty::Waiting, "daemon gone");
+    }
+
+    #[test]
+    fn the_identity_comes_from_the_status_and_changes_the_revision() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut s = status("", 0);
+        s.state = State::Connecting;
+        s.server = "192.0.2.10:8927".to_owned();
+        s.player_name = "Living Room".to_owned();
+        feed(&mut screen, s.clone(), now);
+        let view = screen.view(now);
+        assert_eq!(view.server, "192.0.2.10:8927");
+        assert_eq!(view.player, "Living Room");
+        let revision = view.revision;
+        feed(&mut screen, s.clone(), now);
+        assert_eq!(
+            screen.view(now).revision,
+            revision,
+            "the same identity is no change"
+        );
+        s.server = "192.0.2.11:8927".to_owned();
+        feed(&mut screen, s, now);
+        assert_ne!(screen.view(now).revision, revision);
+    }
+
+    #[test]
+    fn the_last_identity_stays_while_the_daemon_is_gone_and_a_rename_while_playing_is_no_rebuild() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut s = status("One", 0);
+        s.server = "192.0.2.10:8927".to_owned();
+        s.player_name = "Living Room".to_owned();
+        feed(&mut screen, s.clone(), now);
+        let revision = screen.view(now).revision;
+        s.player_name = "Kitchen".to_owned();
+        feed(&mut screen, s, now);
+        assert_eq!(screen.view(now).revision, revision, "playing: no rebuild");
+        screen.apply(Event::Offline, now);
+        let view = screen.view(now);
+        assert_eq!(kind(&screen, now), Empty::Waiting);
+        assert_eq!(
+            (view.server.as_str(), view.player.as_str()),
+            ("192.0.2.10:8927", "Kitchen")
+        );
     }
 
     #[test]

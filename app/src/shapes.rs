@@ -64,6 +64,46 @@ pub fn ring(diameter: u32, thickness: f32) -> Rgba {
     })
 }
 
+/// The Takt symbol's stroke (the logo's path, 9 units wide with round caps and joins) in a square
+/// of `side` pixels standing for the logo's 100 x 100 units. The neon dot is a `disc` on top.
+pub fn symbol(side: u32) -> Rgba {
+    const PATH: [[(f32, f32); 4]; 3] = [
+        [(50.0, 82.0), (50.0, 93.0), (27.0, 79.0), (15.0, 64.0)],
+        [(15.0, 64.0), (34.0, 49.0), (66.0, 49.0), (85.0, 64.0)],
+        [(85.0, 64.0), (93.0, 45.0), (62.0, 23.0), (50.0, 10.0)],
+    ];
+    const STEPS: usize = 24;
+    let mut points = vec![(50.0_f32, 10.0_f32), (50.0, 82.0)];
+    for [p0, p1, p2, p3] in PATH {
+        for i in 1..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            points.push((
+                a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
+                a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
+            ));
+        }
+    }
+    let unit = side as f32 / 100.0;
+    let radius = 4.5;
+    render(side, side, |x, y| {
+        let (x, y) = (x / unit, y / unit);
+        points.windows(2).any(|pair| {
+            let ((ax, ay), (bx, by)) = (pair[0], pair[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0)
+            };
+            let (px, py) = (ax + t * dx - x, ay + t * dy - y);
+            px * px + py * py <= radius * radius
+        })
+    })
+}
+
 /// A transport icon filling a square of `side` pixels.
 pub fn icon(icon: Icon, side: u32) -> Rgba {
     let s = side as f32;
@@ -153,5 +193,23 @@ mod tests {
             "narrow at the top near the apex side"
         );
         assert!(alpha(&play, 32, 20) > 0 && alpha(&play, 32, 8) == 0);
+    }
+
+    #[test]
+    fn the_symbol_follows_the_stroke_of_the_logo() {
+        let side = 200;
+        let image = symbol(side);
+        let at = |x: f32, y: f32| alpha(&image, (x * 2.0) as u32, (y * 2.0) as u32);
+        // Points on the SVG path (100 units): the top, the stem, the lower tail, the left turn.
+        for (x, y) in [(50.0, 10.0), (50.0, 40.0), (15.0, 64.0), (85.0, 64.0)] {
+            assert!(at(x, y) > 200, "({x}, {y}) is on the stroke");
+        }
+        // Between the stem and the left turn, and the corners, are clear.
+        for (x, y) in [(30.0, 30.0), (2.0, 2.0), (98.0, 98.0), (2.0, 98.0)] {
+            assert_eq!(at(x, y), 0, "({x}, {y}) is clear");
+        }
+        // The stroke is 9 units wide with round caps: the top end reaches 4.5 above the path.
+        assert!(at(50.0, 6.0) > 200);
+        assert_eq!(at(50.0, 3.0), 0);
     }
 }
