@@ -171,7 +171,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             position_ms: view.position_ms,
             duration_ms: view.duration_ms,
         };
-        idle.update(started, view.playing);
+        // An open layer keeps normal idle off; it dims and closes itself instead (see `Settings`).
+        if settings.is_open() {
+            idle.hold(started);
+        } else {
+            idle.update(started, view.playing);
+        }
         if idle.is_idle() {
             dock.close();
         }
@@ -192,6 +197,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     if idle.touch(started, view.playing) && !passes {
                         continue;
                     }
+                }
+                // The layer's own wake: the input that undims it does nothing else.
+                if input.and_then(event::wakes).is_some() && settings.touch(started) {
+                    continue;
                 }
                 match input {
                     Some(event::Input::Window(change)) => match change {
@@ -227,7 +236,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         let hit = dock_draw::hit(x as f32, y as f32);
                         let act = dock.pointer_released(hit, &playing, started);
                         if act == Do::OpenSettings {
-                            settings.open();
+                            settings.open(started);
                             dock.close();
                         } else if act_on(act, &mut control, started) {
                             return Ok(());
@@ -245,7 +254,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         }
                         let act = dock.key(key, &playing, started);
                         if act == Do::OpenSettings {
-                            settings.open();
+                            settings.open(started);
                             dock.close();
                         } else if act_on(act, &mut control, started) {
                             return Ok(());
@@ -259,6 +268,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             continue;
         }
         dock.sync(&playing);
+        let layer = settings.update(started);
+        if layer == Act::TimedOut {
+            // The layer closed itself: no dock, straight into idle.
+            idle.start(started);
+            dock.close();
+            pin_answer = None;
+        }
         settings.sync_delay(view.output_delay_ms, started);
         if let Some(ms) = settings.due_delay(started) {
             control.set_delay(ms);
@@ -346,7 +362,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             // TAKT_SETTINGS=pin|reveal|delay|done shows the panel with the PIN revealed or the focus
             // on the delay stepper or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
-                settings.open();
+                settings.open(if what == "dim" {
+                    at - Duration::from_secs(70)
+                } else {
+                    at
+                });
+                if what == "dim" {
+                    settings.update(at - Duration::from_secs(2));
+                }
                 let mut press = |key| settings.key_at(key, at);
                 match what.as_str() {
                     "reveal" => {
@@ -395,6 +418,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 behind,
                 at,
             )?;
+            draw_layer_dimmer(&renderer, &stage, &idle, &view, settings.dim(at), at);
             draw_dock(
                 &mut dock_art,
                 &renderer,
@@ -449,6 +473,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             behind,
             started,
         )?;
+        draw_layer_dimmer(
+            &renderer,
+            &stage,
+            &idle,
+            &view,
+            settings.dim(started),
+            started,
+        );
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
@@ -496,6 +528,32 @@ fn draw_scene(
             h: draw::HEIGHT as f32,
         };
         renderer.fill(full, [0.0, 0.0, 0.0, overlay]);
+    }
+}
+
+/// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
+/// darkened yet, so the hand-over to idle never dips.
+fn draw_layer_dimmer(
+    renderer: &Renderer,
+    stage: &Stage,
+    idle: &idle::Idle,
+    view: &screen::View,
+    layer_dim: f32,
+    now: Instant,
+) {
+    if layer_dim <= 0.0 {
+        return;
+    }
+    let look = idle.look(now, view.playing);
+    let alpha = idle::extra_overlay(layer_dim, &look, stage.level(now).dim);
+    if alpha > 0.0 {
+        let full = draw::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: draw::WIDTH as f32,
+            h: draw::HEIGHT as f32,
+        };
+        renderer.fill(full, [0.0, 0.0, 0.0, alpha]);
     }
 }
 
@@ -547,6 +605,7 @@ fn settings_act(
     match act {
         Act::Nothing => {}
         Act::ReadPin => *pin_answer = Some(control::read_pin(daemon.to_owned())),
+        Act::TimedOut => {}
         Act::Closed => {
             // A PIN still on its way belongs to the session that asked: it dies with it.
             *pin_answer = None;

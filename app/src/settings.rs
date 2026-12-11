@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::anim::{Curve, Tween};
 use crate::event::Key;
 
 /// A row of the panel. Not all are focus targets.
@@ -24,6 +25,16 @@ const MAX_DELAY_MS: u16 = 5000;
 const POST_AFTER: Duration = Duration::from_millis(300);
 /// A posted value that the daemon never reports (the request failed) stops holding the display.
 const SENT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Without input the open layer dims after this, and closes itself after the longer one.
+const DIM_AFTER: Duration = Duration::from_secs(60);
+const CLOSE_AFTER: Duration = Duration::from_secs(180);
+/// How dark the dimmer gets, and how long it takes to get there and to leave.
+const LAYER_DIM: f32 = 0.45;
+const DIM_MS: f32 = 1400.0;
+const WAKE_MS: f32 = 600.0;
+/// After the layer closed itself, the dimmer stays this long while idle takes over, which is
+/// longer than idle needs to reach the same darkness.
+const HANDOVER: Duration = Duration::from_millis(1500);
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// add the name, the delay, the beat reaction and About here.
@@ -37,6 +48,8 @@ pub enum Act {
     ReadPin,
     /// Settings closed; the dock comes back with the Settings pill focused.
     Closed,
+    /// Settings closed itself after 3 minutes without input: no dock, the screen goes idle.
+    TimedOut,
 }
 
 #[derive(Default)]
@@ -53,6 +66,12 @@ pub struct Settings {
     post_at: Option<Instant>,
     /// The value last posted and when, until the daemon reports it.
     sent: Option<(u16, Instant)>,
+    /// When the last input came, for the layer's own dimming and timeout.
+    last_input: Option<Instant>,
+    dimmed: bool,
+    dimmer: Option<Tween>,
+    /// Until when the dimmer stays after a timeout, while idle takes over.
+    handover_until: Option<Instant>,
 }
 
 impl Settings {
@@ -103,6 +122,57 @@ impl Settings {
         Act::Nothing
     }
 
+    /// Input while open restarts both timers. Returns whether the layer was dimmed: the input that
+    /// wakes it is consumed and does nothing else.
+    pub fn touch(&mut self, now: Instant) -> bool {
+        if !self.open {
+            return false;
+        }
+        self.last_input = Some(now);
+        if !std::mem::take(&mut self.dimmed) {
+            return false;
+        }
+        self.dim_to(now, 0.0, WAKE_MS);
+        true
+    }
+
+    /// Time passing: dims after 60 s without input (a revealed PIN hides), closes after 3 min.
+    pub fn update(&mut self, now: Instant) -> Act {
+        let Some(last) = self.last_input.filter(|_| self.open) else {
+            return Act::Nothing;
+        };
+        let quiet = now.saturating_duration_since(last);
+        if quiet >= CLOSE_AFTER {
+            self.dim_to(now, LAYER_DIM, 0.0);
+            self.close();
+            self.dimmer = None;
+            self.handover_until = Some(now + HANDOVER);
+            return Act::TimedOut;
+        }
+        if quiet >= DIM_AFTER && !self.dimmed {
+            self.dimmed = true;
+            self.revealed = false;
+            self.dim_to(now, LAYER_DIM, DIM_MS);
+        }
+        Act::Nothing
+    }
+
+    /// How dark the layer's full-screen dimmer is, 0 to 0.45 (the level idle dims to).
+    pub fn dim(&self, now: Instant) -> f32 {
+        if !self.open && self.handover_until.is_some_and(|until| now < until) {
+            return LAYER_DIM;
+        }
+        // Open, or just closed while the wake-up fade is still running: the tween decides.
+        self.dimmer.as_ref().map_or(0.0, |d| d.value(now))
+    }
+
+    fn dim_to(&mut self, now: Instant, to: f32, ms: f32) {
+        let dimmer = self
+            .dimmer
+            .get_or_insert_with(|| Tween::new(0.0, LAYER_DIM, now));
+        dimmer.set(now, to, ms, Curve::InOut);
+    }
+
     /// The delay to show.
     pub fn delay(&self) -> u16 {
         self.delay
@@ -143,9 +213,14 @@ impl Settings {
         FOCUS_ORDER[self.focus]
     }
 
-    /// Opens the panel with the focus on the PIN button; the PIN starts hidden.
-    pub fn open(&mut self) {
+    /// Opens the panel with the focus on the PIN button; the PIN starts hidden, the dimmer is off
+    /// and both timers start.
+    pub fn open(&mut self, now: Instant) {
         self.open = true;
+        self.last_input = Some(now);
+        self.dimmed = false;
+        self.dimmer = None;
+        self.handover_until = None;
         self.focus = 0;
         self.revealed = false;
     }
@@ -226,7 +301,7 @@ mod tests {
 
     fn open() -> Settings {
         let mut s = Settings::default();
-        s.open();
+        s.open(Instant::now());
         s
     }
 
@@ -279,7 +354,7 @@ mod tests {
         assert_eq!(s.key(Key::Back), Act::Closed);
         assert!(!s.is_open());
         assert_eq!(s.shown_pin(), None);
-        s.open();
+        s.open(Instant::now());
         assert!(!s.revealed());
         assert_eq!(
             s.key(Key::Ok),
@@ -296,7 +371,7 @@ mod tests {
         s.key(Key::Down);
         assert_eq!(s.key(Key::Ok), Act::Closed);
         s.pin_read("9999".into());
-        s.open();
+        s.open(Instant::now());
         s.key(Key::Ok);
         assert_eq!(s.shown_pin(), None, "the late answer was not kept");
     }
@@ -473,6 +548,125 @@ mod tests {
         s.pointer_pressed(Some(Row::Less));
         s.pointer_released_at(Some(Row::Less), t0);
         assert_eq!(s.delay(), 30);
+    }
+
+    fn secs(t0: Instant, s: u64) -> Instant {
+        t0 + Duration::from_secs(s)
+    }
+
+    fn opened_at(t0: Instant) -> Settings {
+        let mut s = Settings::default();
+        s.open(t0);
+        s
+    }
+
+    #[test]
+    fn after_60_seconds_the_layer_dims_and_a_revealed_pin_hides() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.key_at(Key::Ok, t0);
+        s.pin_read("4821".into());
+        assert_eq!(s.shown_pin(), Some("4821"));
+        assert_eq!(s.update(secs(t0, 59)), Act::Nothing);
+        assert_eq!(s.dim(secs(t0, 59)), 0.0);
+        assert_eq!(s.update(secs(t0, 60)), Act::Nothing);
+        assert_eq!(s.shown_pin(), None, "hidden again");
+        assert!(!s.revealed());
+        let mid = s.dim(secs(t0, 60) + Duration::from_millis(700));
+        assert!(mid > 0.0 && mid < 0.45, "{mid}");
+        assert!((s.dim(secs(t0, 62)) - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_waking_input_is_consumed_and_undims_over_600_ms() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.update(secs(t0, 61));
+        let woke = secs(t0, 70);
+        assert!(s.touch(woke), "the key that wakes is consumed");
+        assert!(!s.touch(woke), "the next one is not");
+        let mid = s.dim(woke + Duration::from_millis(300));
+        assert!(mid > 0.0 && mid < 0.45, "{mid}");
+        assert_eq!(s.dim(woke + Duration::from_millis(700)), 0.0);
+    }
+
+    #[test]
+    fn input_restarts_both_timers() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.update(secs(t0, 61));
+        s.touch(secs(t0, 100));
+        assert_eq!(
+            s.update(secs(t0, 150)),
+            Act::Nothing,
+            "60 s from the touch not yet"
+        );
+        assert_eq!(s.update(secs(t0, 161)), Act::Nothing);
+        assert!(s.dim(secs(t0, 165)) > 0.0, "dims again");
+        assert_eq!(s.update(secs(t0, 279)), Act::Nothing);
+        assert_eq!(
+            s.update(secs(t0, 280)),
+            Act::TimedOut,
+            "3 min from the touch"
+        );
+    }
+
+    #[test]
+    fn after_3_minutes_it_closes_without_the_dock_and_hands_the_dimmer_over() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.key_at(Key::Ok, t0);
+        s.pin_read("4821".into());
+        s.update(secs(t0, 61));
+        assert_eq!(s.update(secs(t0, 180)), Act::TimedOut);
+        assert!(!s.is_open());
+        assert_eq!(s.shown_pin(), None);
+        assert!(
+            (s.dim(secs(t0, 181)) - 0.45).abs() < 1e-4,
+            "still dimmed while idle takes over"
+        );
+        assert_eq!(s.dim(secs(t0, 190)), 0.0, "the hand-over is over");
+        assert_eq!(
+            s.update(secs(t0, 200)),
+            Act::Nothing,
+            "closed: nothing more"
+        );
+    }
+
+    #[test]
+    fn closing_during_the_wake_fade_lets_the_dimmer_finish_instead_of_popping() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.update(secs(t0, 62));
+        let woke = secs(t0, 70);
+        s.touch(woke);
+        s.key_at(Key::Back, woke + Duration::from_millis(100));
+        assert!(!s.is_open());
+        let soon = s.dim(woke + Duration::from_millis(150));
+        assert!(soon > 0.2 && soon < 0.45, "{soon}");
+        assert_eq!(s.dim(woke + Duration::from_millis(700)), 0.0);
+    }
+
+    #[test]
+    fn a_timeout_without_a_dim_frame_still_hands_over_at_the_full_dim() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        assert_eq!(
+            s.update(secs(t0, 200)),
+            Act::TimedOut,
+            "e.g. the app was hidden meanwhile"
+        );
+        assert!((s.dim(secs(t0, 200)) - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn reopening_starts_undimmed_with_fresh_timers() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.update(secs(t0, 180));
+        s.open(secs(t0, 300));
+        assert_eq!(s.dim(secs(t0, 300)), 0.0);
+        assert_eq!(s.update(secs(t0, 350)), Act::Nothing);
     }
 
     #[test]
