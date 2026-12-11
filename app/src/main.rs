@@ -23,6 +23,8 @@ mod settings_draw;
 mod shapes;
 mod status;
 mod text;
+mod volume;
+mod volume_draw;
 mod wrap;
 
 use std::ffi::{c_void, CStr};
@@ -40,6 +42,7 @@ use screen::{Mode, Screen};
 use settings::{Act, Settings};
 use settings_draw::SettingsArt;
 use text::Fonts;
+use volume_draw::VolumeArt;
 
 const DAEMON: &str = "127.0.0.1:3927";
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
@@ -128,6 +131,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
     let mut control = Control::spawn(daemon.clone());
+    let mut volume = volume::Chip::new(Instant::now());
+    let mut volume_art: Option<VolumeArt> = None;
     let mut settings = Settings::default();
     let mut settings_art: Option<SettingsArt> = None;
     let mut settings_tween = anim::Tween::new(0.0, 1.0, Instant::now());
@@ -305,6 +310,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         settings.sync_delay(view.output_delay_ms, started);
         settings.sync_name(&view.player);
+        // The chip follows the daemon's reports; it needs a link that answers.
+        let reachable = !matches!(
+            view.mode,
+            Mode::Offline | Mode::Brand(screen::Empty::Waiting)
+        );
+        volume.observe(
+            (view.volume, view.muted),
+            reachable,
+            view.status_seq,
+            started,
+        );
+        volume.update(started);
         if let Some(ms) = settings.due_delay(started) {
             control.set_delay(ms);
         }
@@ -452,6 +469,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 behind,
                 at,
             )?;
+            // TAKT_VOLUME=<0-100>|muted shows the chip.
+            if let Ok(what) = std::env::var("TAKT_VOLUME") {
+                let shown = match what.parse::<u8>() {
+                    Ok(level) => (level.min(100), false),
+                    Err(_) => (30, what == "muted"),
+                };
+                let art = volume_art.get_or_insert_with(|| VolumeArt::build(&renderer));
+                art.draw(&renderer, &fonts, shown, 1.0, &view.palette)?;
+            }
             draw_layer_dimmer(&renderer, &stage, &idle, &view, settings.dim(at), at);
             draw_dock(
                 &mut dock_art,
@@ -507,6 +533,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             behind,
             started,
         )?;
+        if let Some(shown) = volume.shown().filter(|_| volume.amount(started) > 0.0) {
+            let art = volume_art.get_or_insert_with(|| VolumeArt::build(&renderer));
+            art.draw(
+                &renderer,
+                &fonts,
+                shown,
+                volume.amount(started),
+                &view.palette,
+            )?;
+        }
         draw_layer_dimmer(
             &renderer,
             &stage,
