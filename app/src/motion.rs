@@ -86,6 +86,8 @@ pub struct Shown {
     pub playing: bool,
     pub track: u64,
     pub cover_id: u64,
+    /// Which empty screen it is, when `playing` is false; 0 otherwise.
+    pub brand: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +98,11 @@ pub enum Kind {
     Slide,
     /// The same track with a different cover: the cover and room fade.
     Fade,
+    /// A track and an empty screen, either way: the one fades out as the other fades in, the room
+    /// follows more slowly.
+    Swap,
+    /// One empty screen to another: the column crossfades and the symbol stays.
+    EmptySwap,
 }
 
 pub fn kind(old: Option<Shown>, new: Shown) -> Kind {
@@ -109,6 +116,8 @@ pub fn kind(old: Option<Shown>, new: Shown) -> Kind {
                 Kind::Cut
             }
         }
+        Some(old) if old.playing != new.playing => Kind::Swap,
+        Some(old) if !new.playing && old.brand != new.brand => Kind::EmptySwap,
         _ => Kind::Cut,
     }
 }
@@ -180,6 +189,10 @@ pub struct Exit {
     pub texts: [Pose; 4],
     /// How visible its room is.
     pub room: f32,
+    /// How visible the scene's own content is (the cover and lines, or an empty screen's column).
+    pub alpha: f32,
+    /// How visible an empty screen's symbol is: it stays while one empty screen replaces another.
+    pub symbol: f32,
 }
 
 impl Exit {
@@ -188,6 +201,8 @@ impl Exit {
         cover: Pose::REST,
         texts: [Pose::REST; 4],
         room: 1.0,
+        alpha: 1.0,
+        symbol: 1.0,
     };
 }
 
@@ -197,6 +212,8 @@ pub fn entering(ms: f32) -> Exit {
         cover: cover_in(ms),
         texts: [0, 1, 2, 3].map(|group| text_in(group, ms)),
         room: room_alpha(ms),
+        alpha: 1.0,
+        symbol: 1.0,
     }
 }
 
@@ -209,6 +226,55 @@ pub fn fading_in(ms: f32) -> Exit {
         },
         room: room_alpha(ms),
         ..Exit::REST
+    }
+}
+
+/// How long a swap takes for the scene's own content: a track and an empty screen 600 ms, two
+/// empty screens 400 ms.
+pub fn swap_ms(kind: Kind) -> Option<f32> {
+    match kind {
+        Kind::Swap => Some(600.0),
+        Kind::EmptySwap => Some(400.0),
+        _ => None,
+    }
+}
+
+/// How far a swapped-in scene has come after `ms`.
+pub fn swap_in(kind: Kind, ms: f32) -> f32 {
+    swap_ms(kind).map_or(1.0, |dur| EASE_IN_OUT.at(done(ms, 0.0, dur)))
+}
+
+/// How visible a swapped-out scene is `ms` after it started to leave, from `from`.
+pub fn swap_out(kind: Kind, from: f32, ms: f32) -> f32 {
+    from * (1.0 - swap_in(kind, ms))
+}
+
+/// The new room over the old one in a swap between a track and an empty screen (1 s); two empty
+/// screens share the brand room, which does not change.
+pub fn swap_room(kind: Kind, ms: f32) -> f32 {
+    if kind == Kind::Swap {
+        EASE_IN_OUT.at(done(ms, 0.0, 1000.0))
+    } else {
+        1.0
+    }
+}
+
+/// A scene `ms` into a swap: what it looks like if it has to leave now.
+pub fn swapping_in(kind: Kind, ms: f32) -> Exit {
+    let faded = Pose {
+        alpha: swap_in(kind, ms),
+        ..Pose::REST
+    };
+    Exit {
+        cover: faded,
+        texts: [faded; 4],
+        room: swap_room(kind, ms),
+        alpha: swap_in(kind, ms),
+        symbol: if kind == Kind::EmptySwap {
+            1.0
+        } else {
+            swap_in(kind, ms)
+        },
     }
 }
 
@@ -264,7 +330,71 @@ mod tests {
             playing,
             track,
             cover_id,
+            brand: u8::from(!playing),
         }
+    }
+
+    fn empty(brand: u8) -> Shown {
+        Shown {
+            playing: false,
+            track: 0,
+            cover_id: 0,
+            brand,
+        }
+    }
+
+    #[test]
+    fn a_track_and_an_empty_screen_swap_and_two_kinds_of_empty_screen_swap() {
+        assert_eq!(kind(Some(shown(true, 1, 1)), empty(2)), Kind::Swap);
+        assert_eq!(kind(Some(empty(2)), shown(true, 1, 1)), Kind::Swap);
+        assert_eq!(kind(Some(empty(1)), empty(2)), Kind::EmptySwap);
+        assert_eq!(
+            kind(Some(empty(2)), empty(2)),
+            Kind::Cut,
+            "the same screen again"
+        );
+        assert_eq!(kind(None, empty(2)), Kind::Cut, "the first screen");
+    }
+
+    #[test]
+    fn a_swap_eases_over_600_ms_and_two_empty_screens_over_400() {
+        assert_eq!(swap_in(Kind::Swap, 0.0), 0.0);
+        assert!(close(swap_in(Kind::Swap, 300.0), 0.5));
+        assert_eq!(swap_in(Kind::Swap, 600.0), 1.0);
+        assert!(close(swap_in(Kind::EmptySwap, 200.0), 0.5));
+        assert_eq!(swap_in(Kind::EmptySwap, 400.0), 1.0);
+        assert_eq!(
+            swap_in(Kind::Slide, 0.0),
+            1.0,
+            "not a swap: nothing to ease"
+        );
+        assert!(close(swap_out(Kind::Swap, 0.8, 300.0), 0.4));
+        assert_eq!(swap_out(Kind::Swap, 0.8, 600.0), 0.0);
+    }
+
+    #[test]
+    fn the_room_of_a_swap_follows_over_a_second_but_the_brand_room_stays() {
+        assert_eq!(swap_room(Kind::Swap, 0.0), 0.0);
+        assert!(close(swap_room(Kind::Swap, 500.0), 0.5));
+        assert_eq!(swap_room(Kind::Swap, 1000.0), 1.0);
+        assert_eq!(swap_room(Kind::EmptySwap, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_swap_interrupted_leaves_from_where_it_is() {
+        let half = swapping_in(Kind::Swap, 300.0);
+        assert!(close(half.alpha, 0.5) && close(half.room, swap_room(Kind::Swap, 300.0)));
+        let between = swapping_in(Kind::EmptySwap, 200.0);
+        assert!(close(between.alpha, 0.5));
+        assert_eq!(between.room, 1.0);
+        assert_eq!(between.symbol, 1.0, "the symbol stays through the swap");
+        assert!(close(half.symbol, 0.5));
+        assert_eq!(swapping_in(Kind::Cut, 100.0), Exit::REST);
+        assert!(
+            close(half.cover.alpha, 0.5),
+            "a slide sends it out from this alpha"
+        );
+        assert!(half.texts.iter().all(|pose| close(pose.alpha, 0.5)));
     }
 
     #[test]
@@ -349,14 +479,20 @@ mod tests {
     }
 
     #[test]
-    fn the_first_track_after_idle_cuts() {
-        assert_eq!(kind(Some(shown(false, 1, 0)), shown(true, 2, 1)), Kind::Cut);
+    fn the_first_track_after_an_empty_screen_swaps_and_the_very_first_screen_cuts() {
+        assert_eq!(
+            kind(Some(shown(false, 1, 0)), shown(true, 2, 1)),
+            Kind::Swap
+        );
         assert_eq!(kind(None, shown(true, 1, 0)), Kind::Cut);
     }
 
     #[test]
-    fn idle_after_a_track_cuts() {
-        assert_eq!(kind(Some(shown(true, 2, 1)), shown(false, 2, 1)), Kind::Cut);
+    fn an_empty_screen_after_a_track_swaps() {
+        assert_eq!(
+            kind(Some(shown(true, 2, 1)), shown(false, 2, 1)),
+            Kind::Swap
+        );
     }
 
     #[test]
