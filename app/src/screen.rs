@@ -61,6 +61,8 @@ pub struct View {
     /// The Music Assistant server and this player's name, for the empty screens; empty if unknown.
     pub server: String,
     pub player: String,
+    /// The TV audio delay the daemon reports, in milliseconds; 0 if unknown.
+    pub output_delay_ms: u16,
 }
 
 #[derive(PartialEq)]
@@ -308,6 +310,7 @@ impl Screen {
         View {
             server,
             player,
+            output_delay_ms: self.status.as_ref().map_or(0, |s| s.output_delay_ms),
             mode: self.mode(now),
             title,
             artist,
@@ -687,6 +690,21 @@ mod tests {
         feed(&mut screen, idle, now);
         screen.apply(Event::Offline, now);
         assert_eq!(kind(&screen, now), Empty::Waiting);
+    }
+
+    #[test]
+    fn the_view_carries_the_reported_output_delay_without_changing_the_revision() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        assert_eq!(screen.view(now).output_delay_ms, 0);
+        let mut s = status("One", 1);
+        s.output_delay_ms = 120;
+        feed(&mut screen, s.clone(), now);
+        let view = screen.view(now);
+        assert_eq!(view.output_delay_ms, 120);
+        s.output_delay_ms = 130;
+        feed(&mut screen, s, now);
+        assert_eq!(screen.view(now).output_delay_ms, 130);
+        assert_eq!(screen.view(now).revision, view.revision);
     }
 
     #[test]
