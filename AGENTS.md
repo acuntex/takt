@@ -14,6 +14,7 @@ Language: everything in the repository, issues, pull requests and commits is Eng
 | --------------- | ----------------------------------------------------------------------- |
 | `daemon/`       | Crate `takt`: protocol, sink, Luna bridge, HTTP API, SSE                |
 | `daemon/tests/` | Hermetic integration suites; `fixtures/fake-gst.sh`/`fake-pacat.sh`     |
+| `app/`          | Crate `takt-app`: native TV screen (SDL2, GLES2), not packaged yet      |
 | `web/`          | TV UI (ES5, no build step), `include_str!`-embedded into the binary     |
 | `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                             |
 | `scripts/`      | Host harnesses: TV SSH, CDP inspect/fps/shots, MA CLI, headless UI test |
@@ -36,6 +37,7 @@ pnpm exec prettier --check .            # pinned prettier 3.9.10
 node scripts/tv/ui-test.js              # headless Chrome; needs google-chrome + Node 22
 
 (cd daemon && cargo fmt --check && cargo test --locked && cargo clippy --all-targets --all-features --locked -- -D warnings)
+(cd app && cargo fmt --check && cargo test --locked && cargo clippy --all-targets --all-features --locked -- -D warnings)
 
 packaging/build-ipk.sh                  # cargo zigbuild ARMv7 (glibc 2.24) + dist/*.ipk
 sha256sum dist/com.github.acuntex.takt_<version>_all.ipk  # the artifact a device check names
