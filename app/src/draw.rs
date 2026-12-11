@@ -72,10 +72,33 @@ impl Drop for Texture {
     }
 }
 
+/// A transform for what is drawn while it is set: scale about the centre of the screen, then a
+/// move, and an opacity. The idle look uses it for the cover and text block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Block {
+    pub scale: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub alpha: f32,
+}
+
+impl Block {
+    pub fn apply(self, r: Rect) -> Rect {
+        let (cx, cy) = (WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+        Rect {
+            x: cx + (r.x - cx) * self.scale + self.dx,
+            y: cy + (r.y - cy) * self.scale + self.dy,
+            w: r.w * self.scale,
+            h: r.h * self.scale,
+        }
+    }
+}
+
 pub struct Renderer {
     gl: Gl,
     tint: c_int,
     white: Texture,
+    block: std::cell::Cell<Option<Block>>,
 }
 
 impl Renderer {
@@ -118,7 +141,12 @@ impl Renderer {
                 data: vec![255; 4],
             },
         );
-        Ok(Self { gl, tint, white })
+        Ok(Self {
+            gl,
+            tint,
+            white,
+            block: std::cell::Cell::new(None),
+        })
     }
 
     pub fn upload(&self, image: &Rgba) -> Texture {
@@ -136,6 +164,10 @@ impl Renderer {
 
     /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1).
     pub fn draw(&self, texture: &Texture, rect: Rect, [r, g, b, a]: [f32; 4]) {
+        let (rect, a) = match self.block.get() {
+            Some(block) => (block.apply(rect), a * block.alpha),
+            None => (rect, a),
+        };
         let corners = vertices(rect);
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
         // SAFETY: `corners` lives until glDrawArrays has read it.
@@ -148,6 +180,11 @@ impl Renderer {
             (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
             (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
         }
+    }
+
+    /// Transforms everything drawn from now on, until `None`.
+    pub fn set_block(&self, block: Option<Block>) {
+        self.block.set(block);
     }
 
     pub fn fill(&self, rect: Rect, color: [f32; 4]) {
@@ -238,6 +275,34 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_scales_about_the_centre_moves_and_fades() {
+        let block = Block {
+            scale: 0.5,
+            dx: 100.0,
+            dy: -50.0,
+            alpha: 0.4,
+        };
+        // A 200 x 100 rectangle centred on the screen keeps its centre, plus the offset.
+        let r = Rect {
+            x: 860.0,
+            y: 490.0,
+            w: 200.0,
+            h: 100.0,
+        };
+        let out = block.apply(r);
+        assert_eq!((out.w, out.h), (100.0, 50.0));
+        assert_eq!((out.x + out.w / 2.0, out.y + out.h / 2.0), (1060.0, 490.0));
+        // A point at the left edge moves toward the centre by half.
+        let edge = block.apply(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+        });
+        assert_eq!((edge.x, edge.y), (480.0 + 100.0, 270.0 - 50.0));
+    }
 
     #[test]
     fn the_full_screen_maps_to_clip_space() {

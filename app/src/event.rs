@@ -93,6 +93,23 @@ pub fn key(scancode: i32) -> Option<Key> {
     })
 }
 
+/// Whether an input counts as activity for the idle timer: `None` if not (media keys act without
+/// waking the screen), `Some(true)` if, when it wakes an idle screen, it goes on to act (an arrow
+/// opens the dock, pointer motion shows it), `Some(false)` if the waking input does nothing else
+/// (OK, Back, a click).
+pub fn wakes(input: Input) -> Option<bool> {
+    match input {
+        Input::Motion { .. } => Some(true),
+        Input::Press { .. } | Input::Release { .. } => Some(false),
+        Input::Key(code) => match key(code)? {
+            Key::Left | Key::Right | Key::Up | Key::Down => Some(true),
+            Key::Ok | Key::Back => Some(false),
+            Key::Play | Key::Pause | Key::Next | Key::Prev => None,
+        },
+        Input::Quit => None,
+    }
+}
+
 /// Closing the window or Escape ends the app. Back is the dock's to route: it closes the dock
 /// first and ends the app only when the dock is closed.
 pub fn quits(input: Input) -> bool {
@@ -195,6 +212,26 @@ mod tests {
             Some(Input::Release { x: 3, y: 4 })
         );
         assert_eq!(decode(&pointer(0x402, 20, 1, 1, 3), 20), None);
+    }
+
+    #[test]
+    fn which_inputs_wake_an_idle_screen() {
+        assert_eq!(
+            wakes(Input::Key(79)),
+            Some(true),
+            "an arrow also opens the dock"
+        );
+        assert_eq!(wakes(Input::Motion { x: 1, y: 1 }), Some(true));
+        assert_eq!(wakes(Input::Key(40)), Some(false), "OK only wakes");
+        assert_eq!(wakes(Input::Key(482)), Some(false), "Back only wakes");
+        assert_eq!(wakes(Input::Press { x: 1, y: 1 }), Some(false));
+        assert_eq!(
+            wakes(Input::Key(450)),
+            None,
+            "media keys act without waking"
+        );
+        assert_eq!(wakes(Input::Key(9999)), None);
+        assert_eq!(wakes(Input::Quit), None);
     }
 
     #[test]
