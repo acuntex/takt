@@ -2,6 +2,7 @@
 
 mod art;
 mod client;
+mod control;
 mod draw;
 mod event;
 mod ffi;
@@ -21,6 +22,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use client::Event;
+use control::Control;
 use draw::Renderer;
 use scene::{Scene, Stage};
 use screen::Screen;
@@ -103,7 +105,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let renderer = Renderer::new(gl)?;
     let fonts = Fonts::open(sdl, ttf)?;
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
-    let events = client::spawn(daemon);
+    let events = client::spawn(daemon.clone());
+    let mut control = Control::spawn(daemon);
     let mut screen = Screen::new();
     let mut stage = Stage::default();
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
@@ -125,8 +128,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         unsafe {
             while (sdl.SDL_PollEvent)(raw.as_mut_ptr().cast()) != 0 {
                 let bytes: &[u8; event::EVENT_SIZE] = &*raw.as_ptr().cast();
-                if event::decode(bytes, event::SCANCODE_AT).is_some_and(event::quits) {
+                let input = event::decode(bytes, event::SCANCODE_AT);
+                if input.is_some_and(event::quits) {
                     return Ok(());
+                }
+                if let Some(event::Input::Key(code)) = input {
+                    if let Some(key) = event::key(code) {
+                        control.press(key, started);
+                    }
                 }
             }
         }
