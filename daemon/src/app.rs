@@ -116,7 +116,8 @@ pub enum Action {
     /// Stop/reap both sink children and discard the pipeline. This is what makes a stream end
     /// silent: the player's buffered audio dies with the process.
     StopSink,
-    SetMuted(bool),
+    /// `previous` is what stays in force if the TV does not take the command.
+    SetMuted { muted: bool, previous: bool },
     /// Put Takt's own audio output at full scale (see [`TvControl::reset_output_volume`]).
     ResetOutputVolume,
     /// Tell Music Assistant [`MA_VOLUME`] and this mute state through the client's control handle.
@@ -130,9 +131,7 @@ pub enum Action {
     EnsureUiForeground,
     /// The client lost the connection and retries after this delay. Informational: the client
     /// owns the reconnect, the daemon only logs the delay.
-    Reconnect {
-        delay: Duration,
-    },
+    Reconnect { delay: Duration },
     /// Store a server-chosen post-port delay and tell the session the sink adopted it, so the
     /// next `client/state` carries the value that is really in force.
     StoreOutputDelay(u16),
@@ -522,8 +521,9 @@ impl App {
                 // An explicit mute command defines the user's intent for all later stream starts;
                 // it moves the TV and is recorded, and nothing in the daemon overrides it.
                 Some(muted) => {
+                    let previous = self.state.read().expect("app state lock poisoned").muted;
                     self.set_muted_state(muted);
-                    vec![Action::SetMuted(muted)]
+                    vec![Action::SetMuted { muted, previous }]
                 }
                 // The client already recorded the requested level, so MA has to be told again
                 // that the player stays where it was.
@@ -614,7 +614,10 @@ impl App {
                             sink.stop().await?;
                         }
                     }
-                    Action::SetMuted(muted) => self.tv.set_muted(muted)?,
+                    Action::SetMuted { muted, previous } => self
+                        .tv
+                        .set_muted(muted)
+                        .inspect_err(|_| self.set_muted_state(previous))?,
                     Action::ResetOutputVolume => self.tv.reset_output_volume()?,
                     // Best effort, one attempt: a missing or refusing application manager must
                     // never stop playback, so the failure is logged and deliberately excluded
@@ -663,6 +666,26 @@ impl App {
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+
+    /// Dispatches the actions of one event and returns the mute state MA has to be told, if any.
+    ///
+    /// A report describes the output, so it goes out only after every action succeeded. A failed
+    /// mute command is the exception: the client already told MA the new value, so MA is told the
+    /// previous one.
+    pub async fn apply_actions(&mut self, actions: Vec<Action>) -> Option<bool> {
+        let report = report_from_actions(&actions);
+        let previous = actions.iter().find_map(|action| match action {
+            Action::SetMuted { previous, .. } => Some(*previous),
+            _ => None,
+        });
+        match self.execute_actions(actions).await {
+            Ok(()) => report,
+            Err(error) => {
+                eprintln!("[takt] action dispatch failed: {error:#}");
+                previous
+            }
         }
     }
 
@@ -781,17 +804,7 @@ impl App {
                         played = true;
                     }
                     let actions = self.handle_event(event);
-                    let report = report_from_actions(&actions);
-                    // The report describes the output, so it goes out only after every action of
-                    // this event (TV mute, sink restart/flush/stop) succeeded.
-                    if let Err(error) = self.execute_actions(actions).await {
-                        eprintln!(
-                            "[takt] action dispatch failed: {error:#}; not reporting the new \
-                             player state"
-                        );
-                        continue;
-                    }
-                    if let Some(muted) = report {
+                    if let Some(muted) = self.apply_actions(actions).await {
                         self.report_player_state(muted).await;
                     }
                 }

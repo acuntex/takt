@@ -27,11 +27,12 @@ reviewing the upstream changelog.
   and `/api/status`.
 - **Mute is user intent.** An MA `mute` command or a mute pressed on the remote sets and records the
   TV mute, is reported to MA while playing, and survives track changes, seeks, pause/resume and
-  reconnects. The daemon never mutes the TV on its own: on `stream/end` it stops the sink, and
-  killing `pacat` discards the audio still buffered in its pipe and in PulseAudio (`pacat` has no
-  flush API; its buffer dies with the process). `Action::FlushSink` stays as the client's barrier
-  and is a no-op here; the stop is what makes a pause silent. The next `stream/start` opens a fresh
-  pipeline, and `[takt] pipeline open <n> ms` in the log measures that resume cost.
+  reconnects. A `setMuted` that fails or gets no reply is taken back in the daemon and reported to
+  MA as the previous state. The daemon never mutes the TV on its own: on `stream/end` it stops the
+  sink, and killing `pacat` discards the audio still buffered in its pipe and in PulseAudio (`pacat`
+  has no flush API; its buffer dies with the process). `Action::FlushSink` stays as the client's
+  barrier and is a no-op here; the stop is what makes a pause silent. The next `stream/start` opens
+  a fresh pipeline, and `[takt] pipeline open <n> ms` in the log measures that resume cost.
 - **The sink stays at full scale.** `pcm_output` is set to 100 % at every stream start and never
   follows the TV volume. A missing `pactl` logs and degrades, never stops audio.
 - **App leave is the daemon's.** A held Luna subscription

@@ -9,8 +9,8 @@
 //! Worker API: `AudioBackend::{set_muted,subscribe}`,
 //! `TvPowerBackend::register_screen_saver_veto`, `LunaWorker::ensure_ui_foreground`,
 //! `LunaWorker::foreground_app` and `LunaWorker::subscribe_foreground` are the public operations.
-//! Commands carry a synchronous acknowledgement channel. Set calls acknowledge LS2 submission;
-//! subscription/veto calls acknowledge the first accepted service reply (including one root→master
+//! Commands carry a synchronous acknowledgement channel. `setMuted` acknowledges the service reply,
+//! so a refusal or a missing reply is an error; subscription/veto calls acknowledge the first accepted service reply (including one root→master
 //! volume fallback), so setup errors propagate instead of being mistaken for a live subscription.
 //! Auto-open acknowledges only after the launch was verified in the foreground (at most one
 //! relaunch) or when its request deadline elapsed.
@@ -29,8 +29,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Result};
 
 use self::audio::{
-    needs_volume_poll, parse_volume_reply, should_log_poll_failure, AudioBackend, VolumeCallback,
-    VolumeObservation,
+    mute_reply_result, needs_volume_poll, parse_volume_reply, should_log_poll_failure,
+    AudioBackend, VolumeCallback, VolumeObservation,
 };
 use self::autoopen::{foreground_decision, ForegroundDecision, APP_ID};
 use self::tvpower::{
@@ -340,7 +340,7 @@ unsafe fn lscall_with(
 /// Issues a one-shot call on the current (glib worker) thread.
 ///
 /// `LSCallOneReply` is used when the library exports it; otherwise the plain `LSCall` is already
-/// one-shot for a payload without `subscribe`, which is all the foreground query needs.
+/// one-shot for a payload without `subscribe`, which is all the foreground query and `setMuted` need.
 unsafe fn lscall_one_reply(
     uri: &str,
     payload: &str,
@@ -367,19 +367,27 @@ unsafe fn lscall(
     unsafe { lscall_with(luna.ls_call, "LSCall", uri, payload, callback, context) }
 }
 
-fn set_muted(muted: bool) -> Result<()> {
+/// Runs on glib: hands the TV's answer to the waiting `setMuted` caller.
+unsafe extern "C" fn set_muted_cb(
+    _sh: *mut LSHandle,
+    msg: *mut LSMessage,
+    context: *mut c_void,
+) -> bool {
+    let payload = unsafe { payload_str(msg) };
+    println!("[takt] Luna reply -> {payload}");
+    let ack = unsafe { Box::from_raw(context as *mut Ack) };
+    // A caller that already timed out has dropped its end.
+    ack.send(mute_reply_result(&payload)).ok();
+    true
+}
+
+/// Submits `setMuted`; the reply callback then owns `context`, a boxed [`Ack`].
+fn set_muted(muted: bool, context: *mut c_void) -> Result<()> {
     println!("[takt] com.webos.audio/setMuted muted={muted}");
     // Live webOS 4 verification: service.audio/setMute does not exist; the TV Audio API uses
     // service `com.webos.audio`, method `setMuted`, and a `muted` boolean.
     let payload = format!("{{\"muted\":{muted}}}");
-    unsafe {
-        lscall(
-            SET_MUTED,
-            &payload,
-            Some(reply_log_cb),
-            std::ptr::null_mut(),
-        )
-    }
+    unsafe { lscall_one_reply(SET_MUTED, &payload, Some(set_muted_cb), context) }
 }
 
 unsafe fn subscribe_root_volume(context: *mut c_void) -> Result<()> {
@@ -1011,8 +1019,13 @@ unsafe extern "C" fn command_pump(context: *mut c_void) -> c_int {
     while let Ok(command) = state.commands.try_recv() {
         match command {
             Command::SetMuted { muted, ack } => {
-                ack.send(set_muted(muted).map_err(|error| format!("{error:#}")))
-                    .ok();
+                // The reply callback owns the box; a submission failure releases it here. A call
+                // that never answers leaks it, and the caller's timeout reports the failure.
+                let context = Box::into_raw(Box::new(ack));
+                if let Err(error) = set_muted(muted, context as *mut c_void) {
+                    let ack = unsafe { Box::from_raw(context) };
+                    ack.send(Err(format!("{error:#}"))).ok();
+                }
             }
             Command::SubscribeVolume { callback, ack } => {
                 // A definitively failed, never-accepted setup owns no callback chain, so it is safe

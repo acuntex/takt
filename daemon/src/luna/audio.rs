@@ -48,6 +48,14 @@ pub(crate) fn parse_volume_reply(payload: &str) -> Result<VolumeReply> {
     })
 }
 
+/// Reads the reply to a `setMuted` call: only `returnValue:true` means the TV took it.
+pub fn mute_reply_result(payload: &str) -> Result<(), String> {
+    match parse_volume_reply(payload) {
+        Ok(reply) if reply.accepted => Ok(()),
+        _ => Err(format!("com.webos.audio/setMuted failed: {payload}")),
+    }
+}
+
 /// Last raw TV snapshot used by the webOS 4 polling fallback to suppress duplicate polls.
 /// The initial snapshot is a change; afterwards only volume/mute transitions reach `AudioState`.
 #[derive(Debug, Default)]
@@ -151,6 +159,13 @@ impl AudioState {
         record_echo(&mut self.mute_echoes, muted, now);
     }
 
+    /// Takes back the newest own write, which the TV did not apply: its value must not pass as an
+    /// echo, and the TV is still where it was before.
+    fn local_mute_failed(&mut self, previous: bool) {
+        self.muted = previous;
+        self.mute_echoes.pop();
+    }
+
     /// Returns the external event to deliver, or `None` for an echo or an unchanged snapshot.
     /// Delivery is independent of playback state; the App gates MA reporting.
     pub fn external_event(&mut self, volume: u8, muted: bool, now: Duration) -> Option<(u8, bool)> {
@@ -222,11 +237,21 @@ impl<B: AudioBackend> Audio<B> {
     }
 
     /// Writes TV mute. The TV keeps its own volume level across mute and unmute.
+    ///
+    /// The echo is recorded before the write, because the TV may report it while the write is
+    /// still waiting for its reply. A failed write is taken back.
     pub fn set_muted(&self, muted: bool) -> Result<()> {
-        self.state
-            .lock()
-            .expect("audio state lock poisoned")
-            .local_muted(muted, (self.clock)());
-        self.backend.set_muted(muted)
+        let previous = {
+            let mut state = self.state.lock().expect("audio state lock poisoned");
+            let previous = state.muted;
+            state.local_muted(muted, (self.clock)());
+            previous
+        };
+        self.backend.set_muted(muted).inspect_err(|_| {
+            self.state
+                .lock()
+                .expect("audio state lock poisoned")
+                .local_mute_failed(previous);
+        })
     }
 }
