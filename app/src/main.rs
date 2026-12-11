@@ -6,6 +6,7 @@ mod control;
 mod dock;
 mod dock_draw;
 mod draw;
+mod empty;
 mod event;
 mod ffi;
 mod http;
@@ -235,6 +236,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 dock.pointer_moved(dock_draw::hit(x, y), &playing, started);
                 dock_amount = 1.0;
             }
+            // TAKT_SHOT_AFTER_MS shows the animations that far in (the empty screens fade in).
+            let after = std::env::var("TAKT_SHOT_AFTER_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
+            let at = at + Duration::from_millis(after);
             stage.draw(&renderer, view.progress, 1.0 - dock_amount, at);
             draw_dock(
                 &mut dock_art,

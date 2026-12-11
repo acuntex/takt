@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for the daemon's /events and /api/artwork, to look at the native screen without Music
 // Assistant: `node scripts/app-fake-daemon.js <scenario> [port]`, then
-// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart;
+// `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart,
+// connecting, empty (no track), error;
 // cycle swaps between two tracks every 4 s, late sends the cover 4 s after the title.
 "use strict";
 const http = require("http");
@@ -54,6 +55,16 @@ const SCENARIOS = {
       [219, 185, 196],
     ],
   },
+  connecting: {
+    state: "connecting",
+    title: null,
+    artist: null,
+    album: null,
+    color: null,
+    art: null,
+  },
+  empty: { state: "idle", title: null, artist: null, album: null, color: null, art: null },
+  error: { state: "error", title: null, artist: null, album: null, color: null, art: null },
   noart: {
     state: "playing",
     title: "Unlisted",
@@ -153,6 +164,8 @@ function status() {
     duration_ms: 214000,
     playback_speed: 1000,
     metadata_revision: 1,
+    server: "192.0.2.10:8927",
+    player_name: "Living Room",
   });
 }
 
