@@ -15,6 +15,7 @@ const FRAME: Duration = Duration::from_millis(16);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_GL_CONTEXT_MAJOR_VERSION: i32 = 17;
+const SDL_GL_CONTEXT_MINOR_VERSION: i32 = 18;
 const SDL_GL_CONTEXT_PROFILE_MASK: i32 = 21;
 const SDL_GL_CONTEXT_PROFILE_ES: i32 = 4;
 const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
@@ -52,6 +53,8 @@ fn run() -> Result<(), String> {
         }
         (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        // Desktop SDL defaults to 2.1, which GLX refuses for ES.
+        (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 0);
         let window = (sdl.SDL_CreateWindow)(
             title.as_ptr(),
             SDL_WINDOWPOS_CENTERED,
