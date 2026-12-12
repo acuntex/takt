@@ -640,9 +640,12 @@ async fn pump_bridge_to_player(
             if let Some(viz) = &viz {
                 // An onset is reported a hop after its peak, maybe in the next chunk: the louder of the
                 // two decides the loudness floor.
-                let found = tap.feed(&buf[..n], levels.level.max(last_level), Instant::now());
+                let now = Instant::now();
+                let level = levels.level.max(last_level);
+                let found = tap.feed(&buf[..n], level, now);
+                let pulse = tap.take_pulse(level, now);
                 last_level = levels.level;
-                if !found.is_empty() {
+                if !found.is_empty() || pulse.is_some() {
                     if let Ok(mut queue) = viz.write() {
                         for onset in found {
                             queue.ingest(
@@ -650,6 +653,17 @@ async fn pump_bridge_to_player(
                                 Data::Onset {
                                     strength: thousandths(onset.strength),
                                     band: onset.band,
+                                },
+                            );
+                        }
+                        if let Some(pulse) = pulse {
+                            queue.ingest(
+                                pulse.at,
+                                Data::Pulse {
+                                    beat_at: pulse.beat_at,
+                                    period_ms: pulse.period_ms,
+                                    confidence: pulse.confidence,
+                                    locked: pulse.locked,
                                 },
                             );
                         }
