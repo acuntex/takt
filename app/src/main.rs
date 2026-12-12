@@ -13,6 +13,7 @@ mod empty;
 mod event;
 mod ffi;
 mod figure;
+mod figure_draw;
 mod http;
 mod idle;
 mod label;
