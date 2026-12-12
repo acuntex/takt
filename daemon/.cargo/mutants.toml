@@ -79,4 +79,9 @@ exclude_re = [
   # timeout for the whole suite, which no test can pin (the barrier test fails on its own, but the
   # tests that flush without a write in flight hang).
   '^src/sink/process\.rs:\d+:\d+: replace == with != in Sink::flush',
+  # `previous_delay != applied_delay` only chooses whether to print the "output delay" log line.
+  '^src/http/mod\.rs:\d+:\d+: replace != with == in update_config',
+  # With no parent directory in the PIN path, `Path::new("").join(name)` names the same file as
+  # `Path::new(".").join(name)`, so the guard answering `true` changes nothing.
+  '^src/http/mod\.rs:\d+:\d+: replace match guard !parent\.as_os_str\(\)\.is_empty\(\) with true in persist_pin',
 ]

@@ -648,3 +648,45 @@ fn persist_pin(path: &Path, pin: &str, nonce: u64) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attempts_older_than_the_window_stop_counting() {
+        let old = Instant::now()
+            .checked_sub(PIN_WINDOW + Duration::from_secs(1))
+            .expect("the host has been up for more than a minute");
+        let mut limiter = PinRateLimiter::default();
+        limiter.attempts.extend([old; MAX_PIN_ATTEMPTS]);
+        assert!(limiter.permitted(), "five old failures are forgiven");
+        assert!(limiter.attempts.is_empty());
+
+        for _ in 0..MAX_PIN_ATTEMPTS {
+            limiter.record_attempt();
+        }
+        assert!(!limiter.permitted(), "five fresh failures lock the PIN out");
+    }
+
+    #[test]
+    fn the_pin_is_written_through_a_temp_file_next_to_it() {
+        let dir = std::env::temp_dir().join(format!("takt-pin-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("takt.pin");
+
+        persist_pin(&path, "1234", 7).expect("persist");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "1234");
+
+        // A leftover temp file with this process id and nonce sits where the new one would go: the
+        // exclusive create must refuse it, which shows the temp file is created beside the PIN (not
+        // in the working directory) and never overwrites another file.
+        let taken = dir.join(format!(".takt.pin.{}.{:016x}.tmp", std::process::id(), 8));
+        fs::write(&taken, "other").expect("occupy the temp name");
+        assert!(persist_pin(&path, "9999", 8).is_err());
+        assert_eq!(fs::read_to_string(&taken).expect("untouched"), "other");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "1234");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
