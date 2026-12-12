@@ -2,9 +2,6 @@
 //! 8.1). The stroke and the dot are masks tinted per draw; the dot is built at its largest pop and
 //! shown by scaling down from there, so its mask never gets blurry when it pops.
 
-// Nothing draws the figure yet: the placements come with the next pieces.
-#![allow(dead_code)]
-
 use crate::draw::{Rect, Renderer, Texture};
 use crate::figure::Path;
 use crate::shapes;

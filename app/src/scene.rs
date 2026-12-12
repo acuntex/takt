@@ -8,6 +8,7 @@ use crate::art;
 use std::time::Instant;
 
 use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
+use crate::figure_draw::FigureArt;
 use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
 use crate::react::Reaction;
@@ -47,10 +48,11 @@ const WORD_FADE_MS: f32 = 200.0;
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
 const DANGER: [u8; 3] = [232, 84, 75];
-/// The beat lamp's opacity at rest.
-const LAMP_REST: f32 = 0.30;
-/// The beat lamp's diameter.
-const LAMP: u32 = 14;
+/// The status figure's side, and the gap between the state word and it.
+const FIGURE: u32 = 32;
+const FIGURE_GAP: f32 = 20.0;
+/// The figure's stroke opacity: the text colour, quiet.
+const FIGURE_STROKE: f32 = 0.35;
 /// How far the cover grows at the peak of a beat's nod (and shrinks in its dip, by a quarter of it).
 const NOD_SCALE: f32 = 0.035;
 const ROOM_TINT: f32 = 0.52;
@@ -115,33 +117,40 @@ pub struct Scene {
     /// The state glyph: a triangle texture for playing, `None` for the two bars of paused.
     glyph: Option<Part>,
     glyph_at: Rect,
-    /// The beat lamp after the state word: a small disc that lights with the beats.
-    lamp: Option<Part>,
+    /// The status figure after the state word: the Taktfigur, its dot conducting the beats.
+    figure: Option<(FigureArt, Rect)>,
     acc: [u8; 3],
     pri: [u8; 3],
-    /// The beat lamp's colour at rest: the palette's text colour.
-    lamp_rest: [u8; 3],
+    /// The palette's text colour, for the figure's stroke.
+    text_colour: [u8; 3],
     track: bool,
     /// The hit ring's halo around the cover and the treble's sheen over it.
     halo: Option<Part>,
     sheen: Option<Part>,
 }
 
-/// The lamp's colour (with its opacity) and how lit it is: the text colour at 0.30 at rest, the
-/// accent at full opacity on a confident beat.
-fn lamp_look(rest: [u8; 3], acc: [u8; 3], strength: f32, pulse: f32) -> ([f32; 4], f32) {
-    let lit = (strength * pulse).clamp(0.0, 1.0);
-    let mixed =
-        |i: usize| (f32::from(rest[i]) + (f32::from(acc[i]) - f32::from(rest[i])) * lit) / 255.0;
-    (
+/// Where the status figure goes: `FIGURE` px square, `FIGURE_GAP` after the state word, centred on
+/// its line.
+fn figure_area(word: Rect) -> Rect {
+    Rect {
+        x: word.x + word.w + FIGURE_GAP,
+        y: word.y + (word.h - FIGURE as f32) / 2.0,
+        w: FIGURE as f32,
+        h: FIGURE as f32,
+    }
+}
+
+/// The figure's stroke (the text colour, quiet) and its dot (the accent).
+fn figure_look(text: [u8; 3], acc: [u8; 3]) -> ([f32; 4], [f32; 4]) {
+    let unit = |c: [u8; 3], alpha: f32| {
         [
-            mixed(0),
-            mixed(1),
-            mixed(2),
-            LAMP_REST + (1.0 - LAMP_REST) * lit,
-        ],
-        lit,
-    )
+            f32::from(c[0]) / 255.0,
+            f32::from(c[1]) / 255.0,
+            f32::from(c[2]) / 255.0,
+            alpha,
+        ]
+    };
+    (unit(text, FIGURE_STROKE), unit(acc, 1.0))
 }
 
 fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
@@ -176,12 +185,12 @@ impl Scene {
                 w: 0.0,
                 h: 0.0,
             },
-            lamp: None,
+            figure: None,
             halo: None,
             sheen: None,
             acc: clear,
             pri: clear,
-            lamp_rest: clear,
+            text_colour: clear,
             track: false,
         }
     }
@@ -314,7 +323,7 @@ impl Scene {
         scene.track = true;
         scene.acc = p.acc;
         scene.pri = p.pri;
-        scene.lamp_rest = p.text;
+        scene.text_colour = p.text;
         scene.vignette = true;
         scene.shadow = true;
         let cover_rect = Rect {
@@ -481,19 +490,7 @@ impl Scene {
                 h: texture.height as f32,
             };
             if !self.offline && !self.paused {
-                let mut lamp = shapes::disc(LAMP);
-                for pixel in lamp.data.as_chunks_mut::<4>().0 {
-                    pixel[..3].copy_from_slice(&[255, 255, 255]);
-                }
-                self.lamp = Some(Part {
-                    texture: renderer.upload(&lamp),
-                    rect: Rect {
-                        x: rect.x + rect.w + 20.0,
-                        y: rect.y + (rect.h - LAMP as f32) / 2.0,
-                        w: LAMP as f32,
-                        h: LAMP as f32,
-                    },
-                });
+                self.figure = Some((FigureArt::build(renderer, FIGURE), figure_area(rect)));
             }
             self.texts.push((0, Part { texture, rect }));
             if self.offline {
@@ -716,21 +713,15 @@ impl Scene {
         }
     }
 
-    /// The beat lamp: a quiet dot in the text colour at rest, the accent and 1.45 times as big on
-    /// a beat. `strength` is how sure the engine is that beats arrive, `pulse` the nod of the beat
-    /// (0 at rest); the lamp stays visible without beats.
-    pub fn lamp(&self, renderer: &Renderer, strength: f32, pulse: f32) {
-        let Some(lamp) = &self.lamp else { return };
-        let (color, lit) = lamp_look(self.lamp_rest, self.acc, strength, pulse);
-        let grow = 1.0 + 0.45 * lit;
-        let r = lamp.rect;
-        let rect = Rect {
-            x: r.x - r.w * (grow - 1.0) / 2.0,
-            y: r.y - r.h * (grow - 1.0) / 2.0,
-            w: r.w * grow,
-            h: r.h * grow,
+    /// The status figure: the stroke quiet in the text colour, the dot in the accent walking the
+    /// path with the beats (`react.conduct`) and popping on each (`react.pop`); it rests on beat 1
+    /// without beats.
+    pub fn status_figure(&self, renderer: &Renderer, react: &Reaction) {
+        let Some((art, area)) = &self.figure else {
+            return;
         };
-        renderer.draw(&lamp.texture, rect, color);
+        let colours = figure_look(self.text_colour, self.acc);
+        art.draw(renderer, *area, react.conduct, react.pop, colours, &[]);
     }
 
     /// The progress line, the one thing that moves between rebuilds.
@@ -1140,7 +1131,7 @@ impl Stage {
                     }
                     None => scene.texts(renderer, &rest),
                 }
-                scene.lamp(renderer, react.lamp, react.nod);
+                scene.status_figure(renderer, react);
             }
         }
         renderer.set_block(None);
@@ -1476,16 +1467,21 @@ mod tests {
     }
 
     #[test]
-    fn the_lamp_rests_visible_and_lights_with_a_confident_beat() {
-        let (rest, lit) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 0.0);
-        assert_eq!(lit, 0.0);
-        assert!((rest[3] - LAMP_REST).abs() < 1e-6, "visible without beats");
-        let (_, none) = lamp_look([200, 200, 200], [255, 0, 0], 0.0, 1.0);
-        assert_eq!(none, 0.0, "a beat nobody trusts does not light it");
-        let (beat, lit) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 1.0);
-        assert_eq!(lit, 1.0);
-        assert_eq!(beat, [1.0, 0.0, 0.0, 1.0], "the accent, opaque");
-        let (half, _) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 0.5);
-        assert!(half[3] > LAMP_REST && half[3] < 1.0);
+    fn the_status_figure_sits_20_px_after_the_state_word_centred_on_its_line() {
+        let word = Rect {
+            x: 100.0,
+            y: 400.0,
+            w: 120.0,
+            h: 40.0,
+        };
+        let area = figure_area(word);
+        assert_eq!((area.x, area.y, area.w, area.h), (240.0, 404.0, 32.0, 32.0));
+    }
+
+    #[test]
+    fn the_status_figure_is_the_text_colour_at_035_with_an_accent_dot() {
+        let (stroke, dot) = figure_look([200, 100, 0], [0, 255, 51]);
+        assert_eq!(stroke, [200.0 / 255.0, 100.0 / 255.0, 0.0, 0.35]);
+        assert_eq!(dot, [0.0, 1.0, 51.0 / 255.0, 1.0]);
     }
 }

@@ -98,6 +98,10 @@ pub struct Reaction {
     /// The last ring: how long ago it started (ms) and its strength before the intensity (1 on
     /// a downbeat, 0.7 on another beat); 0 when there is none.
     pub ring_ms: f32,
+    /// The status figure's dot: its phase on the path (0 to 4, beat 1 at 0; it walks a segment per
+    /// beat) and how much it pops (1 at rest, up to 1.45 in Lively and 1.30 in Subtle).
+    pub conduct: f32,
+    pub pop: f32,
     pub ring_peak: f32,
 }
 
@@ -120,6 +124,8 @@ impl Reaction {
         on: 0.0,
         ring_ms: 0.0,
         ring_peak: 0.0,
+        conduct: 0.0,
+        pop: 1.0,
     };
 }
 
@@ -362,6 +368,7 @@ impl Engine {
             let t = ms_since(now, since) / 1000.0;
             peak * (t / 0.030).min(1.0) * (-t / 0.330).exp()
         });
+        let on = (gain * 4.0).min(1.0);
         Reaction {
             nod: nod * beat_ramp * gain * self.settle.value(now),
             ring: ring * beat_ramp * gain,
@@ -376,10 +383,35 @@ impl Engine {
             sway: self.sway(now) * beat_ramp * self.settle.value(now),
             gate: crate::stage::gate(loudness),
             lively,
-            on: (gain * 4.0).min(1.0),
+            on,
             ring_ms: self.ring.map_or(0.0, |(since, _)| ms_since(now, since)),
+            conduct: self.conduct(now) * lamp * on,
+            pop: 1.0 + (self.pop(now) - 1.0) * lamp * on,
             ring_peak: self.ring.map_or(0.0, |(_, peak)| peak * beat_ramp),
         }
+    }
+
+    /// The status figure's phase before the confidence: one segment per beat counted (it wraps
+    /// after four), and the share of the way to the next beat, which it waits at once it is there.
+    fn conduct(&self, now: Instant) -> f32 {
+        let (count, gap, Some(last)) = self.swing else {
+            return 0.0;
+        };
+        let share = (ms_since(now, last) / (gap.as_secs_f32() * 1000.0)).min(1.0);
+        ((count - 1) % 4) as f32 + share
+    }
+
+    /// The dot's pop since the last beat, before the confidence.
+    fn pop(&self, now: Instant) -> f32 {
+        let (_, _, Some(last)) = self.swing else {
+            return 1.0;
+        };
+        let peak = if self.intensity == Intensity::Lively {
+            1.45
+        } else {
+            1.30
+        };
+        crate::figure::pop(ms_since(now, last), peak)
     }
 
     /// The cover's tilt in degrees before the availability ramp and the settle: -cos(pi x
@@ -732,6 +764,91 @@ mod tests {
         );
         assert!(peaks[8] > 0.9, "after four counted beats: {}", peaks[8]);
         assert!(peaks[5] > peaks[4] && peaks[6] > peaks[5]);
+    }
+
+    /// The status figure's phase and pop at each of `times_ms` (beats every 500 ms from 4.0 s).
+    fn conduct_at(intensity: Intensity, times_ms: &[u64]) -> Vec<(f32, f32)> {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(intensity, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push((0..40).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut ms = 4_000;
+        let mut out = Vec::new();
+        for &want in times_ms {
+            let mut seen = (0.0, 1.0);
+            while ms <= want {
+                let r = engine.step(at(t0, ms), true, false);
+                seen = (r.conduct, r.pop);
+                ms += 5;
+            }
+            out.push(seen);
+        }
+        out
+    }
+
+    #[test]
+    fn the_status_figure_walks_one_segment_per_beat_and_wraps_after_four() {
+        // Beat k sits at 4.0 s + 500 k ms and is the (k + 1)th count: the 8th count (7.5 s) is on
+        // segment 3, the 9th (8.0 s) wraps to segment 0.
+        let c = conduct_at(
+            Intensity::Lively,
+            &[7_500, 7_750, 8_000, 8_250, 8_500, 9_000],
+        );
+        let phases: Vec<f32> = c.iter().map(|c| c.0).collect();
+        for (got, want) in phases.iter().zip([3.0, 3.5, 4.0, 0.5, 1.0, 2.0]) {
+            // 4.0 and 0.0 are the same point: compare around the wrap.
+            let apart = (got - want).rem_euclid(4.0);
+            assert!(!(0.05..=3.95).contains(&apart), "{phases:?}");
+        }
+    }
+
+    #[test]
+    fn the_status_figure_dot_pops_on_each_beat_more_in_lively_than_subtle() {
+        let lively = conduct_at(Intensity::Lively, &[8_035, 8_400]);
+        let subtle = conduct_at(Intensity::Subtle, &[8_035]);
+        assert!(
+            (lively[0].1 - 1.45).abs() < 0.03,
+            "peak after 35 ms: {lively:?}"
+        );
+        assert!(
+            lively[1].1 < 1.15,
+            "decayed before the next beat: {lively:?}"
+        );
+        assert!((subtle[0].1 - 1.30).abs() < 0.03, "{subtle:?}");
+    }
+
+    #[test]
+    fn the_status_figure_waits_for_a_missing_beat_then_glides_back_to_beat_one() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        // 12 beats, 4.0 s to 9.5 s: the 12th count is on segment 3.
+        engine.push((0..12).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut seen = Vec::new();
+        for ms in (4_000..=16_000).step_by(5) {
+            let r = engine.step(at(t0, ms), true, false);
+            seen.push((ms, r.conduct, r.pop));
+        }
+        let at_ms = |want: u64| seen.iter().find(|s| s.0 == want).copied().unwrap();
+        let (_, waiting, _) = at_ms(10_300);
+        assert!(
+            (waiting - 4.0).abs() < 0.15 && waiting <= 4.0 + 1e-4,
+            "it waits at the next beat point, never past it: {waiting}"
+        );
+        let (_, gone, pop) = at_ms(16_000);
+        assert!(gone < 0.2 * waiting, "glided back to beat 1: {gone}");
+        assert!((pop - 1.0).abs() < 0.01, "no pop without beats: {pop}");
+    }
+
+    #[test]
+    fn the_status_figure_rests_on_beat_one_without_beats_and_with_intensity_off() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        let r = engine.step(at(t0, 4_010), true, false);
+        assert_eq!((r.conduct, r.pop), (0.0, 1.0), "no beats yet");
+        let off = conduct_at(Intensity::Off, &[8_035]);
+        assert_eq!(off[0], (0.0, 1.0), "off: no conducting");
     }
 
     /// Beats every 500 ms from 4.0 s on a lively engine that has been playing; the sway at each
