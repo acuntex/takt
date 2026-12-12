@@ -184,3 +184,13 @@ cd app && TAKT_VIZ_RECORDING=<dir>/events.jsonl cargo test --locked --release \
 On two recorded sessions the dot stepped up to 1.98 segments in one frame (a clear, the handover
 from the pulse to the server's beats); with the dot and the tilt limited to 12 segments and 20
 degrees per second the largest step is 0.2 segments and 0.33 degrees.
+
+## A scripted session on the TV
+
+`scripts/tv/scenario.js` restarts the app, starts music through Music Assistant, skips, waits for a
+title and ends with one report (plays, the engine's largest steps on the recording, the app's trace
+lines and frame log). It needs `TAKT_TV_OK=1` (the app is closed and the music replaced; the volume
+is never touched), `TV_HOST`, `MA_WS_URL`, `MA_TOKEN_FILE` and `MA_QUEUE`; the steps are listed in
+the script's header. The app's trace lines (`beat N since the clear`, `clear after N`,
+`title changed`, `artwork`) are in `/tmp/takt-app.log`. Beats due `-2.6 s` right after an app start
+are the backlog of a stream the app joined; after a clear they are on time.
