@@ -1,0 +1,214 @@
+//! The one animation system: five named curves and one tween that retargets from where it is. Everything that moves reads the same clock (the
+//! `Instant` sampled once per frame), and a tween is evaluated against absolute time, so a late frame
+//! lands where it should.
+
+use std::time::{Duration, Instant};
+
+use crate::motion::Bezier;
+
+/// The five curves of the motion guide; nothing else is used. Not all are in use yet: the later
+/// pieces (settings, the reactive renderer) bring the rest.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the full set of named curves, used piece by piece"
+    )
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Curve {
+    /// Things appearing or settling.
+    Out,
+    /// Arrivals with a long soft tail.
+    Expo,
+    /// Things leaving: accelerating.
+    CoverOut,
+    /// Crossfades and dimming in place.
+    InOut,
+    /// Only the press look.
+    Lin,
+}
+
+impl Curve {
+    pub fn at(self, x: f32) -> f32 {
+        const OUT: Bezier = Bezier::new(0.2, 0.8, 0.2, 1.0);
+        const EXPO: Bezier = Bezier::new(0.16, 1.0, 0.3, 1.0);
+        const COVER_OUT: Bezier = Bezier::new(0.4, 0.0, 1.0, 1.0);
+        const IN_OUT: Bezier = Bezier::new(0.42, 0.0, 0.58, 1.0);
+        match self {
+            Curve::Out => OUT.at(x),
+            Curve::Expo => EXPO.at(x),
+            Curve::CoverOut => COVER_OUT.at(x),
+            Curve::InOut => IN_OUT.at(x),
+            Curve::Lin => x.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// A value on its way to a target. A new target never finishes the running tween early and never
+/// snaps: the next one starts from the value now, and takes the full duration scaled by how much of
+/// the property's whole range is left to cover (at least 0.4 of it), so a half-finished move that is
+/// told to go back returns quickly but still softly.
+#[derive(Debug, Clone, Copy)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    t0: Instant,
+    dur: Duration,
+    curve: Curve,
+    /// The property's whole range, for the retarget rule.
+    span: f32,
+}
+
+impl Tween {
+    /// At rest at `value`; `span` is the distance of the property's full move (1 for an alpha).
+    pub fn new(value: f32, span: f32, now: Instant) -> Self {
+        Self {
+            from: value,
+            to: value,
+            t0: now,
+            dur: Duration::ZERO,
+            curve: Curve::Out,
+            span: span.abs().max(f32::EPSILON),
+        }
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        if self.dur.is_zero() {
+            return self.to;
+        }
+        let x = now.saturating_duration_since(self.t0).as_secs_f32() / self.dur.as_secs_f32();
+        self.from + (self.to - self.from) * self.curve.at(x)
+    }
+
+    /// Aims at `to`, taking `full_ms` for the whole range along `curve`. The same target as now
+    /// changes nothing.
+    pub fn set(&mut self, now: Instant, to: f32, full_ms: f32, curve: Curve) {
+        if (to - self.to).abs() < f32::EPSILON {
+            return;
+        }
+        let from = self.value(now);
+        let share = ((to - from).abs() / self.span).clamp(0.4, 1.0);
+        *self = Self {
+            from,
+            to,
+            t0: now,
+            dur: Duration::from_micros((full_ms * share * 1000.0).round() as u64),
+            curve,
+            span: self.span,
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(base: Instant, ms: u64) -> Instant {
+        base + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn the_curves_start_at_0_and_end_at_1() {
+        for curve in [
+            Curve::Out,
+            Curve::Expo,
+            Curve::CoverOut,
+            Curve::InOut,
+            Curve::Lin,
+        ] {
+            assert_eq!(curve.at(0.0), 0.0);
+            assert_eq!(curve.at(1.0), 1.0);
+            assert!(curve.at(0.5) > 0.0 && curve.at(0.5) < 1.0);
+        }
+        assert!(Curve::Out.at(0.2) > Curve::Lin.at(0.2), "out is fast first");
+        assert!(
+            Curve::CoverOut.at(0.2) < Curve::Lin.at(0.2),
+            "cover-out accelerates"
+        );
+        assert_eq!(Curve::Lin.at(0.25), 0.25);
+    }
+
+    #[test]
+    fn a_tween_runs_from_its_start_value_to_its_target_on_absolute_time() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        assert_eq!(tween.value(t0), 0.0);
+        tween.set(t0, 1.0, 400.0, Curve::Lin);
+        assert!((tween.value(ms(t0, 100)) - 0.25).abs() < 1e-3);
+        // A frame that arrives late lands where it should, not behind.
+        assert!((tween.value(ms(t0, 300)) - 0.75).abs() < 1e-3);
+        assert_eq!(tween.value(ms(t0, 400)), 1.0);
+        assert_eq!(tween.value(ms(t0, 5_000)), 1.0);
+    }
+
+    #[test]
+    fn a_new_target_starts_from_the_current_value_and_scales_the_duration() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 1.0, 1000.0, Curve::Lin);
+        // Told to go back at 0.5: it starts at 0.5, never snaps, and takes half the time.
+        tween.set(ms(t0, 500), 0.0, 1000.0, Curve::Lin);
+        assert!((tween.value(ms(t0, 500)) - 0.5).abs() < 1e-3, "no jump");
+        assert!(
+            (tween.value(ms(t0, 750)) - 0.25).abs() < 1e-3,
+            "half of 1000 ms"
+        );
+        assert_eq!(tween.value(ms(t0, 1000)), 0.0);
+        // Almost back: the duration never drops below 0.4 of the full one.
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 1.0, 1000.0, Curve::Lin);
+        tween.set(ms(t0, 100), 0.0, 1000.0, Curve::Lin); // at 0.1, a tenth of the way left
+        assert!(
+            tween.value(ms(t0, 100 + 399)) > 0.0,
+            "still 0.4 s, not 0.1 s"
+        );
+        assert_eq!(tween.value(ms(t0, 100 + 400)), 0.0);
+    }
+
+    #[test]
+    fn a_move_forward_from_half_way_takes_half_the_time() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 0.5, 1000.0, Curve::Lin);
+        tween.set(ms(t0, 500), 1.0, 1000.0, Curve::Lin);
+        assert!((tween.value(ms(t0, 500)) - 0.5).abs() < 1e-3);
+        assert!(
+            (tween.value(ms(t0, 750)) - 0.75).abs() < 1e-3,
+            "half of 1000 ms"
+        );
+        assert_eq!(tween.value(ms(t0, 1000)), 1.0);
+    }
+
+    #[test]
+    fn a_target_on_the_other_side_of_zero_is_a_new_target() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.5, 1.0, t0);
+        tween.set(t0, -0.5, 1000.0, Curve::Lin);
+        assert_eq!(tween.value(ms(t0, 1000)), -0.5);
+        assert!(tween.value(ms(t0, 500)) < 0.5, "it is under way");
+    }
+
+    #[test]
+    fn the_same_target_again_does_not_restart_the_move() {
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, t0);
+        tween.set(t0, 1.0, 1000.0, Curve::Lin);
+        tween.set(ms(t0, 500), 1.0, 4000.0, Curve::Lin); // a slower ask for the same target
+        assert!((tween.value(ms(t0, 500)) - 0.5).abs() < 1e-3);
+        assert!((tween.value(ms(t0, 750)) - 0.75).abs() < 1e-3, "same pace");
+        assert_eq!(tween.value(ms(t0, 1000)), 1.0, "not later");
+    }
+
+    #[test]
+    fn the_range_scales_a_small_property_move() {
+        // A translate of 230 px: a 115 px return is half the span, so half the time.
+        let t0 = Instant::now();
+        let mut tween = Tween::new(0.0, 230.0, t0);
+        tween.set(t0, 230.0, 450.0, Curve::Lin);
+        tween.set(ms(t0, 225), 0.0, 450.0, Curve::Lin);
+        let at_start = tween.value(ms(t0, 225));
+        assert!((at_start - 115.0).abs() < 0.5);
+        assert_eq!(tween.value(ms(t0, 225 + 225)), 0.0);
+    }
+}
