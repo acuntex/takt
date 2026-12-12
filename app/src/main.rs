@@ -23,6 +23,7 @@ mod settings_draw;
 mod shapes;
 mod status;
 mod text;
+mod viz;
 mod volume;
 mod volume_draw;
 mod wrap;
