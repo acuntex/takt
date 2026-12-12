@@ -96,3 +96,75 @@ fn stale_visual_decays_to_zero() {
         VisualLevels::default()
     );
 }
+
+/// Three quiet tones, one per band, as stereo with a different phase per channel.
+fn chord(samples: usize) -> Vec<u8> {
+    let tone = |freq: f32, amp: f32, i: usize| {
+        (2.0 * std::f32::consts::PI * freq * i as f32 / 48_000.0).sin() * amp
+    };
+    let mut out = Vec::with_capacity(samples * 4);
+    for i in 0..samples {
+        let left = tone(100.0, 0.01, i) + tone(1_000.0, 0.02, i) + tone(8_000.0, 0.04, i);
+        let right = tone(100.0, 0.03, i) + tone(1_000.0, 0.02, i) + tone(8_000.0, 0.0, i);
+        out.extend_from_slice(&((left * 32_768.0) as i16).to_le_bytes());
+        out.extend_from_slice(&((right * 32_768.0) as i16).to_le_bytes());
+    }
+    out
+}
+
+fn close(actual: VisualLevels, level: f32, bass: f32, mid: f32, treble: f32) {
+    for (name, got, want) in [
+        ("level", actual.level, level),
+        ("bass", actual.bass, bass),
+        ("mid", actual.mid, mid),
+        ("treble", actual.treble, treble),
+    ] {
+        assert!(
+            (got - want).abs() < 0.0015,
+            "{name}: got {got}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn a_steady_quiet_signal_reads_as_its_decibel_level_in_every_band() {
+    // 0.01 of full scale on both channels, held: -40 dB, a third of the way up from -60 dB. The low
+    // filters start at rest, so the first chunk has no bass and a little of the other bands.
+    close(
+        levels_for(&[0x48, 0x01, 0x48, 0x01, 0x48, 0x01, 0x48, 0x01]),
+        0.333,
+        0.0,
+        0.159,
+        0.279,
+    );
+}
+
+#[test]
+fn a_chord_reads_as_the_same_levels_on_every_run_and_the_filters_carry_over() {
+    let mut analyzer = AudioAnalyzer::default();
+    close(analyzer.analyze(&chord(480)), 0.463, 0.363, 0.375, 0.373);
+    close(analyzer.analyze(&chord(480)), 0.463, 0.362, 0.383, 0.374);
+}
+
+#[test]
+fn levels_fall_by_a_fifth_a_chunk_and_never_jump_down() {
+    let mut analyzer = AudioAnalyzer::default();
+    analyzer.analyze(&chord(480));
+    analyzer.analyze(&chord(480));
+    // Silence: the total follows 0.82 of the last level (0.463) and 0.18 of nothing; the bands
+    // still hear the filters ring out.
+    close(
+        analyzer.analyze(&vec![0u8; 480 * 4]),
+        0.380,
+        0.325,
+        0.338,
+        0.306,
+    );
+    close(
+        analyzer.analyze(&vec![0u8; 480 * 4]),
+        0.311,
+        0.266,
+        0.277,
+        0.251,
+    );
+}
