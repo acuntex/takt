@@ -9,11 +9,12 @@ use crate::anim::{Curve, Tween};
 use crate::dock_draw::button_scale;
 use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
-use crate::palette::{mix, Palette};
+use crate::palette::Palette;
 use crate::react::Intensity;
 use crate::settings::{Row, LEVELS};
 use crate::shapes;
 use crate::text::{Face, Fonts};
+use crate::wrap::ellipsize;
 
 pub const PANEL: Rect = Rect {
     x: 360.0,
@@ -23,22 +24,36 @@ pub const PANEL: Rect = Rect {
 };
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
-/// The top of each row: PIN, Server, Player name, TV audio delay, beat reaction, About. The PIN row
-/// is taller for its note under the dots; the others are 100 high with their note beside the label.
-const ROW_TOPS: [f32; 6] = [246.0, 366.0, 466.0, 566.0, 666.0, 766.0];
-const PIN_ROW_H: f32 = 120.0;
+/// The panel and the text on it: one ink, one sand. Sand on ink is about 9:1.
+const INK: [u8; 3] = [23, 22, 28];
+const SAND: [u8; 3] = [184, 176, 160];
+/// Six rows from one template, each [`ROW_H`] high: PIN, Server, Player name, TV audio delay, beat
+/// reaction, About. The label sits 16 px below the top, the value 46 px, and every control is
+/// centred 52 px down and ends at the content's right edge.
+const ROW_TOPS: [f32; 6] = [224.0, 328.0, 432.0, 536.0, 640.0, 744.0];
+const ROW_H: f32 = 104.0;
+const CONTROL_MID: f32 = 52.0;
 const BUTTON_H: f32 = 72.0;
 const PIN_BUTTON_W: f32 = 220.0;
-/// The delay stepper: a round minus button, the value, a round plus button.
-const STEP_BUTTON: f32 = BUTTON_H;
-const STEP_VALUE_W: f32 = 190.0;
-/// The beat reaction's three buttons: Off, Subtle, Lively.
-const LEVEL_W: f32 = 150.0;
-const LEVEL_GAP: f32 = 16.0;
-/// The Done button sits above the status line at the panel's foot.
+/// A stepper: a chevron, a centred value, a chevron. The chevrons are 14 x 26 px; the left one's
+/// left edge is at x 1166 and the right one's right edge is the content's right edge. Their
+/// pointer targets are 72 px wide around them.
+const ARROW_W: f32 = 72.0;
+const CHEVRON_W: f32 = 14.0;
+const CHEVRON_H: f32 = 26.0;
+const CHEVRON_LEFT_X: f32 = 1166.0;
+/// The widest name, server address and "5000 ms" the rows show before an ellipsis.
+const SERVER_MAX_W: i32 = 640;
+const NAME_RIGHT_GAP: f32 = 24.0;
+/// The name's caret is on for half of a one second cycle and fades over this long.
+const CARET_FADE_MS: f32 = 120.0;
+/// The one help line under the rows shows the focused row's note.
+const HELP_Y: f32 = 860.0;
+const HELP_FADE_MS: f32 = 200.0;
+/// The Done button sits under the help line.
 const DONE: Rect = Rect {
     x: CONTENT_X,
-    y: PANEL.y + PANEL.h - 40.0 - 30.0 - BUTTON_H,
+    y: 904.0,
     w: CONTENT_W,
     h: BUTTON_H,
 };
@@ -75,21 +90,27 @@ pub struct Show<'a> {
     pub palette: &'a Palette,
 }
 
-fn pin_button() -> Rect {
+/// A control's top edge in `row`: the controls are centred [`CONTROL_MID`] down.
+fn control_y(row: usize, height: f32) -> f32 {
+    ROW_TOPS[row] + CONTROL_MID - height / 2.0
+}
+
+fn pill(row: usize) -> Rect {
     Rect {
         x: CONTENT_X + CONTENT_W - PIN_BUTTON_W,
-        y: ROW_TOPS[0] + (PIN_ROW_H - BUTTON_H) / 2.0,
+        y: control_y(row, BUTTON_H),
         w: PIN_BUTTON_W,
         h: BUTTON_H,
     }
 }
 
+fn pin_button() -> Rect {
+    pill(0)
+}
+
 /// The name row's button: Change, or Save while editing.
 fn name_button() -> Rect {
-    Rect {
-        y: ROW_TOPS[2] + 14.0,
-        ..pin_button()
-    }
+    pill(2)
 }
 
 /// Cancel sits left of Save while the name is edited.
@@ -100,42 +121,56 @@ fn cancel_button() -> Rect {
     }
 }
 
-fn less_button() -> Rect {
-    Rect {
-        x: CONTENT_X + CONTENT_W - STEP_BUTTON * 2.0 - STEP_VALUE_W,
-        y: ROW_TOPS[3] + 14.0,
-        w: STEP_BUTTON,
-        h: STEP_BUTTON,
-    }
-}
-
-fn more_button() -> Rect {
-    Rect {
-        x: CONTENT_X + CONTENT_W - STEP_BUTTON,
-        ..less_button()
-    }
-}
-
 /// The About row's Open button.
 fn about_button() -> Rect {
-    Rect {
-        y: ROW_TOPS[5] + 14.0,
-        ..pin_button()
-    }
+    pill(5)
 }
 
-/// The beat reaction's button for `level`.
-fn level_button(level: usize) -> Rect {
-    let total = LEVEL_W * LEVELS.len() as f32 + LEVEL_GAP * (LEVELS.len() - 1) as f32;
+/// The left arrow of the stepper in `row`.
+fn arrow_less(row: usize) -> Rect {
     Rect {
-        x: CONTENT_X + CONTENT_W - total + level as f32 * (LEVEL_W + LEVEL_GAP),
-        y: ROW_TOPS[4] + 14.0,
-        w: LEVEL_W,
+        x: CHEVRON_LEFT_X - (ARROW_W - CHEVRON_W) / 2.0,
+        y: control_y(row, BUTTON_H),
+        w: ARROW_W,
         h: BUTTON_H,
     }
 }
 
-/// The control under a point: only the buttons take the pointer.
+fn arrow_more(row: usize) -> Rect {
+    Rect {
+        x: CONTENT_X + CONTENT_W - ARROW_W,
+        ..arrow_less(row)
+    }
+}
+
+/// The middle of the stepper's value, between the two chevrons.
+fn value_mid() -> f32 {
+    (CHEVRON_LEFT_X + CHEVRON_W + CONTENT_X + CONTENT_W - CHEVRON_W) / 2.0
+}
+
+/// The caret's opacity `ms` into an edit: on for 500 ms, off for 500, fading over 120 ms.
+fn caret_alpha(ms: f32) -> f32 {
+    let phase = ms.rem_euclid(1000.0);
+    let edge = if phase < 500.0 { phase } else { phase - 500.0 };
+    let fade = (edge / CARET_FADE_MS).clamp(0.0, 1.0);
+    if phase < 500.0 {
+        fade
+    } else {
+        1.0 - fade
+    }
+}
+
+/// The ring around a stepper row when it has the focus: the whole row is the target.
+fn row_focus_rect(row: usize) -> Rect {
+    Rect {
+        x: CONTENT_X - 16.0,
+        y: ROW_TOPS[row] + 4.0,
+        w: CONTENT_W + 32.0,
+        h: ROW_H - 8.0,
+    }
+}
+
+/// The control under a point: only the buttons and arrows take the pointer.
 pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
     let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     if editing {
@@ -148,22 +183,41 @@ pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
             None
         };
     }
-    if inside(pin_button()) {
-        Some(Row::Pin)
-    } else if inside(name_button()) {
-        Some(Row::Name)
-    } else if inside(less_button()) {
-        Some(Row::Less)
-    } else if inside(more_button()) {
-        Some(Row::More)
-    } else if inside(about_button()) {
-        Some(Row::About)
-    } else if inside(DONE) {
-        Some(Row::Done)
-    } else {
-        (0..LEVELS.len())
-            .find(|i| inside(level_button(*i)))
-            .map(|i| Row::Level(LEVELS[i]))
+    [
+        (pin_button(), Row::Pin),
+        (name_button(), Row::Name),
+        (arrow_less(3), Row::Less),
+        (arrow_more(3), Row::More),
+        (arrow_less(4), Row::ReactLess),
+        (arrow_more(4), Row::ReactMore),
+        (about_button(), Row::About),
+        (DONE, Row::Done),
+    ]
+    .into_iter()
+    .find(|(r, _)| inside(*r))
+    .map(|(_, row)| row)
+}
+
+/// How far a help line has faded in `ms` after it was set.
+fn fade_in(ms: f32) -> f32 {
+    (ms / HELP_FADE_MS).clamp(0.0, 1.0)
+}
+
+/// The note under the rows for the focused row; "Saved" takes the line for a while.
+fn help_for(show: &Show) -> &'static str {
+    if show.draft.is_some() {
+        return "TV keyboard open \u{b7} takes effect after a restart";
+    }
+    if show.saved {
+        return "Saved \u{b7} restart the player to apply";
+    }
+    match show.focus {
+        Row::Pin => "Needed to change settings from your phone or laptop",
+        Row::Name => "Takes effect after a restart",
+        Row::Delay => "Left and right change it, 10 ms a step",
+        Row::Reaction => "How strongly the picture moves with the music",
+        Row::About => "Credits and the story behind the name",
+        _ => "",
     }
 }
 
@@ -173,32 +227,21 @@ pub struct SettingsArt {
     inner: Texture,
     done_outer: Texture,
     done_inner: Texture,
-    level_outer: Texture,
-    level_inner: Texture,
-    step_outer: Texture,
-    step_inner: Texture,
+    ring_outer: Texture,
+    ring_inner: Texture,
     dot: Texture,
     title: Label,
     sub: Label,
     labels: [Label; 6],
     value_about: Label,
-    note_about: Label,
     open: Label,
     open_ink: Label,
-    level_names: [Label; 3],
-    level_inks: [Label; 3],
-    note_reaction: Label,
+    value_reaction: Label,
     value_delay: Label,
-    note_delay: Label,
-    minus: Label,
-    minus_ink: Label,
-    plus: Label,
-    plus_ink: Label,
+    chevrons: [Texture; 2],
     value_pin: Label,
     value_server: Label,
     value_name: Label,
-    note_pin: Label,
-    note_server: Label,
     link: Label,
     reveal: Label,
     reveal_ink: Label,
@@ -208,12 +251,16 @@ pub struct SettingsArt {
     change_ink: Label,
     cancel: Label,
     cancel_ink: Label,
-    note_name: Label,
-    /// How focused each control is: the PIN button, the delay stepper, Done.
+    help: [Label; 2],
+    help_text: String,
+    help_since: Option<Instant>,
+    /// How far the outgoing help line had faded in when it was replaced.
+    help_from: f32,
+    /// How focused each control is: PIN, Name, Cancel, Delay, Done, Reaction, About.
     focused: [Tween; 7],
     /// When the current name edit began, for the underline and the caret.
     edit_since: Option<Instant>,
-    /// How held each button is: the PIN button, minus, plus, Done.
+    /// How held each control is: PIN, Name, Cancel, Less, More, Done, ReactLess, ReactMore, -, About.
     pressed: [Tween; 10],
 }
 
@@ -221,45 +268,41 @@ impl SettingsArt {
     pub fn build(renderer: &Renderer, now: Instant) -> Self {
         let up = |image| renderer.upload(&image);
         let (w, h) = (PIN_BUTTON_W as u32, BUTTON_H as u32);
+        let ring = row_focus_rect(3);
         Self {
             panel: up(shapes::rounded(PANEL.w as u32, PANEL.h as u32, 44.0)),
             outer: up(shapes::rounded(w, h, 36.0)),
             inner: up(shapes::rounded(w - 4, h - 4, 34.0)),
             done_outer: up(shapes::rounded(DONE.w as u32, h, 36.0)),
             done_inner: up(shapes::rounded(DONE.w as u32 - 4, h - 4, 34.0)),
-            level_outer: up(shapes::rounded(LEVEL_W as u32, h, 36.0)),
-            level_inner: up(shapes::rounded(LEVEL_W as u32 - 4, h - 4, 34.0)),
-            step_outer: up(shapes::rounded(h, h, 36.0)),
-            step_inner: up(shapes::rounded(h - 4, h - 4, 34.0)),
+            ring_outer: up(shapes::rounded(ring.w as u32, ring.h as u32, 22.0)),
+            ring_inner: up(shapes::rounded(ring.w as u32 - 6, ring.h as u32 - 6, 19.0)),
             dot: up(shapes::disc(16)),
             title: Label::new(),
             sub: Label::new(),
-            labels: [
-                Label::new(),
-                Label::new(),
-                Label::new(),
-                Label::new(),
-                Label::new(),
-                Label::new(),
-            ],
+            labels: std::array::from_fn(|_| Label::new()),
             value_about: Label::new(),
-            note_about: Label::new(),
             open: Label::new(),
             open_ink: Label::new(),
-            level_names: [Label::new(), Label::new(), Label::new()],
-            level_inks: [Label::new(), Label::new(), Label::new()],
-            note_reaction: Label::new(),
+            value_reaction: Label::new(),
             value_delay: Label::new(),
-            note_delay: Label::new(),
-            minus: Label::new(),
-            minus_ink: Label::new(),
-            plus: Label::new(),
-            plus_ink: Label::new(),
+            chevrons: [
+                up(shapes::chevron(
+                    CHEVRON_W as u32,
+                    CHEVRON_H as u32,
+                    3.0,
+                    true,
+                )),
+                up(shapes::chevron(
+                    CHEVRON_W as u32,
+                    CHEVRON_H as u32,
+                    3.0,
+                    false,
+                )),
+            ],
             value_pin: Label::new(),
             value_server: Label::new(),
             value_name: Label::new(),
-            note_pin: Label::new(),
-            note_server: Label::new(),
             link: Label::new(),
             reveal: Label::new(),
             reveal_ink: Label::new(),
@@ -269,7 +312,10 @@ impl SettingsArt {
             change_ink: Label::new(),
             cancel: Label::new(),
             cancel_ink: Label::new(),
-            note_name: Label::new(),
+            help: [Label::new(), Label::new()],
+            help_text: String::new(),
+            help_since: None,
+            help_from: 1.0,
             focused: [Tween::new(0.0, 1.0, now); 7],
             edit_since: None,
             pressed: [Tween::new(0.0, 1.0, now); 10],
@@ -305,9 +351,9 @@ impl SettingsArt {
             Row::Less,
             Row::More,
             Row::Done,
-            Row::Level(LEVELS[0]),
-            Row::Level(LEVELS[1]),
-            Row::Level(LEVELS[2]),
+            Row::ReactLess,
+            Row::ReactMore,
+            Row::Delay,
             Row::About,
         ]) {
             if show.pressed == Some(row) {
@@ -347,8 +393,26 @@ impl SettingsArt {
             ]
         };
         let light = p.lt;
-        let sand = mix(p.text, p.bg, 0.35);
-        renderer.draw(&self.panel, place(PANEL), tint(p.bg, 0.95));
+        let sand = SAND;
+        renderer.draw(&self.panel, place(PANEL), tint(INK, 0.95));
+
+        // The steppers' whole rows take the focus: a faint fill and a ring, under the text.
+        let focus_delay = self.focused[3].value(now);
+        let focus_reaction = self.focused[5].value(now);
+        for (row, focus) in [(3, focus_delay), (4, focus_reaction)] {
+            if focus > 0.0 {
+                let r = place(row_focus_rect(row));
+                renderer.draw(&self.ring_outer, r, tint(light, focus));
+                let inset = Rect {
+                    x: r.x + 3.0 * scale,
+                    y: r.y + 3.0 * scale,
+                    w: r.w - 6.0 * scale,
+                    h: r.h - 6.0 * scale,
+                };
+                renderer.draw(&self.ring_inner, inset, tint(INK, focus));
+                renderer.draw(&self.ring_inner, inset, tint(light, 0.08 * focus));
+            }
+        }
 
         // The text sits at its own place and scales with the panel.
         let put = |renderer: &Renderer, label: &Label, x: f32, y: f32, color: [f32; 4]| {
@@ -364,6 +428,10 @@ impl SettingsArt {
         };
         let height_of = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.height as f32);
         let width_of = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.width as f32);
+        // A smaller text on the baseline of a 44 px value starting at `value_y`.
+        let on_baseline = |value_y: f32, value: &Label, text: &Label, size: f32| {
+            value_y + height_of(value) - 0.24 * 44.0 - (height_of(text) - 0.24 * size)
+        };
 
         self.title
             .set_face(renderer, fonts, Face::Display, 64, "SETTINGS", light)?;
@@ -371,26 +439,25 @@ impl SettingsArt {
             renderer,
             &self.title,
             CONTENT_X,
-            PANEL.y + 40.0,
+            PANEL.y + 24.0,
             tint(light, 1.0),
         );
-        let sub = format!("{} \u{b7} Takt", show.player);
+        let sub = format!("{} \u{b7} Takt {}", show.player, show.version);
         self.sub.set(renderer, fonts, 28, &sub, sand)?;
         put(
             renderer,
             &self.sub,
             CONTENT_X,
-            PANEL.y + 40.0 + 80.0 + 8.0,
+            PANEL.y + 24.0 + 80.0 + 4.0,
             tint(sand, 1.0),
         );
 
-        // Row 1: the PIN.
-        let top = |i: f32| ROW_TOPS[i as usize];
-        for i in 0..ROW_TOPS.len() {
+        // The rows share one template: a hairline on top, the label, the value, the controls.
+        for top in ROW_TOPS {
             renderer.fill(
                 place(Rect {
                     x: CONTENT_X,
-                    y: top(i as f32),
+                    y: top,
                     w: CONTENT_W,
                     h: 1.0,
                 }),
@@ -405,29 +472,27 @@ impl SettingsArt {
             "BEAT REACTION",
             "ABOUT",
         ]) {
-            label.set(renderer, fonts, 24, text, sand)?;
+            label.set_tracked(renderer, fonts, Face::Sans, 24, 3, text, sand)?;
         }
-        let line = |i: f32| top(i) + 10.0;
-        // The rows below the PIN are 100 high: label at the top, the value under it.
-        let lab = |i: f32| top(i) + 6.0;
-        put(
-            renderer,
-            &self.labels[0],
-            CONTENT_X,
-            line(0.0),
-            tint(sand, 1.0),
-        );
-        match show.pin.filter(|_| show.revealed) {
+        for (i, top) in ROW_TOPS.iter().enumerate() {
+            // A row with no value on the left centres its label.
+            let down = if matches!(i, 3 | 4) { 40.0 } else { 16.0 };
+            put(
+                renderer,
+                &self.labels[i],
+                CONTENT_X,
+                top + down,
+                tint(sand, 1.0),
+            );
+        }
+        let value_y = |row: usize| ROW_TOPS[row] + 46.0;
+
+        // Row 1: the PIN, Anton digits with 0.18 em tracking when revealed.
+        let digits = show.pin.filter(|_| show.revealed);
+        match digits {
             Some(digits) => {
-                let spaced: Vec<String> = digits.chars().map(String::from).collect();
-                self.value_pin.set_face(
-                    renderer,
-                    fonts,
-                    Face::Display,
-                    44,
-                    &spaced.join(" "),
-                    light,
-                )?;
+                self.value_pin
+                    .set_tracked(renderer, fonts, Face::Display, 44, 8, digits, light)?;
             }
             None => self.value_pin.set(
                 renderer,
@@ -441,39 +506,20 @@ impl SettingsArt {
             renderer,
             &self.value_pin,
             CONTENT_X,
-            line(0.0) + 28.0,
+            value_y(0) + if digits.is_some() { -6.0 } else { 0.0 },
             tint(light, 1.0),
         );
-        self.note_pin.set(
-            renderer,
-            fonts,
-            24,
-            "Needed to change settings from your phone or laptop",
-            mix(sand, p.bg, 0.25),
-        )?;
-        put(
-            renderer,
-            &self.note_pin,
-            CONTENT_X,
-            line(0.0) + 28.0 + 46.0,
-            tint(sand, 0.75),
-        );
 
-        // Row 2: the server and how the link reads.
-        put(
-            renderer,
-            &self.labels[1],
-            CONTENT_X,
-            lab(1.0),
-            tint(sand, 1.0),
-        );
-        self.value_server
-            .set(renderer, fonts, 44, show.server, light)?;
+        // Row 2: the server, with the link on the value's baseline.
+        let server = ellipsize(show.server, SERVER_MAX_W, &|s| {
+            fonts.width(Face::Sans, 44, s)
+        });
+        self.value_server.set(renderer, fonts, 44, &server, light)?;
         put(
             renderer,
             &self.value_server,
             CONTENT_X,
-            lab(1.0) + 26.0,
+            value_y(1),
             tint(light, 1.0),
         );
         let (word, dot) = match show.link {
@@ -482,42 +528,37 @@ impl SettingsArt {
             Link::Unreachable => ("Unreachable", [232, 84, 75]),
         };
         self.link.set(renderer, fonts, 28, word, sand)?;
-        let after = CONTENT_X + width_of(&self.value_server) + 28.0;
-        let dot_rect = place(Rect {
-            x: after,
-            y: lab(1.0) + 26.0 + 38.0,
-            w: 16.0,
-            h: 16.0,
-        });
-        renderer.draw(&self.dot, dot_rect, tint(dot, 1.0));
+        let after = CONTENT_X + width_of(&self.value_server) + 24.0;
+        let word_y = on_baseline(value_y(1), &self.value_server, &self.link, 28.0);
+        renderer.draw(
+            &self.dot,
+            place(Rect {
+                x: after,
+                y: word_y + height_of(&self.link) / 2.0 - 8.0,
+                w: 16.0,
+                h: 16.0,
+            }),
+            tint(dot, 1.0),
+        );
         put(
             renderer,
             &self.link,
             after + 16.0 + 12.0,
-            lab(1.0) + 26.0 + 30.0,
+            word_y,
             tint(sand, 1.0),
-        );
-        self.note_server
-            .set(renderer, fonts, 24, "Set at install", mix(sand, p.bg, 0.25))?;
-        put(
-            renderer,
-            &self.note_server,
-            CONTENT_X + width_of(&self.labels[1]) + 24.0,
-            lab(1.0),
-            tint(sand, 0.75),
         );
 
-        // Row 3: the player name, and row 4 the delay (shown; they become editable in later pieces).
-        put(
-            renderer,
-            &self.labels[2],
-            CONTENT_X,
-            lab(2.0),
-            tint(sand, 1.0),
-        );
+        // Row 3: the player name; while it is edited an underline and a caret.
         let shown = show.draft.unwrap_or(show.player);
-        self.value_name.set(renderer, fonts, 44, shown, light)?;
-        let (name_y, name_h) = (lab(2.0) + 26.0, 56.0);
+        // Left of its button, or of Cancel while editing, with the caret's room.
+        let room = if show.draft.is_some() {
+            cancel_button().x - NAME_RIGHT_GAP - CONTENT_X - 15.0
+        } else {
+            name_button().x - NAME_RIGHT_GAP - CONTENT_X
+        };
+        let shown = ellipsize(shown, room as i32, &|s| fonts.width(Face::Sans, 44, s));
+        self.value_name.set(renderer, fonts, 44, &shown, light)?;
+        let name_y = value_y(2);
         put(
             renderer,
             &self.value_name,
@@ -527,111 +568,83 @@ impl SettingsArt {
         );
         if show.draft.is_some() {
             let since = *self.edit_since.get_or_insert(now);
-            // A 3 px underline grows in from the left and a 3 x 42 caret blinks on a 1 s cycle.
+            // A 3 px underline grows in from the left to the text and its caret, never past x 1000,
+            // and a 3 x 42 caret blinks on a 1 s cycle.
             let grow = ((now.saturating_duration_since(since).as_secs_f32() * 1000.0) / 250.0)
                 .clamp(0.0, 1.0);
+            let text_w = width_of(&self.value_name);
+            let end = (CONTENT_X + text_w + 4.0 + 3.0 + 8.0).min(1000.0);
             let under = Rect {
                 x: CONTENT_X,
-                y: name_y + name_h,
-                w: (name_button().x - 40.0 - CONTENT_X) * grow,
+                y: name_y + height_of(&self.value_name) - 2.0,
+                w: ((end - CONTENT_X) * grow).max(0.0),
                 h: 3.0,
             };
             renderer.fill(place(under), tint(light, 0.9));
-            let on = now.saturating_duration_since(since).as_millis() % 1000 < 500;
-            if on {
+            let caret_a = caret_alpha(now.saturating_duration_since(since).as_secs_f32() * 1000.0);
+            if caret_a > 0.0 {
                 let caret = Rect {
-                    x: CONTENT_X + width_of(&self.value_name) + 4.0,
-                    y: name_y + (name_h - 42.0) / 2.0 + 4.0,
+                    x: (CONTENT_X + text_w + 4.0).min(end - 11.0),
+                    y: name_y + (height_of(&self.value_name) - 42.0) / 2.0,
                     w: 3.0,
                     h: 42.0,
                 };
-                renderer.fill(place(caret), tint(light, 1.0));
+                renderer.fill(place(caret), tint(light, caret_a));
             }
         } else {
             self.edit_since = None;
         }
-        let note = if show.saved {
-            "Saved \u{b7} restart the player to apply"
-        } else {
-            "Takes effect after a restart"
-        };
-        self.note_name
-            .set(renderer, fonts, 24, note, mix(sand, p.bg, 0.25))?;
-        put(
-            renderer,
-            &self.note_name,
-            CONTENT_X + width_of(&self.labels[2]) + 24.0,
-            lab(2.0),
-            tint(sand, 0.75),
-        );
 
-        // Row 4: the TV audio delay. The value sits between the minus and plus buttons.
-        put(
-            renderer,
-            &self.labels[3],
-            CONTENT_X,
-            lab(3.0),
-            tint(sand, 1.0),
-        );
-        self.note_delay.set(
-            renderer,
-            fonts,
-            24,
-            "Left and right change it, 10 ms a step",
-            mix(sand, p.bg, 0.25),
-        )?;
-        put(
-            renderer,
-            &self.note_delay,
-            CONTENT_X,
-            lab(3.0) + 30.0,
-            tint(sand, 0.75),
-        );
+        // Rows 4 and 5: the steppers; their rings were drawn under the text.
+        let at = LEVELS.iter().position(|l| *l == show.reaction).unwrap_or(1);
         self.value_delay
             .set(renderer, fonts, 44, &format!("{} ms", show.delay_ms), light)?;
-        let value_x =
-            less_button().x + STEP_BUTTON + (STEP_VALUE_W - width_of(&self.value_delay)) / 2.0;
-        put(
-            renderer,
-            &self.value_delay,
-            value_x,
-            less_button().y + (STEP_BUTTON - height_of(&self.value_delay)) / 2.0,
-            tint(light, 1.0),
-        );
-        // Row 5: the beat reaction. Three buttons; the chosen one is filled.
-        put(
-            renderer,
-            &self.labels[4],
-            CONTENT_X,
-            lab(4.0),
-            tint(sand, 1.0),
-        );
-        self.note_reaction.set(
-            renderer,
-            fonts,
-            24,
-            "How strongly the picture moves",
-            mix(sand, p.bg, 0.25),
-        )?;
-        put(
-            renderer,
-            &self.note_reaction,
-            CONTENT_X,
-            lab(4.0) + 30.0,
-            tint(sand, 0.75),
-        );
-        for (i, name) in ["Off", "Subtle", "Lively"].into_iter().enumerate() {
-            self.level_names[i].set(renderer, fonts, 30, name, light)?;
-            self.level_inks[i].set(renderer, fonts, 30, name, p.onlt)?;
+        self.value_reaction
+            .set(renderer, fonts, 44, ["Off", "Subtle", "Lively"][at], light)?;
+        // (row, focus, value, pressed index of each arrow, whether each arrow can still move)
+        let steppers = [
+            (3, focus_delay, &self.value_delay, [3, 4], [true, true]),
+            (
+                4,
+                focus_reaction,
+                &self.value_reaction,
+                [6, 7],
+                [at > 0, at + 1 < LEVELS.len()],
+            ),
+        ];
+        for (row, focus, value, held, live) in steppers {
+            let mid = ROW_TOPS[row] + CONTROL_MID;
+            put(
+                renderer,
+                value,
+                value_mid() - width_of(value) / 2.0,
+                mid - height_of(value) / 2.0,
+                tint(light, 1.0),
+            );
+            for side in 0..2 {
+                let s = button_scale(0.0, self.pressed[held[side]].value(now), 0.0);
+                let ease = if live[side] { 1.0 } else { 0.4 };
+                // The chevron hugs the outer edge of its pointer target on the right and starts
+                // at x 1166 on the left.
+                let x = if side == 0 {
+                    CHEVRON_LEFT_X
+                } else {
+                    CONTENT_X + CONTENT_W - CHEVRON_W
+                };
+                let (w, h) = (CHEVRON_W * s, CHEVRON_H * s);
+                let r = place(Rect {
+                    x: x + (CHEVRON_W - w) / 2.0,
+                    y: mid - h / 2.0,
+                    w,
+                    h,
+                });
+                for (color, a) in [(sand, 0.35 * (1.0 - focus)), (light, focus)] {
+                    renderer.draw(&self.chevrons[side], r, tint(color, a * ease));
+                }
+            }
         }
-        // Row 6: About. The value sits under the label, like the player name.
-        put(
-            renderer,
-            &self.labels[5],
-            CONTENT_X,
-            lab(5.0),
-            tint(sand, 1.0),
-        );
+
+        // Row 6: About, the version as its value.
         self.value_about.set(
             renderer,
             fonts,
@@ -643,49 +656,49 @@ impl SettingsArt {
             renderer,
             &self.value_about,
             CONTENT_X,
-            lab(5.0) + 26.0,
+            value_y(5),
             tint(light, 1.0),
         );
-        self.note_about.set(
-            renderer,
-            fonts,
-            24,
-            "Credits and the story behind the name",
-            mix(sand, p.bg, 0.25),
-        )?;
+
+        // The one help line: the focused row's note, crossfaded when it changes.
+        let note = help_for(show);
+        let fade_at = |since: Option<Instant>| {
+            since.map_or(1.0, |s| {
+                fade_in(now.saturating_duration_since(s).as_secs_f32() * 1000.0)
+            })
+        };
+        if note != self.help_text {
+            // A change in mid-fade lets the old line leave from where it had got to.
+            self.help_from = fade_at(self.help_since);
+            self.help.swap(0, 1);
+            self.help_text = note.to_owned();
+            self.help_since = Some(now);
+        }
+        self.help[0].set(renderer, fonts, 24, note, sand)?;
+        let fade = fade_at(self.help_since);
         put(
             renderer,
-            &self.note_about,
-            CONTENT_X + width_of(&self.labels[5]) + 24.0,
-            lab(5.0),
-            tint(sand, 0.75),
+            &self.help[0],
+            CONTENT_X,
+            HELP_Y,
+            tint(sand, 0.75 * fade),
         );
+        put(
+            renderer,
+            &self.help[1],
+            CONTENT_X,
+            HELP_Y,
+            tint(sand, 0.75 * self.help_from * (1.0 - fade)),
+        );
+
+        // The pill buttons.
         self.open.set(renderer, fonts, 30, "Open", light)?;
         self.open_ink.set(renderer, fonts, 30, "Open", p.onlt)?;
-        self.minus.set(renderer, fonts, 40, "\u{2212}", light)?;
-        self.minus_ink
-            .set(renderer, fonts, 40, "\u{2212}", p.onlt)?;
-        self.plus.set(renderer, fonts, 40, "+", light)?;
-        self.plus_ink.set(renderer, fonts, 40, "+", p.onlt)?;
-
-        // The buttons.
-        self.reveal.set(
-            renderer,
-            fonts,
-            30,
-            if show.revealed { "Hide" } else { "Reveal" },
-            light,
-        )?;
-        self.reveal_ink.set(
-            renderer,
-            fonts,
-            30,
-            if show.revealed { "Hide" } else { "Reveal" },
-            p.onlt,
-        )?;
+        let reveal = if show.revealed { "Hide" } else { "Reveal" };
+        self.reveal.set(renderer, fonts, 30, reveal, light)?;
+        self.reveal_ink.set(renderer, fonts, 30, reveal, p.onlt)?;
         self.done.set(renderer, fonts, 32, "Done", light)?;
         self.done_ink.set(renderer, fonts, 32, "Done", p.onlt)?;
-        // Rect, shapes, labels, and which focus tween and which press tween each button uses.
         let word = if show.draft.is_some() {
             "Save"
         } else {
@@ -695,6 +708,7 @@ impl SettingsArt {
         self.change_ink.set(renderer, fonts, 30, word, p.onlt)?;
         self.cancel.set(renderer, fonts, 30, "Cancel", light)?;
         self.cancel_ink.set(renderer, fonts, 30, "Cancel", p.onlt)?;
+        // Rect, shapes, labels, and which focus tween and which press tween each button uses.
         let mut buttons = vec![
             (
                 pin_button(),
@@ -703,7 +717,6 @@ impl SettingsArt {
                 &self.reveal,
                 &self.reveal_ink,
                 (0, 0),
-                None,
             ),
             (
                 name_button(),
@@ -712,25 +725,6 @@ impl SettingsArt {
                 &self.change,
                 &self.change_ink,
                 (1, 1),
-                None,
-            ),
-            (
-                less_button(),
-                &self.step_outer,
-                &self.step_inner,
-                &self.minus,
-                &self.minus_ink,
-                (3, 3),
-                None,
-            ),
-            (
-                more_button(),
-                &self.step_outer,
-                &self.step_inner,
-                &self.plus,
-                &self.plus_ink,
-                (3, 4),
-                None,
             ),
             (
                 about_button(),
@@ -739,7 +733,6 @@ impl SettingsArt {
                 &self.open,
                 &self.open_ink,
                 (6, 9),
-                None,
             ),
             (
                 DONE,
@@ -748,20 +741,8 @@ impl SettingsArt {
                 &self.done,
                 &self.done_ink,
                 (4, 5),
-                None,
             ),
         ];
-        for (i, level) in LEVELS.iter().enumerate() {
-            buttons.push((
-                level_button(i),
-                &self.level_outer,
-                &self.level_inner,
-                &self.level_names[i],
-                &self.level_inks[i],
-                (5, 6 + i),
-                Some(show.reaction == *level),
-            ));
-        }
         if show.draft.is_some() {
             buttons.push((
                 cancel_button(),
@@ -770,19 +751,12 @@ impl SettingsArt {
                 &self.cancel,
                 &self.cancel_ink,
                 (2, 2),
-                None,
             ));
         }
-        for (rect, outer, inner, label, ink, (f, h), chosen) in buttons {
-            let row = self.focused[f].value(now);
+        for (rect, outer, inner, label, ink, (f, h)) in buttons {
+            let focused = self.focused[f].value(now);
             let held = self.pressed[h].value(now);
-            // A reaction button is filled while chosen and grows while its row has the focus.
-            let (focused, grow) = match chosen {
-                None => (row, row),
-                Some(true) => (1.0, row),
-                Some(false) => (0.0, 0.0),
-            };
-            let s = button_scale(grow, held, 0.05);
+            let s = button_scale(focused, held, 0.05);
             let r = place(rect);
             let grown = Rect {
                 x: r.x - r.w * (s - 1.0) / 2.0,
@@ -798,7 +772,7 @@ impl SettingsArt {
                     w: grown.w - 4.0 * scale * s,
                     h: grown.h - 4.0 * scale * s,
                 };
-                renderer.draw(inner, inset, tint(p.bg, 0.95 * (1.0 - focused)));
+                renderer.draw(inner, inset, tint(INK, 0.95 * (1.0 - focused)));
             }
             for (text, a) in [(label, 1.0 - focused), (ink, focused)] {
                 if let Some(t) = &text.texture {
@@ -835,12 +809,14 @@ mod tests {
             hit(x, y, false)
         };
         assert_eq!(at(pin_button()), Some(Row::Pin));
-        assert_eq!(at(less_button()), Some(Row::Less));
-        assert_eq!(at(more_button()), Some(Row::More));
+        assert_eq!(at(arrow_less(3)), Some(Row::Less));
+        assert_eq!(at(arrow_more(3)), Some(Row::More));
+        assert_eq!(at(arrow_less(4)), Some(Row::ReactLess));
+        assert_eq!(at(arrow_more(4)), Some(Row::ReactMore));
+        assert_eq!(at(about_button()), Some(Row::About));
         assert_eq!(at(DONE), Some(Row::Done));
         assert_eq!(at(name_button()), Some(Row::Name));
-        let between = less_button().x + STEP_BUTTON + STEP_VALUE_W / 2.0;
-        assert_eq!(hit(between, centre(less_button()).1, false), None);
+        assert_eq!(hit(value_mid(), centre(arrow_less(3)).1, false), None);
         assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0, false), None);
         assert_eq!(hit(5.0, 5.0, false), None);
     }
@@ -856,6 +832,83 @@ mod tests {
         assert_eq!(hit(cx, cy, false), None, "no Cancel button outside an edit");
         let (done_x, done_y) = centre(DONE);
         assert_eq!(hit(done_x, done_y, true), None);
+        let (ax, ay) = centre(arrow_less(4));
+        assert_eq!(hit(ax, ay, true), None);
+    }
+
+    #[test]
+    fn every_control_is_centred_in_its_row_and_ends_at_the_right_edge() {
+        let right = CONTENT_X + CONTENT_W;
+        for (row, r) in [
+            (0, pin_button()),
+            (2, name_button()),
+            (3, arrow_less(3)),
+            (3, arrow_more(3)),
+            (4, arrow_less(4)),
+            (4, arrow_more(4)),
+            (5, about_button()),
+        ] {
+            assert_eq!(r.y + r.h / 2.0, ROW_TOPS[row] + CONTROL_MID);
+            assert!(r.x + r.w <= right);
+        }
+        for row in [0, 2, 5] {
+            assert_eq!(pill(row).x + PIN_BUTTON_W, right);
+        }
+        for row in [3, 4] {
+            assert_eq!(arrow_more(row).x + ARROW_W, right);
+            assert_eq!(
+                arrow_less(row).x + (ARROW_W - CHEVRON_W) / 2.0,
+                CHEVRON_LEFT_X
+            );
+            assert!(value_mid() > CHEVRON_LEFT_X + CHEVRON_W && value_mid() < right - CHEVRON_W);
+        }
+    }
+
+    #[test]
+    fn the_rows_are_one_template_and_everything_fits_above_the_foot() {
+        for (i, top) in ROW_TOPS.iter().enumerate() {
+            assert_eq!(*top, 224.0 + ROW_H * i as f32, "row {i}");
+        }
+        let rows_end = ROW_TOPS[5] + ROW_H;
+        assert!(rows_end <= HELP_Y, "the help line is under the rows");
+        const { assert!(HELP_Y + 32.0 <= DONE.y) }; // and above Done
+        const { assert!(DONE.y + DONE.h < PANEL.y + PANEL.h) }; // Done is inside the panel
+        let ring = row_focus_rect(4);
+        assert!(ring.x >= PANEL.x && ring.x + ring.w <= PANEL.x + PANEL.w);
+    }
+
+    #[test]
+    fn the_caret_blinks_with_a_short_fade() {
+        assert_eq!(caret_alpha(0.0), 0.0);
+        assert_eq!(caret_alpha(60.0), 0.5);
+        assert_eq!(caret_alpha(300.0), 1.0);
+        assert_eq!(caret_alpha(560.0), 0.5);
+        assert_eq!(caret_alpha(800.0), 0.0);
+        assert_eq!(caret_alpha(1300.0), 1.0, "and again the next second");
+    }
+
+    #[test]
+    fn long_names_and_servers_are_cut_with_an_ellipsis_inside_their_room() {
+        let wide = |s: &str| s.chars().count() as i32 * 24;
+        let name = "N".repeat(40);
+        let room = (name_button().x - NAME_RIGHT_GAP - CONTENT_X) as i32;
+        let cut = ellipsize(&name, room, &wide);
+        assert!(cut.ends_with('\u{2026}') && wide(&cut) <= room);
+        let editing = (cancel_button().x - NAME_RIGHT_GAP - CONTENT_X - 15.0) as i32;
+        assert!(
+            CONTENT_X + editing as f32 + 15.0 <= 1000.0,
+            "never past x 1000"
+        );
+        let server = ellipsize(&"s".repeat(60), SERVER_MAX_W, &wide);
+        assert!(wide(&server) <= SERVER_MAX_W);
+        assert_eq!(ellipsize("Living Room", room, &wide), "Living Room");
+    }
+
+    #[test]
+    fn a_help_line_fades_in_over_200_ms() {
+        assert_eq!(fade_in(0.0), 0.0);
+        assert_eq!(fade_in(100.0), 0.5);
+        assert_eq!(fade_in(400.0), 1.0);
     }
 
     #[test]
@@ -869,37 +922,33 @@ mod tests {
     }
 
     #[test]
-    fn the_stepper_sits_inside_the_panel_above_done() {
-        for r in [less_button(), more_button()] {
-            assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
-            assert!(r.y + r.h < DONE.y, "clear of the Done button");
-        }
-        assert!(less_button().x + STEP_BUTTON < more_button().x);
-    }
-
-    #[test]
-    fn the_about_button_sits_in_its_row_above_done_and_is_found_by_the_pointer() {
-        let r = about_button();
-        assert!(r.y >= ROW_TOPS[5] && r.y + r.h < DONE.y, "clear of Done");
-        assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
-        let (x, y) = centre(r);
-        assert_eq!(hit(x, y, false), Some(Row::About));
-        assert_eq!(hit(x, y, true), None, "not while the name is edited");
-    }
-
-    #[test]
-    fn the_reaction_buttons_sit_in_their_row_above_done_and_are_found_by_the_pointer() {
-        for (i, level) in LEVELS.iter().enumerate() {
-            let r = level_button(i);
-            assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
-            assert!(r.y >= ROW_TOPS[4] && r.y + r.h < DONE.y, "clear of Done");
-            let (x, y) = centre(r);
-            assert_eq!(hit(x, y, false), Some(Row::Level(*level)));
-            if i > 0 {
-                assert!(level_button(i - 1).x + LEVEL_W < r.x, "a gap between");
-            }
-        }
-        let (x, y) = centre(level_button(0));
-        assert_eq!(hit(x, y, true), None, "not while the name is edited");
+    fn the_help_line_follows_the_focus_the_edit_and_the_saved_note() {
+        let palette = Palette::resolve(None);
+        let mut show = Show {
+            now: Instant::now(),
+            amount: 1.0,
+            focus: Row::Pin,
+            pressed: None,
+            pin: None,
+            revealed: false,
+            server: "192.0.2.10:8927",
+            link: Link::Connected,
+            player: "Living Room",
+            draft: None,
+            saved: false,
+            delay_ms: 0,
+            reaction: Intensity::Subtle,
+            version: "0.0.0",
+            palette: &palette,
+        };
+        assert!(help_for(&show).starts_with("Needed to change"));
+        show.focus = Row::Reaction;
+        assert!(help_for(&show).contains("picture moves"));
+        show.focus = Row::Done;
+        assert_eq!(help_for(&show), "");
+        show.saved = true;
+        assert!(help_for(&show).starts_with("Saved"));
+        show.draft = Some("x");
+        assert!(help_for(&show).starts_with("TV keyboard open"));
     }
 }

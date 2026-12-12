@@ -67,6 +67,15 @@ pub fn ring(diameter: u32, thickness: f32) -> Rgba {
     })
 }
 
+/// A chevron `width` x `height` with a `stroke` px line and round ends, pointing left or right.
+pub fn chevron(width: u32, height: u32, stroke: f32, left: bool) -> Rgba {
+    let r = stroke / 2.0;
+    let (w, h) = (width as f32, height as f32);
+    let (tip, back) = if left { (r, w - r) } else { (w - r, r) };
+    let points = [(back, r), (tip, h / 2.0), (back, h - r)];
+    render_banded(width, height, r, |x, y| distance_to(&points, x, y))
+}
+
 /// The Takt symbol's stroke (the logo's path, 9 units wide with round caps and joins) in a square
 /// of `side` pixels standing for the logo's 100 x 100 units. The neon dot is a `disc` on top.
 pub fn symbol(side: u32) -> Rgba {

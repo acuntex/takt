@@ -402,7 +402,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            // TAKT_SETTINGS=pin|reveal|name|delay|reaction|about|done shows the panel with the PIN revealed or the
+            // TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done shows the panel with the PIN revealed or the
             // focus on the delay stepper, the beat reaction or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
                 settings.open(if what == "dim" {
@@ -425,6 +425,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         press(event::Key::Down);
                         press(event::Key::Ok);
                         settings.type_text("s");
+                    }
+                    "longname" => {
+                        press(event::Key::Down);
+                        press(event::Key::Ok);
+                        settings.type_text(&"W".repeat(40));
                     }
                     "reaction" => {
                         for _ in 0..3 {
