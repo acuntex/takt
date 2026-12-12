@@ -57,6 +57,8 @@ const FIGURE: u32 = 32;
 const FIGURE_GAP: f32 = 20.0;
 /// The figure's stroke opacity: the text colour, quiet.
 const FIGURE_STROKE: f32 = 0.35;
+/// The idle dancer's stroke: lighter than the status figure's (spec 8.7).
+const IDLE_FIGURE_STROKE: f32 = 0.85;
 /// How far the cover grows at the peak of a beat's nod (and shrinks in its dip, by a quarter of it).
 const NOD_SCALE: f32 = 0.035;
 const ROOM_TINT: f32 = 0.52;
@@ -123,6 +125,8 @@ pub struct Scene {
     glyph_at: Rect,
     /// The status figure after the state word: the Taktfigur, its dot conducting the beats.
     figure: Option<(FigureArt, Rect)>,
+    /// The idle dancer beside the cover: the same figure, drawn for the idle scale.
+    idle_figure: Option<FigureArt>,
     acc: [u8; 3],
     pri: [u8; 3],
     /// The palette's text colour, for the figure's stroke.
@@ -131,6 +135,18 @@ pub struct Scene {
     /// The hit ring's halo around the cover and the treble's sheen over it.
     halo: Option<Part>,
     sheen: Option<Part>,
+}
+
+/// Where the idle dancer goes, in the scene's own coordinates: seen at the idle scale it is
+/// `idle::FIGURE` px square, `idle::FIGURE_GAP` px left of the cover and centred on it.
+fn idle_figure_area() -> Rect {
+    let side = crate::idle::FIGURE / crate::idle::SCALE;
+    Rect {
+        x: COVER_X - crate::idle::FIGURE_GAP / crate::idle::SCALE - side,
+        y: COVER_Y + (COVER - side) / 2.0,
+        w: side,
+        h: side,
+    }
 }
 
 /// Where the status figure goes: `FIGURE` px square, `FIGURE_GAP` after the state word, centred on
@@ -190,6 +206,7 @@ impl Scene {
                 h: 0.0,
             },
             figure: None,
+            idle_figure: None,
             halo: None,
             sheen: None,
             acc: clear,
@@ -330,6 +347,10 @@ impl Scene {
         scene.text_colour = p.text;
         scene.vignette = true;
         scene.shadow = true;
+        if !scene.offline {
+            let side = (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32;
+            scene.idle_figure = Some(FigureArt::build(renderer, side));
+        }
         let cover_rect = Rect {
             x: COVER_X,
             y: COVER_Y,
@@ -735,8 +756,42 @@ impl Scene {
         let Some((art, area)) = &self.figure else {
             return;
         };
-        let colours = figure_look(self.text_colour, self.acc);
-        art.draw(renderer, *area, react.conduct, react.pop, colours, &[]);
+        // It belongs to the text: it goes with it when the screen idles.
+        let (mut stroke, mut dot) = figure_look(self.text_colour, self.acc);
+        stroke[3] *= renderer.text();
+        dot[3] *= renderer.text();
+        art.draw(
+            renderer,
+            *area,
+            react.conduct,
+            react.pop,
+            (stroke, dot),
+            &[],
+        );
+    }
+
+    /// The idle dancer: the status figure grown to sit left of the cover while the screen idles. It
+    /// takes the beats like the status figure (`react.conduct`, `react.pop`); `alpha` is how
+    /// visible it is (`renderer.idle_figure()`).
+    pub fn idle_figure(&self, renderer: &Renderer, react: &Reaction) {
+        let alpha = renderer.idle_figure();
+        let Some(art) = &self.idle_figure else {
+            return;
+        };
+        if alpha <= 0.0 {
+            return;
+        }
+        let (mut stroke, mut dot) = figure_look(self.text_colour, self.acc);
+        stroke[3] = IDLE_FIGURE_STROKE * alpha;
+        dot[3] = alpha;
+        art.draw(
+            renderer,
+            idle_figure_area(),
+            react.conduct,
+            react.pop,
+            (stroke, dot),
+            &[],
+        );
     }
 
     /// The progress line, the one thing that moves between rebuilds.
@@ -1161,6 +1216,7 @@ impl Stage {
                 if !self.hold_figure {
                     scene.status_figure(renderer, react);
                 }
+                scene.idle_figure(renderer, react);
             }
         }
         renderer.set_block(None);
@@ -1493,6 +1549,26 @@ mod tests {
             shown(1),
             "PAUSED"
         ));
+    }
+
+    #[test]
+    fn the_idle_dancer_is_160_px_on_screen_48_px_left_of_the_cover_and_centred_on_it() {
+        let block = crate::draw::Block {
+            scale: crate::idle::SCALE,
+            dx: 0.0,
+            dy: 0.0,
+            alpha: 1.0,
+        };
+        let seen = block.apply(idle_figure_area());
+        let cover = block.apply(Rect {
+            x: COVER_X,
+            y: COVER_Y,
+            w: COVER,
+            h: COVER,
+        });
+        assert!((seen.w - 160.0).abs() < 0.01 && (seen.h - 160.0).abs() < 0.01);
+        assert!((cover.x - (seen.x + seen.w) - 48.0).abs() < 0.01);
+        assert!(((seen.y + seen.h / 2.0) - (cover.y + cover.h / 2.0)).abs() < 0.01);
     }
 
     #[test]
