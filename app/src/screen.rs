@@ -223,6 +223,17 @@ impl Screen {
             return;
         }
         self.fault = false;
+        // The frames announced ahead were dated for the time before the pause: after it they would
+        // fire against the wrong moment. Until Music Assistant sends new ones the screen stays quiet.
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|old| old.state == State::Playing)
+            && status.state != State::Playing
+        {
+            self.viz.flush();
+            self.react.clear(now);
+        }
         let changed = self.status.as_ref().is_some_and(|old| {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
@@ -1119,6 +1130,35 @@ mod tests {
         screen.apply(Event::Viz(Box::new(all)), after(5_600));
         let gone = screen.react(after(9_000), true, false).loudness;
         assert!(gone < 0.1, "{gone}");
+    }
+
+    #[test]
+    fn a_pause_voids_the_frames_announced_ahead_and_a_resume_starts_clean() {
+        let now = Instant::now();
+        let after = |ms: u64| now + Duration::from_millis(ms);
+        let mut screen = Screen::new();
+        feed(&mut screen, status("One", 0), now);
+        // Twelve beats are announced up to six seconds ahead.
+        screen.apply(steady_beats(now, 12), now);
+        for ms in (0..=1_000).step_by(20) {
+            screen.react(after(ms), true, false);
+        }
+        let mut paused = status("One", 0);
+        paused.state = State::Paused;
+        screen.apply(Event::Status(Box::new(paused)), after(1_000));
+        for ms in (1_000..=1_500).step_by(20) {
+            screen.react(after(ms), false, false);
+        }
+        // The same track plays on after a short pause: the daemon sends fresh frames, the old
+        // ones (dated for the time before the pause) must not fire.
+        screen.apply(Event::Status(Box::new(status("One", 0))), after(1_500));
+        let (mut nod, mut ring) = (0.0_f32, 0.0_f32);
+        for ms in (1_500..=7_000).step_by(20) {
+            let r = screen.react(after(ms), true, false);
+            nod = nod.max(r.nod.abs());
+            ring = ring.max(r.ring);
+        }
+        assert!(nod < 0.05 && ring < 0.05, "stale beats fired: {nod} {ring}");
     }
 
     #[test]
