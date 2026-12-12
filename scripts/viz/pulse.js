@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+// Host harness: scores the daemon's own pulse estimate (daemon/src/tempo.rs) against Music
+// Assistant's beats of the same track, where a second play has them. Per track it prints: how
+// often the estimate is locked, the tempo within 3 % of the (folded) Music Assistant tempo and the
+// phase error while locked (median, share within 50 ms, share more than 100 ms off: the false
+// lock), and the time to the first lock.
+//   cd daemon && TAKT_DUMP_PULSE=1 TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release \
+//     dump_onsets -- --ignored --nocapture | grep ^PULSE | cut -d' ' -f2- > <pulse.txt>
+//   node scripts/viz/pulse.js <recording-dir> <pulse.txt>
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const { tracksOf, readJsonl, percentile } = require("./analyze");
+
+const RATE = 48000;
+const FRAME = 4;
+
+// Where in the sink clock (ms) byte `b` of the PCM is handed to the player.
+function byteTime(chunks, b) {
+  let lo = 0;
+  let hi = chunks.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (chunks[mid].bytes >= b) hi = mid;
+    else lo = mid + 1;
+  }
+  const c = chunks[lo];
+  return c.t - ((c.bytes - b) / (RATE * FRAME)) * 1000;
+}
+
+const fold = (p) => {
+  let q = p;
+  while (q < 60 / 140) q *= 2;
+  while (q > 60 / 70) q /= 2;
+  return q;
+};
+const wrap = (d, p) => {
+  const m = ((d % p) + p) % p;
+  return m > p / 2 ? m - p : m;
+};
+
+function run(dir, file) {
+  const events = readJsonl(path.join(dir, "events.jsonl"));
+  const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
+  const states = fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [centre, next, period, conf, locked] = l.split(" ");
+      return {
+        t: byteTime(chunks, Number(centre) * FRAME) / 1000,
+        beat: byteTime(chunks, Number(next) * FRAME) / 1000,
+        period: Number(period),
+        confidence: Number(conf),
+        locked: locked === "true",
+      };
+    });
+  const list = tracksOf(events);
+  console.log(
+    "track | ref BPM | updates | locked % | tempo within 3 % (locked) | phase median ms | within 50 ms % | false lock (>100 ms) % | first lock s"
+  );
+  list.forEach((track, i) => {
+    const until = i + 1 < list.length ? list[i + 1].start / 1000 : Infinity;
+    const start = track.start / 1000;
+    const beats = track.beats.map((b) => b / 1000).sort((a, b) => a - b);
+    if (beats.length < 16) return;
+    const gaps = beats
+      .slice(1)
+      .map((b, k) => b - beats[k])
+      .filter((g) => g > 0.2 && g < 2);
+    gaps.sort((a, b) => a - b);
+    const rawRef = percentile(gaps, 0.5);
+    const ref = fold(rawRef);
+    const k = Math.max(1, Math.round(ref / rawRef));
+    const inTrack = states.filter(
+      (s) => s.t >= start && s.t < Math.min(until, beats[beats.length - 1])
+    );
+    if (!inTrack.length) return;
+    const locked = inTrack.filter((s) => s.locked);
+    let exact = 0;
+    const errs = [];
+    for (const s of locked) {
+      if (Math.abs(s.period / ref - 1) < 0.03) exact++;
+      // the nearest MA beat of the thinned grid, best parity over the whole track
+      let best = Infinity;
+      for (let j = 0; j < k; j++) {
+        let near = null;
+        for (let m = j; m < beats.length; m += k) {
+          if (near === null || Math.abs(beats[m] - s.beat) < Math.abs(near - s.beat))
+            near = beats[m];
+          if (beats[m] > s.beat + 2) break;
+        }
+        if (near !== null) best = Math.min(best, Math.abs(wrap(near - s.beat, s.period)));
+      }
+      errs.push(best * 1000);
+    }
+    errs.sort((a, b) => a - b);
+    const pct = (n, d) => (d ? Math.round((100 * n) / d) : "-");
+    const first = locked.length ? (locked[0].t - start).toFixed(0) : "-";
+    console.log(
+      [
+        i + 1,
+        (60 / rawRef).toFixed(0),
+        inTrack.length,
+        pct(locked.length, inTrack.length),
+        pct(exact, locked.length),
+        errs.length ? percentile(errs, 0.5).toFixed(0) : "-",
+        pct(errs.filter((e) => e <= 50).length, errs.length),
+        pct(errs.filter((e) => e > 100).length, errs.length),
+        first,
+      ].join(" | ")
+    );
+  });
+}
+
+if (require.main === module) {
+  if (process.argv.length < 4) {
+    console.error("usage: node scripts/viz/pulse.js <recording-dir> <pulse.txt>");
+    process.exit(2);
+  }
+  run(process.argv[2], process.argv[3]);
+}
