@@ -489,6 +489,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
+        // Without a dominant frequency the pitch is neutral, not low.
+        let pitch = if reaction.light_level > 0.0 {
+            reaction.light_pos
+        } else {
+            0.5
+        };
+        idle.dance(started, reaction.loudness, pitch);
 
         if let Some(path) = &shot {
             // A screenshot waits for what the daemon has to say, but not forever; with
@@ -853,9 +860,9 @@ fn play_intro(
     }
 }
 
-/// The scene with the idle look: the cover and text block shrunk and hopping, the progress line
-/// gone, and the screen dimmed to at least the idle level. `(line, behind)` are how visible the
-/// progress line is and how far the Settings panel sits in front.
+/// The scene with the idle look: the cover and text block shrunk and drifting along the dance
+/// path, the progress line gone, and the screen dimmed to at least the idle level. `(line,
+/// behind)` are how visible the progress line is and how far the Settings panel sits in front.
 fn draw_scene(
     stage: &Stage,
     renderer: &draw::Renderer,
