@@ -7,7 +7,7 @@ use crate::anim::{Curve, Tween};
 use crate::art;
 use std::time::Instant;
 
-use crate::draw::{Block, Rect, Renderer, Texture, HEIGHT, WIDTH};
+use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
 use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
 use crate::react::Reaction;
@@ -51,6 +51,10 @@ const LAMP: u32 = 14;
 /// How far the cover grows at the peak of a beat's nod (and shrinks in its dip, by a quarter of it).
 const NOD_SCALE: f32 = 0.035;
 const ROOM_TINT: f32 = 0.52;
+/// The room picture: the blurred cover spread over the screen, big enough that the GPU's own
+/// stretch of it shows no slope changes.
+const ROOM_W: u32 = 480;
+const ROOM_H: u32 = 270;
 const GAP: f32 = 22.0;
 const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
 const LIGHT: [u8; 3] = [253, 240, 185];
@@ -93,9 +97,10 @@ pub struct Scene {
     clear: [u8; 3],
     room: Option<Texture>,
     room_tint: f32,
+    /// Whether the vignette darkens this room.
+    vignette: bool,
     brand: Option<Brand>,
     tint: [u8; 3],
-    vignette: Option<Texture>,
     paused: bool,
     /// The link is lost: the last track stays, dimmed, with a danger dot.
     offline: bool,
@@ -148,9 +153,9 @@ impl Scene {
             clear,
             room: None,
             room_tint: ROOM_TINT,
+            vignette: false,
             brand: None,
             tint: clear,
-            vignette: None,
             paused: false,
             offline: false,
             shadow: None,
@@ -173,7 +178,7 @@ impl Scene {
     /// Takt's own background and the centre column of one empty screen.
     fn brand(renderer: &Renderer, fonts: &Fonts, view: &View, kind: Empty) -> Result<Self, String> {
         let mut scene = Self::empty(BRAND_NIGHT);
-        scene.room = Some(renderer.upload(&art::brand_room(96, 54)));
+        scene.room = Some(renderer.upload(&art::brand_room(ROOM_W, ROOM_H)));
         scene.room_tint = 0.0;
         let words = empty::copy(kind, &view.server, &view.player);
         let max = 1500;
@@ -298,7 +303,7 @@ impl Scene {
         scene.track = true;
         scene.acc = p.acc;
         scene.lamp_rest = p.text;
-        scene.vignette = Some(renderer.upload(&art::vignette(96, 54)));
+        scene.vignette = true;
         scene.shadow = Some(Part {
             texture: renderer.upload(&art::shadow(64)),
             rect: Rect {
@@ -317,7 +322,8 @@ impl Scene {
 
         match &view.cover {
             Cover::Image(image) => {
-                scene.room = Some(renderer.upload(&art::downscale(image, 24)));
+                let blurred = art::downscale(image, 24);
+                scene.room = Some(renderer.upload(&art::smooth_upscale(&blurred, ROOM_W, ROOM_H)));
                 let mut square = art::downscale(image, COVER as u32);
                 let radius = 10.0 * square.width as f32 / COVER;
                 art::round_corners(&mut square, radius);
@@ -500,30 +506,26 @@ impl Scene {
     /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
     /// without it the room is laid over what is there at `alpha`.
     pub fn room(&self, renderer: &Renderer, alpha: f32, base: bool, level: Level) {
-        let full = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: WIDTH as f32,
-            h: HEIGHT as f32,
+        let look = RoomLook {
+            // Without a picture the room is its clear colour alone.
+            tint: if self.room.is_some() {
+                self.tint.map(|c| f32::from(c) / 255.0)
+            } else {
+                self.clear.map(|c| f32::from(c) / 255.0)
+            },
+            tint_amount: if self.room.is_some() {
+                self.room_tint
+            } else {
+                1.0
+            },
+            vignette: if self.vignette { 1.0 } else { 0.0 },
+            dim: level.dim,
+            alpha: if base { 1.0 } else { alpha },
         };
-        let [r, g, b] = self.tint.map(|c| f32::from(c) / 255.0);
-        let alpha = if base { 1.0 } else { alpha };
         if base {
             renderer.clear(self.clear);
-        } else {
-            let [cr, cg, cb] = self.clear.map(|c| f32::from(c) / 255.0);
-            renderer.fill(full, [cr, cg, cb, alpha]);
         }
-        if let Some(room) = &self.room {
-            renderer.draw(room, full, [1.0, 1.0, 1.0, alpha]);
-            renderer.fill(full, [r, g, b, self.room_tint * alpha]);
-        }
-        if let Some(vignette) = &self.vignette {
-            renderer.draw(vignette, full, [1.0, 1.0, 1.0, alpha]);
-        }
-        if level.dim > 0.0 {
-            renderer.fill(full, [0.0, 0.0, 0.0, level.dim * alpha]);
-        }
+        renderer.room(self.room.as_ref().unwrap_or_else(|| renderer.white()), look);
     }
 
     /// The state word this scene shows.
