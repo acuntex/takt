@@ -1,0 +1,7 @@
+# The TV's userland is soft-float ABI (glibc 2.24, `ld-linux.so.3`) but its CPU has VFP. Without this
+# the app's software rasterisers use emulated floating point and are about 20 times slower (the
+# Takt symbol took 35 s to draw instead of 1.7 s). `+vfp3,-soft-float` keeps the soft-float calling
+# convention, so the libc and the system libraries still link, and uses the hardware for the maths.
+# rustc warns that these features are unstable; the build works.
+[target.armv7-unknown-linux-gnueabi]
+rustflags = ["-C", "target-feature=+vfp3,-soft-float"]
