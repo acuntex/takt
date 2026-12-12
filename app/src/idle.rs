@@ -240,7 +240,8 @@ impl Idle {
         }
         let dt = now.saturating_duration_since(self.danced).as_secs_f32();
         self.danced = now;
-        self.dancer.step(dt.min(MAX_DT), loudness, pitch);
+        self.dancer
+            .step(dt.min(MAX_DT), crate::calib::energy(loudness), pitch);
     }
 
     /// The dim on screen `ms` into idle: the tween, deepened after 20 minutes without playback.
@@ -549,6 +550,28 @@ mod tests {
             len
         };
         assert!(run(0.9) > run(0.0) * 1.5, "{} vs {}", run(0.9), run(0.0));
+    }
+
+    #[test]
+    fn the_dance_energy_is_the_smoothstep_of_the_calibrated_loudness() {
+        let t0 = Instant::now();
+        let run = |loud: f32| {
+            let mut idle = Idle::new(t0);
+            idle.update(s(t0, 15.0), Kind::Paused);
+            let mut at = 15.0;
+            while at < 15.0 + 40.0 {
+                at += 1.0 / 30.0;
+                idle.dance(s(t0, at), loud, 0.5);
+            }
+            idle.look(s(t0, at), Kind::Paused)
+        };
+        // Under 0.15 the energy is 0, whatever the loudness: the same path, the same place.
+        let (a, b) = (run(0.0), run(0.12));
+        assert_eq!((a.dx, a.dy), (b.dx, b.dy));
+        let (c, d) = (run(0.85), run(1.0));
+        assert_eq!((c.dx, c.dy), (d.dx, d.dy), "from 0.85 up it is 1");
+        let e = run(0.5);
+        assert_ne!((a.dx, a.dy), (e.dx, e.dy));
     }
 
     #[test]
