@@ -322,8 +322,7 @@ impl Scene {
 
         match &view.cover {
             Cover::Image(image) => {
-                let blurred = art::downscale(image, 24);
-                scene.room = Some(renderer.upload(&art::smooth_upscale(&blurred, ROOM_W, ROOM_H)));
+                scene.room = Some(renderer.upload(&art::room_picture(image, ROOM_W, ROOM_H)));
                 let mut square = art::downscale(image, COVER as u32);
                 let radius = 10.0 * square.width as f32 / COVER;
                 art::round_corners(&mut square, radius);

@@ -141,7 +141,54 @@ fn dither(x: u32, y: u32) -> f32 {
 /// `small` stretched to `width` x `height` with a cubic B-spline instead of the GPU's bilinear
 /// one (it also softens the picture a little, which a blurred room welcomes). A blurred 24 px picture spread over the whole screen then has no slope change
 /// every 80 px, which the eye reads as rings.
-pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
+#[cfg(test)]
+fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
+    let floats: Vec<f32> = small.data.iter().map(|&v| f32::from(v)).collect();
+    upscale_floats(&floats, small.width, small.height, width, height)
+}
+
+/// The room picture: the centre square of `image` averaged down to 24 x 24 and spread over
+/// `width` x `height`, the averages kept as floats all the way. Rounding them to bytes first
+/// would plant an error of half a level at every one of the 24 x 24 points, and the smooth
+/// upscale would carry it across 80 px as a faint ripple.
+pub fn room_picture(image: &Rgba, width: u32, height: u32) -> Rgba {
+    let square = image.width.min(image.height);
+    let side = 24.min(square).max(1);
+    let (left, top) = ((image.width - square) / 2, (image.height - square) / 2);
+    let mut small = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let (x0, x1) = (
+                x * square / side,
+                ((x + 1) * square / side).max(x * square / side + 1),
+            );
+            let (y0, y1) = (
+                y * square / side,
+                ((y + 1) * square / side).max(y * square / side + 1),
+            );
+            let mut sum = [0_u32; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = (((top + sy) * image.width + left + sx) * 4) as usize;
+                    for (total, value) in sum.iter_mut().zip(&image.data[at..at + 4]) {
+                        *total += u32::from(*value);
+                    }
+                }
+            }
+            let count = ((x1 - x0) * (y1 - y0)) as f32;
+            small.extend(sum.map(|total| total as f32 / count));
+        }
+    }
+    upscale_floats(&small, side, side, width, height)
+}
+
+fn upscale_floats(
+    small: &[f32],
+    small_width: u32,
+    small_height: u32,
+    width: u32,
+    height: u32,
+) -> Rgba {
     // Four taps and weights for output position `o` of `size` outputs over `count` samples.
     let taps = |o: u32, size: u32, count: u32| {
         let s = (o as f32 + 0.5) * count as f32 / size as f32 - 0.5;
@@ -158,22 +205,22 @@ pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
         [0, 1, 2, 3].map(|k| (at(k), w[k as usize]))
     };
     // Horizontal pass over the few source rows, then a vertical one: 4 + 4 taps instead of 16.
-    let (sw, sh) = (small.width as usize, small.height as usize);
+    let (sw, sh) = (small_width as usize, small_height as usize);
     let mut wide = vec![0.0_f32; width as usize * sh * 4];
     for x in 0..width {
-        let xs = taps(x, width, small.width);
+        let xs = taps(x, width, small_width);
         for y in 0..sh {
             for c in 0..4 {
                 wide[(y * width as usize + x as usize) * 4 + c] = xs
                     .iter()
-                    .map(|&(i, w)| w * f32::from(small.data[(y * sw + i) * 4 + c]))
+                    .map(|&(i, w)| w * small[(y * sw + i) * 4 + c])
                     .sum();
             }
         }
     }
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
-        let ys = taps(y, height, small.height);
+        let ys = taps(y, height, small_height);
         for x in 0..width as usize {
             for c in 0..4 {
                 let sum: f32 = ys
@@ -390,6 +437,26 @@ mod tests {
         let row: Vec<u8> = (0..480).map(|x| pixel(&big, x, 0)[0]).collect();
         let changes = row.windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changes > 6, "{changes}");
+    }
+
+    #[test]
+    fn the_room_picture_keeps_fractions_of_a_level_that_a_rounded_average_loses() {
+        // A 48 x 48 picture whose pixels alternate 10 and 11 averages to 10.5 everywhere: all
+        // the room's texels are the same colour, and the dithered result must be a mix of the
+        // two levels, not one rounded level.
+        let data: Vec<u8> = (0..48 * 48)
+            .flat_map(|i| [if i % 2 == 0 { 10 } else { 11 }, 20, 30, 255])
+            .collect();
+        let picture = Rgba {
+            width: 48,
+            height: 48,
+            data,
+        };
+        let room = room_picture(&picture, 96, 54);
+        let reds: Vec<u8> = room.data.chunks(4).map(|p| p[0]).collect();
+        let tens = reds.iter().filter(|&&r| r == 10).count();
+        let elevens = reds.iter().filter(|&&r| r == 11).count();
+        assert!(tens > 1000 && elevens > 1000, "{tens} {elevens}");
     }
 
     #[test]
