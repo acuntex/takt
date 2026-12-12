@@ -399,6 +399,20 @@ mod tests {
         assert_eq!(dock.tick(ms(now, 5_000)), Do::Nothing);
     }
 
+    #[test]
+    fn a_seek_waiting_to_settle_keeps_the_dock_up_however_old_the_last_input() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        // A step armed long after the last input: the dock would be idle, but the seek has not been
+        // sent yet, so it stays; once sent and shown, it goes.
+        let later = ms(now, 7_000);
+        dock.step(true, &playing(), later);
+        assert_eq!(dock.tick(ms(later, 10)), Do::Nothing);
+        assert!(dock.visible(), "an unsent seek keeps the dock up");
+        assert!(matches!(dock.tick(ms(later, 700)), Do::SeekTo(_)));
+        assert!(!dock.visible(), "sent, and the last input is old: it hides");
+    }
+
     /// Button down and up on the same point.
     fn click(dock: &mut Dock, hit: Option<Hit>, playing: &Playing, now: Instant) -> Do {
         dock.pointer_pressed(hit, playing, now);
