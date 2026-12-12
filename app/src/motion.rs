@@ -3,6 +3,15 @@
 //!
 //! Numbers and curves are the mockup's `layers()`.
 
+/// The idle caption after a track change (spec 4.6): in over 400 ms, held to 6 s, out over 600 ms.
+pub fn caption_alpha(ms: f32) -> f32 {
+    if ms < 6_400.0 {
+        EASE_IN_OUT.at(ms / 400.0)
+    } else {
+        1.0 - EASE_IN_OUT.at((ms - 6_400.0) / 600.0)
+    }
+}
+
 /// When a transition is over and only the new scene remains.
 pub const DONE_MS: f32 = 1500.0;
 
@@ -605,5 +614,17 @@ mod tests {
             assert!((alpha - 0.625).abs() < 1e-4, "{ms}: {alpha}");
             assert!((scale - 0.9).abs() < 1e-4, "{ms}: {scale}");
         }
+    }
+
+    #[test]
+    fn the_caption_comes_in_over_400_ms_stays_6_s_and_leaves_over_600_ms() {
+        assert_eq!(caption_alpha(0.0), 0.0);
+        assert!((caption_alpha(200.0) - 0.5).abs() < 0.01);
+        assert_eq!(caption_alpha(400.0), 1.0);
+        assert_eq!(caption_alpha(6_000.0), 1.0);
+        assert_eq!(caption_alpha(6_400.0), 1.0);
+        assert!((caption_alpha(6_700.0) - 0.5).abs() < 0.01);
+        assert_eq!(caption_alpha(7_000.0), 0.0);
+        assert_eq!(caption_alpha(60_000.0), 0.0);
     }
 }
