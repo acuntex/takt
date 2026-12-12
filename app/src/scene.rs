@@ -6,7 +6,7 @@
 use crate::art;
 use std::time::Instant;
 
-use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
+use crate::draw::{Block, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
 use crate::screen::{Cover, Empty, Mode, View};
@@ -623,7 +623,14 @@ impl Stage {
     }
 
     /// `line` is how visible the thin progress line is: the dock has its own bar.
-    pub fn draw(&self, renderer: &Renderer, progress: f32, line: f32, now: Instant) {
+    pub fn draw(
+        &self,
+        renderer: &Renderer,
+        progress: f32,
+        line: f32,
+        now: Instant,
+        block: Option<Block>,
+    ) {
         let Some(entry) = &self.shown else { return };
         let ms = Self::elapsed(entry, now);
         let scene = &entry.scene;
@@ -632,6 +639,7 @@ impl Stage {
             (Some(old), Kind::Slide) => {
                 old.room(renderer, 1.0, true);
                 scene.room(renderer, motion::room_alpha(ms), false);
+                renderer.set_block(block);
                 scene.shadow(renderer);
                 old.cover(renderer, motion::cover_out(ms));
                 scene.cover(renderer, motion::cover_in(ms));
@@ -641,6 +649,7 @@ impl Stage {
             (Some(old), Kind::Fade) => {
                 old.room(renderer, 1.0, true);
                 scene.room(renderer, motion::room_alpha(ms), false);
+                renderer.set_block(block);
                 scene.shadow(renderer);
                 let fade = |alpha| Pose {
                     alpha,
@@ -652,12 +661,16 @@ impl Stage {
             }
             _ => {
                 scene.room(renderer, 1.0, true);
+                renderer.set_block(block);
                 scene.shadow(renderer);
                 scene.cover(renderer, Pose::REST);
                 scene.texts(renderer, &rest);
             }
         }
+        renderer.set_block(None);
         scene.progress(renderer, progress, line);
+        renderer.set_block(block);
         scene.brand_column(renderer, ms);
+        renderer.set_block(None);
     }
 }
