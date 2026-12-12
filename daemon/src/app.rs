@@ -465,10 +465,20 @@ impl App {
                 playback_speed,
             } => {
                 let mut state = self.state.write().expect("app state lock poisoned");
+                let url = none_if_empty(artwork_url);
+                eprintln!(
+                    "[takt] {}",
+                    metadata_line(
+                        state.metadata_revision.wrapping_add(1),
+                        state.title.as_deref() != none_if_empty(title.clone()).as_deref(),
+                        state.artwork_url.as_deref(),
+                        url.as_deref()
+                    )
+                );
                 state.title = none_if_empty(title);
                 state.artist = none_if_empty(artist);
                 state.album = none_if_empty(album);
-                state.artwork_url = none_if_empty(artwork_url);
+                state.artwork_url = url;
                 state.progress_ms = progress_ms;
                 state.duration_ms = duration_ms;
                 // MA's metadata role reports the speed in per mille; the UI interpolates with it.
@@ -496,6 +506,7 @@ impl App {
             PlaybackEvent::Artwork { channel, image } => {
                 // Channel 0 is the album, channel 1 the artist; another channel is not ours.
                 let mut state = self.state.write().expect("app state lock poisoned");
+                eprintln!("[takt] {}", artwork_line(channel, image.as_ref()));
                 // A clear is a change too: the UI must drop the image it is showing.
                 match channel {
                     0 => {
@@ -1098,6 +1109,38 @@ fn unix_millis() -> u128 {
         .map_or(0, |elapsed| elapsed.as_millis())
 }
 
+/// The log line for a metadata event: whether the title changed and whether the artwork URL that
+/// came with it is the one the previous event had. A new title with the same URL means the server
+/// sent the old track's cover.
+fn metadata_line(
+    revision: u64,
+    title_changed: bool,
+    old_url: Option<&str>,
+    new_url: Option<&str>,
+) -> String {
+    let url = match (old_url, new_url) {
+        (_, None) => "none",
+        (Some(old), Some(new)) if old == new => "same",
+        _ => "new",
+    };
+    format!(
+        "metadata rev {revision}: title {}, artwork url {url}",
+        if title_changed { "changed" } else { "same" }
+    )
+}
+
+/// The log line for an artwork frame: channel, size and encoding, or that the channel was cleared.
+fn artwork_line(channel: u8, image: Option<&ArtworkImage>) -> String {
+    match image {
+        Some(image) => format!(
+            "artwork ch{channel}: {} bytes {:?}",
+            image.data.len(),
+            image.format
+        ),
+        None => format!("artwork ch{channel}: cleared"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1272,5 +1315,34 @@ mod tests {
     fn the_log_timestamp_is_unix_milliseconds() {
         // 2020-09-13 in milliseconds: any real clock is past it.
         assert!(unix_millis() > 1_600_000_000_000);
+    }
+
+    #[test]
+    fn a_new_title_with_the_same_artwork_url_is_named_in_the_metadata_line() {
+        assert_eq!(
+            metadata_line(3, true, Some("u1"), Some("u1")),
+            "metadata rev 3: title changed, artwork url same"
+        );
+        assert_eq!(
+            metadata_line(4, true, Some("u1"), Some("u2")),
+            "metadata rev 4: title changed, artwork url new"
+        );
+        assert_eq!(
+            metadata_line(5, false, Some("u2"), None),
+            "metadata rev 5: title same, artwork url none"
+        );
+    }
+
+    #[test]
+    fn an_artwork_frame_is_logged_with_channel_size_and_encoding() {
+        let image = ArtworkImage {
+            format: syncspin_client::ImageFormat::Jpeg,
+            data: vec![0; 1234],
+        };
+        assert_eq!(
+            artwork_line(0, Some(&image)),
+            "artwork ch0: 1234 bytes Jpeg"
+        );
+        assert_eq!(artwork_line(1, None), "artwork ch1: cleared");
     }
 }
