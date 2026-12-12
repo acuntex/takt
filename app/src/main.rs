@@ -318,7 +318,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if settings.is_open() {
             idle.hold(started);
         } else {
-            idle.update(started, view.playing);
+            idle.update(started, idle::Kind::of(&view));
         }
         if idle.is_idle() {
             dock.close();
@@ -337,7 +337,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 // Activity restarts the idle timer; the input that wakes an idle screen may have
                 // nothing else to do (OK, Back, a click).
                 if let Some(passes) = input.and_then(event::wakes) {
-                    if idle.touch(started, view.playing) && !passes {
+                    if idle.touch(started, idle::Kind::of(&view)) && !passes {
                         continue;
                     }
                 }
@@ -354,7 +354,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::Hidden => hidden = true,
                         event::Window::Shown => {
                             hidden = false;
-                            idle.touch(started, view.playing);
+                            idle.touch(started, idle::Kind::of(&view));
                         }
                         // Home or an overlay took the focus: no dock, no focus look, the music and
                         // the picture go on.
@@ -542,7 +542,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .and_then(|v| v.parse::<f32>().ok())
             {
                 idle = idle::Idle::new(at - Duration::from_secs_f32(secs));
-                idle.update(at, view.playing);
+                idle.update(at, idle::Kind::of(&view));
             }
             // A still frame has no history: draw the dock once earlier, so its focus and press
             // tweens have run their course by the frame that is saved (the scene redraws over it).
@@ -865,7 +865,7 @@ fn draw_scene(
     now: Instant,
     react: &react::Reaction,
 ) {
-    let look = idle.look(now, view.playing);
+    let look = idle.look(now, idle::Kind::of(view));
     // The idle dimmer is a veil inside every draw of the scene (and in the room pass before its
     // dither), not a black fill over the finished frame, which would round the frame again.
     renderer.set_veil(look.overlay(stage.level(now).dim));
@@ -909,7 +909,7 @@ fn draw_layer_dimmer(
     if layer_dim <= 0.0 {
         return;
     }
-    let look = idle.look(now, view.playing);
+    let look = idle.look(now, idle::Kind::of(view));
     let alpha = idle::extra_overlay(layer_dim, &look, stage.level(now).dim);
     if alpha > 0.0 {
         let full = draw::Rect {
