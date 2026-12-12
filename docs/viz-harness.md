@@ -114,3 +114,11 @@ and 100 %. On music no variant gets the phase within 60 ms: the median error is 
 most 58 % of the beats are within 100 ms. The onsets cluster on the strong hits, which are not
 always the beat, and a longer window or the low band alone do not fix that. A looser cap helps the
 drum solo only (phase 44 ms, 54 % within 50 ms).
+
+The flux variants (`TAKT_DUMP_FLUX=1` adds the per-hop flux of the three bands to the dump, a fourth
+argument of `tempo.js` reads it) take the tempo and the phase from the continuous onset-strength
+curve (the band flux minus its 0.5 s moving average) instead of the peak-picked onsets. That is the
+variant that works: on the drum solo, flux over all bands and 16 s gives a phase median of 9 ms with
+91 % of the beats within 50 ms and a jitter of 13 ms; on a 111 BPM track 15 to 21 ms, 94 % within 50
+ms and a jitter of 15 to 27 ms; a click track 1 ms. A 100 BPM track (phase 85 to 132 ms) and a 176
+BPM track (tempo 0 %) still fail.
