@@ -361,6 +361,11 @@ mod tests {
             early > 100.0 / 700.0,
             "expo: most of the way early: {early}"
         );
+        // Progress is the time over 700 ms: halfway through the time is Expo's value at 0.5, short of
+        // the end (a product instead of the quotient would be at 1.0 from the first millisecond).
+        assert_eq!(flight(350.0), Curve::Expo.at(0.5));
+        assert!(flight(350.0) < 0.99, "{}", flight(350.0));
+        assert_eq!(flight(100.0), Curve::Expo.at(100.0 / 700.0));
         let mut last = 0.0;
         for ms in 0..=700 {
             let p = flight(ms as f32);
