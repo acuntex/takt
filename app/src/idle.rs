@@ -76,6 +76,8 @@ pub struct Look {
     pub dim: f32,
     /// 1 at rest, 0 when idle: the progress line and the dock.
     pub chrome: f32,
+    /// The text's opacity: 1 at rest, 0 when idle (the cover, the figure and a caption stay).
+    pub text: f32,
     /// The cover's luminance: 1 at rest, 0.85 while a playing screen idles, down to 0.70 after
     /// 30 minutes (it never dims the screen, so nothing static stays bright).
     pub cover_lum: f32,
@@ -89,6 +91,7 @@ impl Look {
         alpha: 1.0,
         dim: 0.0,
         chrome: 1.0,
+        text: 1.0,
         cover_lum: 1.0,
     };
 
@@ -110,6 +113,7 @@ impl Look {
             alpha: mix(self.alpha, to.alpha),
             dim: mix(self.dim, to.dim),
             chrome: mix(self.chrome, to.chrome),
+            text: mix(self.text, to.text),
             cover_lum: mix(self.cover_lum, to.cover_lum),
         }
     }
@@ -312,6 +316,7 @@ impl Idle {
             alpha: 1.0,
             dim,
             chrome: 1.0 - shrink,
+            text: 1.0 - shrink,
             cover_lum,
         }
     }
@@ -421,6 +426,27 @@ mod tests {
         // Not stepped yet: the block sits where the path is nearest to rest.
         assert!(look.dx.hypot(look.dy) < 15.0, "{} {}", look.dx, look.dy);
         assert_eq!(look.alpha, 1.0);
+    }
+
+    #[test]
+    fn the_text_fades_out_over_600_ms_with_the_shrink_and_returns_on_input() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        assert_eq!(idle.look(s(t0, 15.0), Kind::Paused).text, 1.0);
+        let mid = idle.look(s(t0, 15.3), Kind::Paused).text;
+        assert!((mid - (1.0 - OUT.at(300.0 / 600.0))).abs() < 1e-3, "{mid}");
+        assert!(
+            idle.look(s(t0, 15.7), Kind::Paused).text < 0.01,
+            "gone after 600 ms"
+        );
+        assert!(idle.touch(s(t0, 20.0), Kind::Paused));
+        let back = idle.look(s(t0, 20.6), Kind::Paused).text;
+        assert!(
+            back > 0.99,
+            "text is back once the look has returned: {back}"
+        );
+        assert_eq!(Look::REST.text, 1.0);
     }
 
     #[test]
