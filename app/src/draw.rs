@@ -49,8 +49,7 @@ uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
   vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
-  float r = min(length(d), 1.0);
-  float a = r < 0.55 ? 0.25 * r / 0.55 : 0.25 + 0.45 * (r - 0.55) / 0.45;
+  float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
   c *= (1.0 - a * shade.x) * (1.0 - shade.y);
   float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   gl_FragColor = vec4(c + (n - 0.5) / 255.0, shade.z);
