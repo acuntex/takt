@@ -34,7 +34,7 @@ use axum::Router;
 use config::Config;
 use foreground::ForegroundCache;
 use futures_util::StreamExt;
-use http::{router, HttpState, PinStore};
+use http::{router, serve, HttpState, PinStore};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use state::{AppState, PlaybackState, SharedAppState, ThemeColors};
@@ -1092,4 +1092,146 @@ fn generated_pin_is_four_digits_and_persisted_with_owner_only_permissions() {
             & 0o777,
         0o600
     );
+}
+
+async fn post_transport(fixture: &Fixture, body: Value) -> Response {
+    send(
+        &fixture.router,
+        request("POST", "/api/transport", Some(body)),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn pause_and_both_seeks_reach_the_playback_task_with_their_target() {
+    let mut fixture = fixture();
+    for body in [
+        json!({"pin": TEST_PIN, "cmd": "pause"}),
+        json!({"pin": TEST_PIN, "cmd": "next"}),
+        json!({"pin": TEST_PIN, "cmd": "seek", "position_ms": 90_500}),
+        json!({"pin": TEST_PIN, "cmd": "seek_relative", "offset_ms": -15_000}),
+        json!({"pin": TEST_PIN, "cmd": "seek_relative", "offset_ms": 30_000}),
+    ] {
+        assert_eq!(
+            post_transport(&fixture, body).await.status(),
+            StatusCode::OK
+        );
+    }
+    for expected in [
+        "pause",
+        "next",
+        "seek:90500",
+        "seek_rel:-15000",
+        "seek_rel:30000",
+    ] {
+        let got = tokio::time::timeout(Duration::from_secs(2), fixture.commands.recv())
+            .await
+            .expect("the command reached the playback task");
+        assert_eq!(got.as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_seek_without_its_target_is_a_bad_request_and_sends_nothing() {
+    let mut fixture = fixture();
+    for body in [
+        json!({"pin": TEST_PIN, "cmd": "seek"}),
+        json!({"pin": TEST_PIN, "cmd": "seek", "offset_ms": 5}),
+        json!({"pin": TEST_PIN, "cmd": "seek_relative"}),
+        json!({"pin": TEST_PIN, "cmd": "seek_relative", "position_ms": 5}),
+    ] {
+        let response = post_transport(&fixture, body.clone()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(
+        fixture.commands.try_recv().is_err(),
+        "nothing was dispatched"
+    );
+}
+
+#[tokio::test]
+async fn only_a_server_or_a_name_change_asks_for_a_restart() {
+    let fixture = fixture();
+    for (body, restart) in [
+        (json!({"server": "music.example:8927"}), true),
+        (json!({"player_name": "Kitchen"}), true),
+        (json!({"output_delay_ms": 120}), false),
+        (
+            json!({"server": "music.example:8927", "player_name": "Kitchen"}),
+            true,
+        ),
+    ] {
+        let mut body = body;
+        body["pin"] = json!(TEST_PIN);
+        let response = send(
+            &fixture.router,
+            request("POST", "/api/config", Some(body.clone())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+        assert_eq!(
+            json_body(response).await["restart_required"],
+            restart,
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_status_comes_again_every_twenty_ticks() {
+    let fixture = fixture();
+    let response = send(&fixture.router, request("GET", "/events", None)).await;
+    let mut body = response.into_body().into_data_stream();
+    let mut statuses = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while statuses < 2 {
+        let frame = tokio::time::timeout_at(deadline, body.next())
+            .await
+            .expect("a second status frame within 4 s (20 ticks of 50 ms are 1 s)")
+            .expect("SSE stream ended")
+            .expect("SSE frame error");
+        let frame = String::from_utf8(frame.to_vec()).expect("UTF-8 SSE frame");
+        if frame.contains("\"state\"") {
+            statuses += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn serve_answers_requests_on_the_listener_it_was_given() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let temp_dir = TempDir::new("serve");
+    let config_path = temp_dir.path().join("config.json");
+    let config = Config::load(&config_path).expect("load test config");
+    let shared_state = Arc::new(RwLock::new(AppState::new(&config)));
+    let (command_sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+    let state = HttpState::new(
+        shared_state,
+        &config_path,
+        PinStore::new(TEST_PIN),
+        command_sender,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(serve(listener, state));
+
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    stream
+        .write_all(b"GET /api/status HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("send");
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut reply))
+        .await
+        .expect("reply in time")
+        .expect("read");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.contains("\"state\""), "{reply}");
+    assert!(!server.is_finished(), "the server keeps running");
+    server.abort();
 }
