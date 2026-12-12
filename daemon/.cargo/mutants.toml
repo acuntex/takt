@@ -40,4 +40,16 @@ exclude_re = [
   # frames a second, so deleting the explicit field changes nothing today; it pins the rate against a
   # later change of that default, and `the_daemon_asks_the_server_for_30_frames_a_second` guards it.
   '^src/viz\.rs:\d+:\d+: delete field rate_max from struct syncspin_client::VisualizerConfig expression in request',
+  # `failures > 1` against `>= 1`: a count of 1 is already logged by the first branch, and a count of 0
+  # is no multiple of the interval, so both give the same answer for every input.
+  '^src/luna/audio\.rs:\d+:\d+: replace > with >= in should_log_poll_failure',
+  # `AudioState::set_playing` is a no-op kept for the `TvControl` seam, so the wrapper that calls it has
+  # no effect either way.
+  '^src/luna/audio\.rs:\d+:\d+: replace Audio<B>::set_playing with \(\)',
+  # What is left in the Luna worker needs the TV's LS2 and glib libraries, loaded with `dlopen` on the
+  # device: `init` loads them, the free `set_muted` calls into them, and the `source == 0` and pending
+  # counter lines of the `schedule_*` functions run only after a timer source was really created.
+  # Everything around them is tested with the fake worker and the unset library handle.
+  '^src/luna/mod\.rs:\d+:\d+: replace (init|set_muted) (->|with) ',
+  '^src/luna/mod\.rs:\d+:\d+: (replace|delete) .* in (init|schedule_\w+)$',
 ]
