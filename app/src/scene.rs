@@ -562,6 +562,12 @@ impl Scene {
 
     /// The cover and what is drawn on a sleeve, moved and scaled as one about the cover's centre.
     pub fn cover(&self, renderer: &Renderer, pose: Pose, level: Level) {
+        self.cover_tilted(renderer, pose, level, 0.0);
+    }
+
+    /// The cover and its extras, turned clockwise by `tilt` degrees about the bottom centre of the
+    /// cover: it rocks on its base. The shadow stays where it is.
+    pub fn cover_tilted(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32) {
         let pivot = (COVER_X + COVER / 2.0, COVER_Y + COVER / 2.0);
         let alpha = level.cover * pose.alpha;
         if alpha <= 0.0 {
@@ -574,7 +580,16 @@ impl Scene {
                 w: part.rect.w * pose.scale,
                 h: part.rect.h * pose.scale,
             };
-            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, alpha]);
+            let tint = [1.0, 1.0, 1.0, alpha];
+            if tilt == 0.0 {
+                renderer.draw(&part.texture, rect, tint);
+            } else {
+                let base = (
+                    pivot.0 + pose.dx,
+                    pivot.1 + (COVER_Y + COVER - pivot.1) * pose.scale + pose.dy,
+                );
+                renderer.draw_tilted(&part.texture, rect, (base, tilt), tint);
+            }
         }
     }
 
@@ -972,7 +987,7 @@ impl Stage {
                     scale: 1.0 + NOD_SCALE * react.nod,
                     ..Pose::REST
                 };
-                scene.cover(renderer, nod, level);
+                scene.cover_tilted(renderer, nod, level, react.sway);
                 match &self.word {
                     Some((old, fade)) => {
                         let f = fade.value(now);

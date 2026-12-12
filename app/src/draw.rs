@@ -35,6 +35,19 @@ const FRAGMENT: &CStr = c"precision mediump float; varying vec2 v;
 uniform sampler2D image; uniform vec4 tint;
 void main() { gl_FragColor = texture2D(image, v) * tint; }";
 
+/// A picture turned about a point: like `FRAGMENT`, with the rectangle's own edge faded over a
+/// pixel in the picture's local coordinates (`v` runs past 0 and 1 in the quad's padding), so a
+/// turned edge is not jagged. Only the alpha takes the coverage: the blend multiplies the colour
+/// by it already. `half` is half the rectangle's size in pixels.
+const TILT: &CStr = c"precision mediump float; varying vec2 v;
+uniform sampler2D image; uniform vec4 tint; uniform vec2 extent;
+void main() {
+  vec2 q = abs((v - 0.5) * 2.0 * extent) - extent;
+  float inside = clamp(0.5 - max(q.x, q.y), 0.0, 1.0);
+  vec4 c = texture2D(image, clamp(v, 0.0, 1.0)) * tint;
+  gl_FragColor = vec4(c.rgb, c.a * inside);
+}";
+
 /// The room in one pass: the picture, the tint, the vignette and the dim, then a fixed noise of
 /// plus or minus one level (triangular, from two decorrelated noises, so that its power does not
 /// pulse with the level), so that no gradient steps in whole levels. The noise is a function
@@ -147,6 +160,7 @@ pub struct Renderer {
     program: u32,
     tint: c_int,
     room: RoomProgram,
+    tilt: TiltProgram,
     white: Texture,
     block: std::cell::Cell<Option<Block>>,
 }
@@ -155,7 +169,13 @@ impl Renderer {
     /// Needs a current GL context; it and every texture stay on this thread.
     pub fn new(gl: Gl) -> Result<Self, String> {
         // SAFETY: the caller made a context current; all pointers are live for their call.
-        let (program, tint, room) = unsafe {
+        let (program, tint, room, tilt) = unsafe {
+            let tilt_program = link(&gl, TILT)?;
+            let tilt = TiltProgram {
+                id: tilt_program,
+                tint: (gl.glGetUniformLocation)(tilt_program, c"tint".as_ptr()),
+                half: (gl.glGetUniformLocation)(tilt_program, c"extent".as_ptr()),
+            };
             let room_program = link(&gl, ROOM)?;
             let room = RoomProgram {
                 id: room_program,
@@ -180,6 +200,7 @@ impl Renderer {
                 program,
                 (gl.glGetUniformLocation)(program, c"tint".as_ptr()),
                 room,
+                tilt,
             )
         };
         let white = upload(
@@ -196,6 +217,7 @@ impl Renderer {
             program,
             tint,
             room,
+            tilt,
             white,
             block: std::cell::Cell::new(None),
         })
@@ -238,6 +260,52 @@ impl Renderer {
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
             (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
             (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    /// Like `draw`, with the picture turned clockwise by `degrees` about `pivot` (screen pixels).
+    pub fn draw_tilted(
+        &self,
+        texture: &Texture,
+        rect: Rect,
+        (pivot, degrees): ((f32, f32), f32),
+        [r, g, b, a]: [f32; 4],
+    ) {
+        let keep = 1.0 - self.veil.get();
+        let (r, g, b) = (r * keep, g * keep, b * keep);
+        let (rect, pivot, a) = match self.block.get() {
+            Some(block) => {
+                let at = block.apply(Rect {
+                    x: pivot.0,
+                    y: pivot.1,
+                    w: 0.0,
+                    h: 0.0,
+                });
+                (block.apply(rect), (at.x, at.y), a * block.alpha)
+            }
+            None => (rect, pivot, a),
+        };
+        let quad = crate::tilt::quad(rect, pivot, degrees, crate::tilt::PAD);
+        let mut corners = [0.0_f32; 16];
+        for (i, [x, y, u, v]) in quad.into_iter().enumerate() {
+            corners[i * 4] = x / (WIDTH as f32 / 2.0) - 1.0;
+            corners[i * 4 + 1] = 1.0 - y / (HEIGHT as f32 / 2.0);
+            corners[i * 4 + 2] = u;
+            corners[i * 4 + 3] = v;
+        }
+        let stride = 4 * std::mem::size_of::<f32>() as c_int;
+        // SAFETY: `corners` lives until glDrawArrays has read it; the other program is put back.
+        unsafe {
+            (self.gl.glUseProgram)(self.tilt.id);
+            (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
+            (self.gl.glUniform4f)(self.tilt.tint, r, g, b, a);
+            (self.gl.glUniform2f)(self.tilt.half, rect.w / 2.0, rect.h / 2.0);
+            let position: *const c_void = corners.as_ptr().cast();
+            let uv: *const c_void = corners[2..].as_ptr().cast();
+            (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
+            (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
+            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.glUseProgram)(self.program);
         }
     }
 
@@ -326,6 +394,12 @@ impl Renderer {
 /// Two black dims one over the other: what remains of the light after both.
 fn combined_dim(own: f32, veil: f32) -> f32 {
     1.0 - (1.0 - own) * (1.0 - veil)
+}
+
+struct TiltProgram {
+    id: u32,
+    tint: c_int,
+    half: c_int,
 }
 
 struct RoomProgram {

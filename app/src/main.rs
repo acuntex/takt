@@ -30,6 +30,7 @@ mod shadow;
 mod shapes;
 mod status;
 mod text;
+mod tilt;
 mod viz;
 mod volume;
 mod volume_draw;
