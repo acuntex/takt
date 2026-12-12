@@ -22,6 +22,7 @@ mod scene;
 mod screen;
 mod settings;
 mod settings_draw;
+mod shadow;
 mod shapes;
 mod status;
 mod text;
@@ -69,6 +70,8 @@ const SDL_GL_GREEN_SIZE: i32 = 1;
 const SDL_GL_BLUE_SIZE: i32 = 2;
 const SDL_GL_ALPHA_SIZE: i32 = 3;
 const GL_RED_BITS: u32 = 0x0D52;
+const GL_RENDERER: u32 = 0x1F01;
+const GL_EXTENSIONS: u32 = 0x1F03;
 const SDL_GL_CONTEXT_MAJOR_VERSION: i32 = 17;
 const SDL_GL_CONTEXT_MINOR_VERSION: i32 = 18;
 const SDL_GL_CONTEXT_PROFILE_MASK: i32 = 21;
@@ -87,6 +90,32 @@ fn log_line(line: &str) {
         use std::io::Write;
         let _ = writeln!(file, "{line}");
     }
+}
+
+fn gl_string(gl: &ffi::Gl, name: u32) -> String {
+    // SAFETY: glGetString returns null or a NUL-terminated string that lives as long as the context.
+    unsafe {
+        let text = (gl.glGetString)(name);
+        if text.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(text)
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+}
+
+/// The GPU's name and whether it can hold a texture in more than 8 bits per channel, as a log
+/// line: that decides whether the room could be computed on the GPU alone.
+fn gpu_report(renderer: &str, extensions: &str) -> String {
+    let has = |name: &str| extensions.split_whitespace().any(|e| e == name);
+    format!(
+        "GPU {renderer}: half-float textures {}, float textures {}, half-float render target {}",
+        has("GL_OES_texture_half_float"),
+        has("GL_OES_texture_float"),
+        has("GL_EXT_color_buffer_half_float"),
+    )
 }
 
 /// The colour depth of the window as a log line; fewer than 8 bits per colour is a warning, since
@@ -167,6 +196,10 @@ fn run() -> Result<(), String> {
             (gl.glGetIntegerv)(GL_RED_BITS + i as u32, slot);
         }
         log_line(&colour_report(bits));
+        log_line(&gpu_report(
+            &gl_string(&gl, GL_RENDERER),
+            &gl_string(&gl, GL_EXTENSIONS),
+        ));
         window
     };
 
@@ -180,6 +213,11 @@ fn run() -> Result<(), String> {
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
     let renderer = Renderer::new(gl)?;
+    // A flat test pattern instead of the screen, to judge the display chain: the env var, or on
+    // the TV (where an app gets no environment) the existence of this file.
+    let gradient = std::env::var_os("TAKT_GRADIENT_TEST").is_some()
+        || std::path::Path::new("/tmp/takt-gradient-test").exists();
+    let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
@@ -577,6 +615,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at,
             )?;
+            if let Some(strip) = &gradient_art {
+                draw_gradient_test(&renderer, strip);
+            }
             return pixels::save_png(&renderer.read_frame(), path);
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
@@ -639,6 +680,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             settings.dim(started),
             started,
         );
+        if let Some(strip) = &gradient_art {
+            draw_gradient_test(&renderer, strip);
+        }
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
@@ -874,6 +918,33 @@ fn draw_dock(
     )
 }
 
+/// The test pattern: the same dark gradient (#0b0d12 to #17161c) over the top half through the
+/// room's dithered pass and over the bottom half plainly, so the two show what the dither does.
+fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
+    renderer.room(
+        strip,
+        draw::RoomLook {
+            tint: [0.0; 3],
+            tint_amount: 0.0,
+            vignette: 0.0,
+            dim: 0.0,
+            alpha: 1.0,
+            shadow: 0.0,
+            shadow_box: [0.0, 0.0, 1.0, 1.0],
+        },
+    );
+    renderer.draw(
+        strip,
+        draw::Rect {
+            x: 0.0,
+            y: draw::HEIGHT as f32 / 2.0,
+            w: draw::WIDTH as f32,
+            h: draw::HEIGHT as f32 / 2.0,
+        },
+        [1.0; 4],
+    );
+}
+
 /// Opens the dock with the focus on `focus` for a screenshot.
 fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Instant) {
     // A stray pointer event at start may have raised it already: start from a hidden dock.
@@ -895,6 +966,20 @@ fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Inst
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gpu_report_names_the_float_texture_extensions_it_finds() {
+        let line = gpu_report(
+            "Mali-G71",
+            "GL_OES_texture_float GL_OES_texture_half_float GL_EXT_color_buffer_half_float",
+        );
+        assert_eq!(
+            line,
+            "GPU Mali-G71: half-float textures true, float textures true, half-float render target true"
+        );
+        assert!(gpu_report("x", "GL_OES_texture_half_float_linear")
+            .contains("half-float textures false"));
+    }
 
     #[test]
     fn eight_bits_per_colour_are_reported_plainly_and_fewer_as_a_warning() {

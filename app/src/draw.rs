@@ -35,6 +35,32 @@ const FRAGMENT: &CStr = c"precision mediump float; varying vec2 v;
 uniform sampler2D image; uniform vec4 tint;
 void main() { gl_FragColor = texture2D(image, v) * tint; }";
 
+/// The room in one pass: the picture, the tint, the vignette and the dim, then a fixed noise of
+/// plus or minus one level (triangular, from two decorrelated noises, so that its power does not
+/// pulse with the level), so that no gradient steps in whole levels. The noise is a function
+/// of the pixel only: it never moves, so nothing shimmers. `shade` is the vignette strength, the
+/// dim and the alpha of the whole pass. The vignette is `art::vignette_alpha`.
+const ROOM: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v;
+uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
+uniform vec4 box; uniform float depth;
+void main() {
+  vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
+  vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
+  float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
+  c *= (1.0 - a * shade.x) * (1.0 - shade.y);
+  vec2 s = (v - box.xy) / box.zw;
+  vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
+  c *= 1.0 - depth * e.x * e.y;
+  float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
+  gl_FragColor = vec4(c + (n1 + n2 - 1.0) / 255.0, shade.z);
+}";
+
 /// A rectangle in screen pixels, from the top left.
 #[derive(Debug, Clone, Copy)]
 pub struct Rect {
@@ -94,9 +120,29 @@ impl Block {
     }
 }
 
+/// How the room is composed; see [`ROOM`].
+#[derive(Debug, Clone, Copy)]
+pub struct RoomLook {
+    /// This colour is mixed over the picture by `tint_amount`.
+    pub tint: [f32; 3],
+    pub tint_amount: f32,
+    /// 0 or 1: whether the vignette darkens.
+    pub vignette: f32,
+    /// A black dim over the whole room, 0 to 1.
+    pub dim: f32,
+    /// The alpha of the whole pass.
+    pub alpha: f32,
+    /// How much of the cover's shadow lies on the room, 0 to 1 (see `shadow`).
+    pub shadow: f32,
+    /// Where the shadow's box lies in uv (left, top, width, height), see `shadow::placed`.
+    pub shadow_box: [f32; 4],
+}
+
 pub struct Renderer {
     gl: Gl,
+    program: u32,
     tint: c_int,
+    room: RoomProgram,
     white: Texture,
     block: std::cell::Cell<Option<Block>>,
 }
@@ -105,21 +151,16 @@ impl Renderer {
     /// Needs a current GL context; it and every texture stay on this thread.
     pub fn new(gl: Gl) -> Result<Self, String> {
         // SAFETY: the caller made a context current; all pointers are live for their call.
-        let tint = unsafe {
-            let program = (gl.glCreateProgram)();
-            (gl.glAttachShader)(program, shader(&gl, GL_VERTEX_SHADER, VERTEX)?);
-            (gl.glAttachShader)(program, shader(&gl, GL_FRAGMENT_SHADER, FRAGMENT)?);
-            (gl.glBindAttribLocation)(program, 0, c"position".as_ptr());
-            (gl.glBindAttribLocation)(program, 1, c"uv".as_ptr());
-            (gl.glLinkProgram)(program);
-            let mut linked = 0;
-            (gl.glGetProgramiv)(program, GL_LINK_STATUS, &mut linked);
-            if linked == 0 {
-                let mut log = [0 as c_char; 512];
-                (gl.glGetProgramInfoLog)(program, 512, std::ptr::null_mut(), log.as_mut_ptr());
-                let log = CStr::from_ptr(log.as_ptr()).to_string_lossy();
-                return Err(format!("shader link: {log}"));
-            }
+        let (program, tint, room) = unsafe {
+            let room_program = link(&gl, ROOM)?;
+            let room = RoomProgram {
+                id: room_program,
+                mixc: (gl.glGetUniformLocation)(room_program, c"mixc".as_ptr()),
+                shade: (gl.glGetUniformLocation)(room_program, c"shade".as_ptr()),
+                shadow_box: (gl.glGetUniformLocation)(room_program, c"box".as_ptr()),
+                depth: (gl.glGetUniformLocation)(room_program, c"depth".as_ptr()),
+            };
+            let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
             (gl.glEnableVertexAttribArray)(0);
             (gl.glEnableVertexAttribArray)(1);
@@ -131,7 +172,11 @@ impl Renderer {
                 GL_ONE,
                 GL_ONE_MINUS_SRC_ALPHA,
             );
-            (gl.glGetUniformLocation)(program, c"tint".as_ptr())
+            (
+                program,
+                (gl.glGetUniformLocation)(program, c"tint".as_ptr()),
+                room,
+            )
         };
         let white = upload(
             &gl,
@@ -143,7 +188,9 @@ impl Renderer {
         );
         Ok(Self {
             gl,
+            program,
             tint,
+            room,
             white,
             block: std::cell::Cell::new(None),
         })
@@ -182,6 +229,54 @@ impl Renderer {
         }
     }
 
+    /// Draws the room over the whole frame in one pass from `texture`.
+    pub fn room(&self, texture: &Texture, look: RoomLook) {
+        let (rect, alpha) = match self.block.get() {
+            Some(block) => (
+                block.apply(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: WIDTH as f32,
+                    h: HEIGHT as f32,
+                }),
+                look.alpha * block.alpha,
+            ),
+            None => (
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: WIDTH as f32,
+                    h: HEIGHT as f32,
+                },
+                look.alpha,
+            ),
+        };
+        let corners = vertices(rect);
+        let stride = 4 * std::mem::size_of::<f32>() as c_int;
+        let [r, g, b] = look.tint;
+        // SAFETY: `corners` lives until glDrawArrays has read it; the other program is put back.
+        unsafe {
+            (self.gl.glUseProgram)(self.room.id);
+            (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
+            (self.gl.glUniform4f)(self.room.mixc, r, g, b, look.tint_amount);
+            (self.gl.glUniform3f)(self.room.shade, look.vignette, look.dim, alpha);
+            let [bx, by, bw, bh] = look.shadow_box;
+            (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
+            (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
+            let position: *const c_void = corners.as_ptr().cast();
+            let uv: *const c_void = corners[2..].as_ptr().cast();
+            (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
+            (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
+            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.glUseProgram)(self.program);
+        }
+    }
+
+    /// The 1 x 1 white picture, for a room that is only a colour.
+    pub fn white(&self) -> &Texture {
+        &self.white
+    }
+
     /// Transforms everything drawn from now on, until `None`.
     pub fn set_block(&self, block: Option<Block>) {
         self.block.set(block);
@@ -213,6 +308,36 @@ impl Renderer {
         pixels::flip(&mut frame);
         frame
     }
+}
+
+struct RoomProgram {
+    id: u32,
+    mixc: c_int,
+    shade: c_int,
+    shadow_box: c_int,
+    depth: c_int,
+}
+
+/// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.
+///
+/// # Safety
+/// Needs a current GL context.
+unsafe fn link(gl: &Gl, fragment: &CStr) -> Result<u32, String> {
+    let program = (gl.glCreateProgram)();
+    (gl.glAttachShader)(program, shader(gl, GL_VERTEX_SHADER, VERTEX)?);
+    (gl.glAttachShader)(program, shader(gl, GL_FRAGMENT_SHADER, fragment)?);
+    (gl.glBindAttribLocation)(program, 0, c"position".as_ptr());
+    (gl.glBindAttribLocation)(program, 1, c"uv".as_ptr());
+    (gl.glLinkProgram)(program);
+    let mut linked = 0;
+    (gl.glGetProgramiv)(program, GL_LINK_STATUS, &mut linked);
+    if linked == 0 {
+        let mut log = [0 as c_char; 512];
+        (gl.glGetProgramInfoLog)(program, 512, std::ptr::null_mut(), log.as_mut_ptr());
+        let log = CStr::from_ptr(log.as_ptr()).to_string_lossy();
+        return Err(format!("shader link: {log}"));
+    }
+    Ok(program)
 }
 
 fn upload(gl: &Gl, image: &Rgba) -> Texture {

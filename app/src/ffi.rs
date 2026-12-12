@@ -74,6 +74,7 @@ api!(Gl, "libGLESv2.so.2",
     glClearColor(f32, f32, f32, f32);
     glClear(u32);
     glGetIntegerv(u32, *mut c_int);
+    glGetString(u32) -> *const c_char;
     glCreateShader(u32) -> u32;
     glShaderSource(u32, c_int, *const *const c_char, *const c_int);
     glCompileShader(u32);
@@ -87,6 +88,8 @@ api!(Gl, "libGLESv2.so.2",
     glGetProgramInfoLog(u32, c_int, *mut c_int, *mut c_char);
     glUseProgram(u32);
     glGetUniformLocation(u32, *const c_char) -> c_int;
+    glUniform1f(c_int, f32);
+    glUniform3f(c_int, f32, f32, f32);
     glUniform4f(c_int, f32, f32, f32, f32);
     glVertexAttribPointer(u32, c_int, u32, u8, c_int, *const c_void);
     glEnableVertexAttribArray(u32);
