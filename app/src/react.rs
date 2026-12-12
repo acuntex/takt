@@ -197,6 +197,9 @@ pub struct Engine {
     beats: Vec<Beat>,
     /// Beats received since the last clear, for the trace log only.
     beats_seen: u32,
+    /// Where the dot's walk and the cover's tilt were shown last: they may not move faster than
+    /// [`WALK_SPEED`] and [`TILT_SPEED`], whatever the sources do (a clear, a handover).
+    shown: Option<(f32, f32, Instant)>,
     ring: Option<(Instant, f32)>,
     /// The daemon's onsets that are not yet due, the ones that fired lately (time, strength) for
     /// the nod, how much they look like a pulse, and the last of each kind of effect.
@@ -243,6 +246,11 @@ pub struct Engine {
     beat_ramp: Tween,
 }
 
+/// The fastest the dot walks on its loop (segments per second; a beat at 120 BPM is two) and the
+/// fastest the cover tilts (degrees per second; the beats' own swing peaks near 10).
+const WALK_SPEED: f32 = 12.0;
+const TILT_SPEED: f32 = 20.0;
+
 /// Where the dot is between two walks on the four-segment loop, `g` of the way from `from` to
 /// `to`, taking the short way round: a plain mix would run the dot across the whole path when
 /// one of them has wrapped from 4 to 0.
@@ -258,6 +266,7 @@ impl Engine {
             pending: Vec::new(),
             beats: Vec::new(),
             beats_seen: 0,
+            shown: None,
             ring: None,
             onsets: Vec::new(),
             fired_onsets: Vec::new(),
@@ -506,7 +515,7 @@ impl Engine {
             peak * (t / 0.030).min(1.0) * (-t / 0.330).exp()
         });
         let on = (gain * 4.0).min(1.0);
-        Reaction {
+        let mut reaction = Reaction {
             nod: (nod * beat_ramp * gain + onset_nod * o_gain * o_set).clamp(-0.28, 1.0)
                 * self.settle.value(now),
             ring: ring * beat_ramp * gain,
@@ -536,7 +545,25 @@ impl Engine {
                     (crate::figure::pop(since, if lively { 1.45 } else { 1.30 }) - 1.0) * g * on
                 }),
             ring_peak: self.last_ring(beat_ramp, o_gain * o_set, pulse_beat).1,
-        }
+        };
+        // The dot and the tilt glide to what the sources say: a clear, the handover from the
+        // pulse to the server's beats or the first beat may move the target by a whole segment
+        // or a degree within one frame, which the eye sees as a jump.
+        let (walk, tilt) = match self.shown {
+            Some((walk, tilt, then)) => {
+                let dt = now.saturating_duration_since(then).as_secs_f32();
+                let d = (reaction.conduct - walk + 2.0).rem_euclid(4.0) - 2.0;
+                (
+                    (walk + d.clamp(-WALK_SPEED * dt, WALK_SPEED * dt)).rem_euclid(4.0),
+                    tilt + (reaction.sway - tilt).clamp(-TILT_SPEED * dt, TILT_SPEED * dt),
+                )
+            }
+            None => (reaction.conduct, reaction.sway),
+        };
+        self.shown = Some((walk, tilt, now));
+        reaction.conduct = walk;
+        reaction.sway = tilt;
+        reaction
     }
 
     /// How long ago the newest ring began (ms) and its strength: a beat's, scaled by the beat
@@ -1401,6 +1428,30 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_glides_the_dot_home_instead_of_snapping_it_there() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push((0..40).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut ms = 4_000;
+        let mut walk = 0.0;
+        while ms < 9_200 {
+            walk = engine.step(at(t0, ms), true, false).conduct;
+            ms += 16;
+        }
+        assert!(walk > 1.0, "the dot is on its way: {walk}");
+        engine.clear(at(t0, ms));
+        let mut worst = 0.0f32;
+        for _ in 0..30 {
+            ms += 16;
+            let now = engine.step(at(t0, ms), true, false).conduct;
+            worst = worst.max((now - walk).abs().min(4.0 - (now - walk).abs()));
+            walk = now;
+        }
+        assert!(worst <= 12.0 * 0.017, "stepped {worst} in one frame");
+    }
+
+    #[test]
     fn the_crossfade_of_the_dots_walk_goes_the_short_way_round_the_loop() {
         // Half way between 3.9 and 0.1 on the four-segment loop is 0.0, not 2.0.
         let mid = blend_walk(3.9, 0.1, 0.5);
@@ -1507,7 +1558,7 @@ mod tests {
             0.0,
             "no beats: no sway"
         );
-        let s = sway_at(Intensity::Lively, &[5_500, 6_000, 6_500]);
+        let s = sway_at(Intensity::Lively, &[5_500, 6_040, 6_540]);
         // The 4th beat (5.5 s) is the one that enters: nothing yet; the 5th and on build 0.25 up.
         assert!(s[0].abs() < 0.02, "{s:?}");
         assert!(s[1].abs() > 0.1 && s[1].abs() < 0.25, "{s:?}");
