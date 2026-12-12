@@ -1299,3 +1299,117 @@ async fn auto_open_failure_does_not_stop_playback() {
         PlaybackState::Playing
     );
 }
+
+#[test]
+fn client_events_become_the_daemon_events_with_their_data() {
+    use std::time::Duration;
+    let cases = [
+        (
+            Event::Connected {
+                server_id: "server-1".to_owned(),
+                encrypted: true,
+            },
+            PlaybackEvent::Connected {
+                server_id: "server-1".to_owned(),
+                encrypted: true,
+            },
+        ),
+        (
+            Event::StreamEnd {
+                reason: StreamEndReason::RoleRemoved,
+            },
+            PlaybackEvent::StreamEnd {
+                reason: StreamEndReason::RoleRemoved,
+            },
+        ),
+        (
+            Event::StreamClear {
+                from_timestamp: Some(42),
+            },
+            PlaybackEvent::StreamClear {
+                from_timestamp: Some(42),
+            },
+        ),
+        (
+            Event::LateAudio {
+                late_by: Duration::from_millis(30),
+                dropped: 7,
+            },
+            PlaybackEvent::LateAudio {
+                late_by: Duration::from_millis(30),
+                dropped: 7,
+            },
+        ),
+        (
+            Event::State(syncspin_client::PlaybackState::default()),
+            PlaybackEvent::ControllerState,
+        ),
+        (
+            Event::Volume {
+                requested: 10,
+                applied: 100,
+                muted: Some(true),
+            },
+            PlaybackEvent::Volume { muted: Some(true) },
+        ),
+        (
+            Event::Volume {
+                requested: 10,
+                applied: 100,
+                muted: None,
+            },
+            PlaybackEvent::Volume { muted: None },
+        ),
+        (
+            Event::OutputDelay {
+                requested: 250,
+                applied: 200,
+            },
+            PlaybackEvent::OutputDelay {
+                requested: 250,
+                applied: 200,
+            },
+        ),
+        (
+            Event::Disconnected {
+                reason: "closed".to_owned(),
+                retry_in: Duration::from_secs(3),
+            },
+            PlaybackEvent::Disconnected {
+                reason: "closed".to_owned(),
+                retry_in: Duration::from_secs(3),
+            },
+        ),
+    ];
+    for (event, expected) in cases {
+        let shown = format!("{event:?}");
+        assert_eq!(PlaybackEvent::from(event), expected, "{shown}");
+    }
+}
+
+#[test]
+fn a_connection_makes_playback_idle() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(stream_start());
+    assert_eq!(
+        app.shared_state().read().expect("state lock").state,
+        PlaybackState::Playing
+    );
+
+    app.connection_established();
+
+    assert_eq!(
+        app.shared_state().read().expect("state lock").state,
+        PlaybackState::Idle
+    );
+}
+
+#[test]
+fn a_stream_start_ends_the_wait_for_a_seek() {
+    let (mut app, _tv) = test_app();
+    app.shared_state().write().expect("state lock").seeking = true;
+
+    app.handle_event(stream_start());
+
+    assert!(!app.shared_state().read().expect("state lock").seeking);
+}

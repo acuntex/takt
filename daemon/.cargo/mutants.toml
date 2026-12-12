@@ -17,4 +17,16 @@ exclude_re = [
   # `records.len() > MAX_RECORDS_PROBED` only chooses whether to log "n further record(s)"; the
   # records probed are the same either way.
   '^src/discovery\.rs:\d+:\d+: replace > with (==|>=) in resolve',
+  # The `StreamStart` arm of the event conversion needs a `syncspin_client::AudioFormat`, which only the
+  # client constructs (the type is non-exhaustive), so no hermetic test can build the event. The arm
+  # is a single unit variant.
+  '^src/app\.rs:\d+:\d+: delete match arm Event::StreamStart\{\.\.\} in <impl From<Event> for PlaybackEvent>::from',
+  # `previous != applied` only chooses whether to print the "output delay" log line.
+  '^src/app\.rs:\d+:\d+: replace != with == in App::handle_event',
+  # These run against a live client connection (`ControlHandle`, `EventStream`) or the sink, which the
+  # hermetic suite cannot create; their pure decisions (`handle_event`, `parse_transport`,
+  # `report_from_actions`, `next_backoff`) are tested on their own.
+  '^src/app\.rs:\d+:\d+: replace App::(run|run_connection|send_transport|push_external_volume|report_player_state) ',
+  # One log line per stream event.
+  '^src/app\.rs:\d+:\d+: replace App::log_stream_event with \(\)',
 ]
