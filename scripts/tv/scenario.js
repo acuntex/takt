@@ -76,10 +76,27 @@ const steps = {
   "restart-app": async () => {
     appLogFrom = Number(ssh("wc -l < /tmp/takt-app.log").trim()) || 0;
     const id = '{"id":"com.github.acuntex.takt"}';
+    // The pids of the running app: its command line holds the binary's path.
+    const pids = () =>
+      ssh(
+        'for p in /proc/[0-9]*; do c=$(tr "\\0" " " < $p/cmdline 2>/dev/null); case "$c" in /media/*/takt-app*) echo ${p#/proc/};; esac; done'
+      )
+        .split("\n")
+        .filter(Boolean);
+    const old = pids();
     ssh(`luna-send -n 1 -f luna://com.webos.applicationManager/closeByAppId '${id}'`);
-    await sleep(2);
+    for (let i = 0; i < 10 && pids().some((p) => old.includes(p)); i++) await sleep(1);
+    const left = pids().filter((p) => old.includes(p));
+    if (left.length) {
+      console.log(`  (the app did not close; killing ${left.join(" ")})`);
+      ssh(`kill -9 ${left.join(" ")}`);
+      await sleep(1);
+    }
     ssh(`luna-send -n 1 -f luna://com.webos.applicationManager/launch '${id}'`);
-    await sleep(8);
+    for (let i = 0; i < 15 && !pids().length; i++) await sleep(1);
+    await sleep(5);
+    const now = pids();
+    console.log(`  app pids ${old.join(",") || "-"} -> ${now.join(",") || "none"}`);
   },
   play: async (arg) => {
     ma("players/cmd/stop", { player_id: queue });
