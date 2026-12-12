@@ -140,6 +140,10 @@ pub struct RoomLook {
 
 pub struct Renderer {
     gl: Gl,
+    /// A black veil over everything drawn from now on, 0 to 1, applied inside each draw instead
+    /// of as a last black fill: the room's dither then comes after the veil, and no layer rounds
+    /// the frame to 8 bits one more time.
+    veil: std::cell::Cell<f32>,
     program: u32,
     tint: c_int,
     room: RoomProgram,
@@ -188,6 +192,7 @@ impl Renderer {
         );
         Ok(Self {
             gl,
+            veil: std::cell::Cell::new(0.0),
             program,
             tint,
             room,
@@ -209,8 +214,15 @@ impl Renderer {
         }
     }
 
+    /// Darkens everything drawn from now on by `veil` (0 to 1), until it is set back to 0.
+    pub fn set_veil(&self, veil: f32) {
+        self.veil.set(veil.clamp(0.0, 1.0));
+    }
+
     /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1).
     pub fn draw(&self, texture: &Texture, rect: Rect, [r, g, b, a]: [f32; 4]) {
+        let keep = 1.0 - self.veil.get();
+        let (r, g, b) = (r * keep, g * keep, b * keep);
         let (rect, a) = match self.block.get() {
             Some(block) => (block.apply(rect), a * block.alpha),
             None => (rect, a),
@@ -259,7 +271,8 @@ impl Renderer {
             (self.gl.glUseProgram)(self.room.id);
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
             (self.gl.glUniform4f)(self.room.mixc, r, g, b, look.tint_amount);
-            (self.gl.glUniform3f)(self.room.shade, look.vignette, look.dim, alpha);
+            let dim = combined_dim(look.dim, self.veil.get());
+            (self.gl.glUniform3f)(self.room.shade, look.vignette, dim, alpha);
             let [bx, by, bw, bh] = look.shadow_box;
             (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
             (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
@@ -308,6 +321,11 @@ impl Renderer {
         pixels::flip(&mut frame);
         frame
     }
+}
+
+/// Two black dims one over the other: what remains of the light after both.
+fn combined_dim(own: f32, veil: f32) -> f32 {
+    1.0 - (1.0 - own) * (1.0 - veil)
 }
 
 struct RoomProgram {
@@ -400,6 +418,15 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_dims_leave_what_the_two_leave() {
+        assert_eq!(combined_dim(0.0, 0.0), 0.0);
+        assert_eq!(combined_dim(0.5, 0.0), 0.5);
+        assert_eq!(combined_dim(0.0, 0.5), 0.5);
+        assert!((combined_dim(0.5, 0.5) - 0.75).abs() < 1e-6);
+        assert_eq!(combined_dim(1.0, 0.3), 1.0);
+    }
 
     #[test]
     fn a_block_scales_about_the_centre_moves_and_fades() {
