@@ -809,24 +809,24 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_passage_below_the_range_stops_the_beats_after_300_ms() {
+    fn a_quiet_passage_below_the_range_stops_the_beats_after_a_second() {
         let t0 = Instant::now();
         let mut engine = lively(t0);
         feed(&mut engine, t0, (0, 2_000), (0.63 * 65535.0) as u16, None);
-        // 0.35 is under 0.46 - 0.25 * 0.34 = 0.375: the music has fallen away, with no zero frame.
+        // 0.25 is under 0.46 - 0.25 * 0.34 = 0.375 (and stays under it while the range follows): the music has fallen away, with no zero frame.
         engine.push(vec![beat(t0, 2_600, false), beat(t0, 3_400, false)]);
         feed(
             &mut engine,
             t0,
             (2_010, 3_000),
-            (0.35 * 65535.0) as u16,
+            (0.25 * 65535.0) as u16,
             None,
         );
         let r = feed(
             &mut engine,
             t0,
             (3_010, 3_600),
-            (0.35 * 65535.0) as u16,
+            (0.25 * 65535.0) as u16,
             None,
         );
         assert!(
@@ -1262,17 +1262,18 @@ mod tests {
             frame(t0, 1_000, Data::Loudness(500)),
             beat(t0, 400, true),
             // The music has fallen silent: the tracker still dated two beats.
-            beat(t0, 1_700, false),
-            beat(t0, 2_200, false),
+            beat(t0, 2_400, false),
+            beat(t0, 2_900, false),
         ]);
         assert!(
             engine.step(at(t0, 430), true, false).ring > 0.5,
             "audible beat"
         );
-        // The quiet state needs 300 ms to settle (1_000 to 1_300).
+        // The quiet state needs a second to settle (from 1_000 on) and a step counts 100 ms at most;
+        // the two beats come after it.
         for ms in [
-            1_200, 1_300, 1_400, 1_500, 1_600, 1_660, 1_720, 1_730, 2_100, 2_160, 2_220, 2_230,
-            2_400,
+            1_300, 1_400, 1_500, 1_600, 1_700, 1_800, 1_900, 2_000, 2_100, 2_200, 2_300, 2_430,
+            2_490, 2_560, 2_930, 2_990, 3_100,
         ] {
             let r = engine.step(at(t0, ms), true, false);
             assert!(r.ring < 0.1, "{ms}: ring {}", r.ring);
