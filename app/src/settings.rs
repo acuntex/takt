@@ -11,6 +11,10 @@ use crate::event::Key;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     Pin,
+    /// The name row's button: Change, and Save while the name is being edited.
+    Name,
+    /// Cancel, next to Save while the name is being edited.
+    Cancel,
     Delay,
     /// The stepper's minus and plus buttons: pointer targets that act on the Delay row.
     Less,
@@ -21,6 +25,10 @@ pub enum Row {
 /// The delay moves in steps of this many milliseconds, within the protocol's own bound.
 const STEP_MS: u16 = 10;
 const MAX_DELAY_MS: u16 = 5000;
+/// The player name is capped at this many characters.
+const NAME_MAX: usize = 40;
+/// How long "Saved" shows under the name.
+const SAVED_NOTE: Duration = Duration::from_millis(2600);
 /// A step is posted this long after the last one, so a held key makes one request.
 const POST_AFTER: Duration = Duration::from_millis(300);
 /// A posted value that the daemon never reports (the request failed) stops holding the display.
@@ -38,10 +46,10 @@ const HANDOVER: Duration = Duration::from_millis(1500);
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// add the name, the delay, the beat reaction and About here.
-pub const FOCUS_ORDER: [Row; 3] = [Row::Pin, Row::Delay, Row::Done];
+pub const FOCUS_ORDER: [Row; 4] = [Row::Pin, Row::Name, Row::Delay, Row::Done];
 
 /// What a key asks the app to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
     Nothing,
     /// Fetch the PIN from the daemon (it answers on loopback only).
@@ -50,6 +58,12 @@ pub enum Act {
     Closed,
     /// Settings closed itself after 3 minutes without input: no dock, the screen goes idle.
     TimedOut,
+    /// Open the TV keyboard (the name edit began).
+    StartText,
+    /// Close the TV keyboard (the edit ended without saving).
+    StopText,
+    /// Save this trimmed, non-empty name through the daemon; the keyboard closes too.
+    SaveName(String),
 }
 
 #[derive(Default)]
@@ -68,6 +82,14 @@ pub struct Settings {
     sent: Option<(u16, Instant)>,
     /// When the last input came, for the layer's own dimming and timeout.
     last_input: Option<Instant>,
+    /// The player name the daemon reports.
+    name: String,
+    /// The name being typed, while the TV keyboard is open.
+    draft: Option<String>,
+    /// While editing: whether Cancel (not Save) has the focus.
+    cancel_focus: bool,
+    /// When the name was saved, for the note.
+    saved_at: Option<Instant>,
     dimmed: bool,
     dimmer: Option<Tween>,
     /// Until when the dimmer stays after a timeout, while idle takes over.
@@ -87,6 +109,15 @@ impl Settings {
     /// The pointer moved over a control (or off every control): it takes the focus.
     pub fn pointer_moved(&mut self, over: Option<Row>) {
         if let Some(row) = over.filter(|_| self.open) {
+            if self.draft.is_some() {
+                // While editing only Save and Cancel take the pointer.
+                match row {
+                    Row::Name => self.cancel_focus = false,
+                    Row::Cancel => self.cancel_focus = true,
+                    _ => {}
+                }
+                return;
+            }
             let row = if matches!(row, Row::Less | Row::More) {
                 Row::Delay
             } else {
@@ -100,7 +131,9 @@ impl Settings {
 
     pub fn pointer_pressed(&mut self, over: Option<Row>) {
         self.pointer_moved(over);
-        self.held = over.filter(|_| self.open);
+        let editing = self.draft.is_some();
+        self.held =
+            over.filter(|r| self.open && (!editing || matches!(r, Row::Name | Row::Cancel)));
     }
 
     /// The button went up: over the control it went down on, that control acts.
@@ -117,7 +150,7 @@ impl Settings {
         match over {
             Some(Row::Less) => self.step(-1, now),
             Some(Row::More) => self.step(1, now),
-            _ => return self.activate(),
+            _ => return self.activate(now),
         }
         Act::Nothing
     }
@@ -138,6 +171,10 @@ impl Settings {
 
     /// Time passing: dims after 60 s without input (a revealed PIN hides), closes after 3 min.
     pub fn update(&mut self, now: Instant) -> Act {
+        if self.open && self.draft.is_some() {
+            // The TV keyboard is open: both timers wait and start again when it closes.
+            self.last_input = Some(now);
+        }
         let Some(last) = self.last_input.filter(|_| self.open) else {
             return Act::Nothing;
         };
@@ -210,7 +247,90 @@ impl Settings {
     }
 
     pub fn focus(&self) -> Row {
-        FOCUS_ORDER[self.focus]
+        match (&self.draft, self.cancel_focus) {
+            (Some(_), true) => Row::Cancel,
+            (Some(_), false) => Row::Name,
+            (None, _) => FOCUS_ORDER[self.focus],
+        }
+    }
+
+    /// The name the daemon reports.
+    #[cfg(test)]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn sync_name(&mut self, name: &str) {
+        if self.name != name {
+            self.name = name.to_owned();
+        }
+    }
+
+    /// The name being typed, `None` when the keyboard is closed.
+    pub fn draft(&self) -> Option<&str> {
+        self.draft.as_deref()
+    }
+
+    /// Typed characters join the draft: control characters are dropped, 40 characters at most.
+    pub fn type_text(&mut self, text: &str) {
+        if let Some(draft) = &mut self.draft {
+            for c in text.chars().filter(|c| !c.is_control()) {
+                if draft.chars().count() < NAME_MAX {
+                    draft.push(c);
+                }
+            }
+        }
+    }
+
+    /// Whether the "Saved" note shows at `now`.
+    pub fn saved_note(&self, now: Instant) -> bool {
+        self.saved_at
+            .is_some_and(|at| now.saturating_duration_since(at) < SAVED_NOTE)
+    }
+
+    fn start_edit(&mut self) -> Act {
+        self.draft = Some(self.name.clone());
+        self.cancel_focus = false;
+        Act::StartText
+    }
+
+    fn cancel_edit(&mut self) -> Act {
+        self.draft = None;
+        self.cancel_focus = false;
+        Act::StopText
+    }
+
+    fn save_edit(&mut self, now: Instant) -> Act {
+        let name = self.draft.as_deref().unwrap_or_default().trim().to_owned();
+        if name.is_empty() {
+            return Act::Nothing;
+        }
+        self.draft = None;
+        self.cancel_focus = false;
+        self.saved_at = Some(now);
+        Act::SaveName(name)
+    }
+
+    fn edit_key(&mut self, key: Key, now: Instant) -> Act {
+        match key {
+            Key::Back => self.cancel_edit(),
+            Key::Left => {
+                self.cancel_focus = false;
+                Act::Nothing
+            }
+            Key::Right => {
+                self.cancel_focus = true;
+                Act::Nothing
+            }
+            Key::Ok => self.activate(now),
+            Key::Backspace => {
+                if let Some(draft) = &mut self.draft {
+                    draft.pop();
+                }
+                Act::Nothing
+            }
+            _ => Act::Nothing,
+        }
     }
 
     /// Opens the panel with the focus on the PIN button; the PIN starts hidden, the dimmer is off
@@ -229,6 +349,8 @@ impl Settings {
     fn close(&mut self) -> Act {
         self.open = false;
         self.held = None;
+        self.draft = None;
+        self.cancel_focus = false;
         self.revealed = false;
         self.pin = None;
         Act::Closed
@@ -259,6 +381,9 @@ impl Settings {
         if !self.open {
             return Act::Nothing;
         }
+        if self.draft.is_some() {
+            return self.edit_key(key, now);
+        }
         match key {
             Key::Back => self.close(),
             Key::Up => {
@@ -269,7 +394,7 @@ impl Settings {
                 self.focus = (self.focus + 1).min(FOCUS_ORDER.len() - 1);
                 Act::Nothing
             }
-            Key::Ok => self.activate(),
+            Key::Ok => self.activate(now),
             Key::Left | Key::Right if self.focus() == Row::Delay => {
                 self.step(if key == Key::Right { 1 } else { -1 }, now);
                 Act::Nothing
@@ -279,10 +404,17 @@ impl Settings {
     }
 
     /// What OK, or a click, does on the focused row.
-    fn activate(&mut self) -> Act {
+    fn activate(&mut self, now: Instant) -> Act {
+        if self.draft.is_some() {
+            return match self.focus() {
+                Row::Cancel => self.cancel_edit(),
+                _ => self.save_edit(now),
+            };
+        }
         match self.focus() {
             Row::Done => self.close(),
-            Row::Delay | Row::Less | Row::More => Act::Nothing,
+            Row::Name => self.start_edit(),
+            Row::Delay | Row::Less | Row::More | Row::Cancel => Act::Nothing,
             Row::Pin => {
                 self.revealed = !self.revealed;
                 if self.revealed && self.pin.is_none() {
@@ -318,13 +450,15 @@ mod tests {
         let mut s = open();
         s.key(Key::Up);
         assert_eq!(s.focus(), Row::Pin);
-        s.key(Key::Down);
-        s.key(Key::Down);
+        for _ in 0..3 {
+            s.key(Key::Down);
+        }
         assert_eq!(s.focus(), Row::Done);
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
-        s.key(Key::Up);
-        s.key(Key::Up);
+        for _ in 0..3 {
+            s.key(Key::Up);
+        }
         assert_eq!(s.focus(), Row::Pin);
     }
 
@@ -367,8 +501,9 @@ mod tests {
     fn done_closes_and_a_late_pin_after_closing_is_dropped() {
         let mut s = open();
         s.key(Key::Ok); // ReadPin requested
-        s.key(Key::Down);
-        s.key(Key::Down);
+        for _ in 0..3 {
+            s.key(Key::Down);
+        }
         assert_eq!(s.key(Key::Ok), Act::Closed);
         s.pin_read("9999".into());
         s.open(Instant::now());
@@ -414,17 +549,9 @@ mod tests {
         let mut s = open();
         s.sync_delay(reported, Instant::now());
         s.key(Key::Down);
+        s.key(Key::Down);
         assert_eq!(s.focus(), Row::Delay);
         s
-    }
-
-    #[test]
-    fn the_focus_walks_pin_delay_done() {
-        let mut s = open();
-        s.key(Key::Down);
-        assert_eq!(s.focus(), Row::Delay);
-        s.key(Key::Down);
-        assert_eq!(s.focus(), Row::Done);
     }
 
     #[test]
@@ -679,6 +806,204 @@ mod tests {
         s.open(secs(t0, 300));
         assert_eq!(s.dim(secs(t0, 300)), 0.0);
         assert_eq!(s.update(secs(t0, 350)), Act::Nothing);
+    }
+
+    fn named(name: &str) -> Settings {
+        let mut s = open();
+        s.sync_name(name);
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Name);
+        s
+    }
+
+    #[test]
+    fn the_focus_walks_pin_name_delay_done() {
+        let mut s = open();
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Name);
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Delay);
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Done);
+    }
+
+    #[test]
+    fn ok_on_the_name_starts_an_edit_with_the_name_as_the_draft() {
+        let mut s = named("Living Room");
+        assert_eq!(s.key(Key::Ok), Act::StartText);
+        assert_eq!(s.draft(), Some("Living Room"));
+        assert_eq!(s.focus(), Row::Name, "focus goes to Save");
+    }
+
+    #[test]
+    fn typing_appends_backspace_removes_and_the_draft_is_capped_at_40_characters() {
+        let mut s = named("Ab");
+        s.key(Key::Ok);
+        s.type_text("c\u{e4}");
+        assert_eq!(s.draft(), Some("Abc\u{e4}"));
+        s.key(Key::Backspace);
+        s.key(Key::Backspace);
+        assert_eq!(s.draft(), Some("Ab"));
+        s.type_text(&"x".repeat(60));
+        assert_eq!(s.draft().unwrap().chars().count(), 40);
+        s.type_text("\n\t\u{7f}");
+        assert_eq!(
+            s.draft().unwrap().chars().count(),
+            40,
+            "control characters are dropped"
+        );
+    }
+
+    #[test]
+    fn typing_without_an_edit_does_nothing() {
+        let mut s = named("Ab");
+        s.type_text("zz");
+        assert_eq!(s.draft(), None);
+        s.key(Key::Backspace);
+        assert_eq!(s.draft(), None);
+    }
+
+    #[test]
+    fn save_sends_the_trimmed_draft_and_is_inert_while_it_is_empty() {
+        let t0 = Instant::now();
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        for _ in 0..7 {
+            s.key(Key::Backspace);
+        }
+        assert_eq!(s.key_at(Key::Ok, t0), Act::Nothing, "empty: inert");
+        s.type_text("  Den  ");
+        assert_eq!(s.key_at(Key::Ok, t0), Act::SaveName("Den".into()));
+        assert_eq!(s.draft(), None, "the edit is over");
+        assert!(s.saved_note(at(t0, 2000)));
+        assert!(s.saved_note(at(t0, 2599)));
+        assert!(!s.saved_note(at(t0, 2600)), "the note lasts 2.6 s");
+    }
+
+    #[test]
+    fn a_name_of_only_spaces_is_empty() {
+        let mut s = named("");
+        s.key(Key::Ok);
+        s.type_text("   ");
+        assert_eq!(s.key(Key::Ok), Act::Nothing);
+    }
+
+    #[test]
+    fn back_cancels_the_edit_and_keeps_the_panel_open() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        s.type_text("x");
+        assert_eq!(s.key(Key::Back), Act::StopText);
+        assert_eq!(s.draft(), None);
+        assert!(s.is_open());
+        assert_eq!(s.focus(), Row::Name);
+        assert_eq!(
+            s.key(Key::Back),
+            Act::Closed,
+            "a second Back closes the panel"
+        );
+    }
+
+    #[test]
+    fn left_and_right_switch_between_save_and_cancel_and_ok_on_cancel_cancels() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        s.key(Key::Right);
+        assert_eq!(s.focus(), Row::Cancel);
+        s.key(Key::Left);
+        assert_eq!(s.focus(), Row::Name);
+        s.key(Key::Right);
+        assert_eq!(s.key(Key::Ok), Act::StopText);
+        assert_eq!(s.draft(), None);
+        assert_eq!(s.focus(), Row::Name);
+    }
+
+    #[test]
+    fn up_and_down_do_nothing_while_editing() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        s.key(Key::Down);
+        s.key(Key::Up);
+        assert_eq!(s.focus(), Row::Name);
+        assert!(s.draft().is_some());
+    }
+
+    #[test]
+    fn while_editing_a_click_on_done_does_nothing_and_back_twice_closes() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        s.pointer_pressed(Some(Row::Done));
+        assert_eq!(s.pointer_released(Some(Row::Done)), Act::Nothing);
+        assert!(s.draft().is_some(), "still editing, nothing saved");
+        s.key(Key::Back);
+        assert_eq!(s.key(Key::Back), Act::Closed);
+        s.open(Instant::now());
+        assert_eq!(s.draft(), None);
+    }
+
+    #[test]
+    fn while_editing_the_pointer_moves_the_focus_between_save_and_cancel() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        assert_eq!(s.focus(), Row::Name);
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Cancel);
+        s.pointer_moved(Some(Row::Name));
+        assert_eq!(s.focus(), Row::Name);
+        s.pointer_moved(Some(Row::Cancel));
+        s.pointer_moved(Some(Row::Done));
+        assert_eq!(s.focus(), Row::Cancel, "nothing else takes the pointer");
+    }
+
+    #[test]
+    fn the_name_button_by_pointer_starts_and_saves() {
+        let t0 = Instant::now();
+        let mut s = open();
+        s.sync_name("Kitchen");
+        s.pointer_pressed(Some(Row::Name));
+        assert_eq!(s.pointer_released_at(Some(Row::Name), t0), Act::StartText);
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pointer_released_at(Some(Row::Cancel), t0), Act::StopText);
+        s.pointer_pressed(Some(Row::Name));
+        s.pointer_released_at(Some(Row::Name), t0);
+        s.pointer_pressed(Some(Row::Name));
+        assert_eq!(
+            s.pointer_released_at(Some(Row::Name), t0),
+            Act::SaveName("Kitchen".into())
+        );
+    }
+
+    #[test]
+    fn the_name_follows_the_daemon_except_while_editing() {
+        let mut s = open();
+        s.sync_name("One");
+        assert_eq!(s.name(), "One");
+        s.key(Key::Down);
+        s.key(Key::Ok);
+        s.sync_name("Two");
+        assert_eq!(s.draft(), Some("One"), "the draft is not touched");
+        s.key(Key::Back);
+        assert_eq!(s.name(), "Two");
+    }
+
+    #[test]
+    fn both_layer_timers_pause_while_editing_and_restart_after() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        s.sync_name("Kitchen");
+        s.key_at(Key::Down, t0);
+        s.key_at(Key::Ok, t0);
+        assert_eq!(
+            s.update(secs(t0, 200)),
+            Act::Nothing,
+            "no timeout while the keyboard is open"
+        );
+        assert_eq!(s.dim(secs(t0, 200)), 0.0);
+        s.key_at(Key::Back, secs(t0, 200));
+        s.update(secs(t0, 210));
+        assert_eq!(s.update(secs(t0, 259)), Act::Nothing);
+        s.update(secs(t0, 261));
+        assert!(s.dim(secs(t0, 264)) > 0.0, "60 s after the keyboard closed");
     }
 
     #[test]

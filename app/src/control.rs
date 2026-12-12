@@ -60,13 +60,15 @@ impl Debounce {
 }
 
 /// What the worker sends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Transport(Transport),
     /// Jump to this position, in milliseconds.
     Seek(u64),
     /// Set the TV audio delay, in milliseconds (the daemon clamps it).
     Delay(u16),
+    /// Rename the player; the daemon applies it after a restart.
+    Name(String),
 }
 
 impl From<Transport> for Command {
@@ -76,28 +78,33 @@ impl From<Transport> for Command {
 }
 
 impl Command {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Command::Transport(transport) => transport.command(),
             Command::Seek(_) => "seek",
             Command::Delay(_) => "delay",
+            Command::Name(_) => "name",
         }
     }
 
     /// Where the command goes.
-    fn path(self) -> &'static str {
+    fn path(&self) -> &'static str {
         match self {
-            Command::Delay(_) => "/api/config",
+            Command::Delay(_) | Command::Name(_) => "/api/config",
             _ => "/api/transport",
         }
     }
 
     /// The part of the request body after the PIN.
-    fn body(self) -> String {
+    fn body(&self) -> String {
         match self {
             Command::Transport(transport) => format!(r#""cmd":"{}""#, transport.command()),
             Command::Seek(position) => format!(r#""cmd":"seek","position_ms":{position}"#),
             Command::Delay(ms) => format!(r#""output_delay_ms":{ms}"#),
+            Command::Name(name) => format!(
+                r#""player_name":{}"#,
+                serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_owned())
+            ),
         }
     }
 }
@@ -112,8 +119,9 @@ impl Control {
         let (commands, received) = mpsc::channel::<Command>();
         std::thread::spawn(move || {
             for command in received {
+                let name = command.name();
                 if let Err(error) = run(&addr, command, TIMEOUT) {
-                    eprintln!("takt-app: {} failed: {error}", command.name());
+                    eprintln!("takt-app: {name} failed: {error}");
                 }
             }
         });
@@ -140,6 +148,11 @@ impl Control {
     /// Asks the daemon to set the TV audio delay; never blocks.
     pub fn set_delay(&mut self, ms: u16) {
         let _ = self.commands.send(Command::Delay(ms));
+    }
+
+    /// Asks the daemon to rename the player; never blocks.
+    pub fn set_name(&mut self, name: String) {
+        let _ = self.commands.send(Command::Name(name));
     }
 
     /// Asks the daemon to jump to `position_ms`; never blocks.
@@ -266,6 +279,19 @@ mod tests {
         assert!(requests[1].starts_with("POST /api/config "), "{requests:?}");
         assert!(
             requests[1].contains(r#"{"pin":"4711","output_delay_ms":120}"#),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn a_name_posts_to_the_config_escaped_with_a_fresh_pin() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        control.set_name("Den \"2\" \u{e4}".to_owned());
+        let requests = wait_for(&seen, 2);
+        assert!(requests[1].starts_with("POST /api/config "), "{requests:?}");
+        assert!(
+            requests[1].contains("{\"pin\":\"4711\",\"player_name\":\"Den \\\"2\\\" \u{e4}\"}"),
             "{requests:?}"
         );
     }
