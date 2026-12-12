@@ -241,6 +241,14 @@ pub struct Engine {
     beat_ramp: Tween,
 }
 
+/// Where the dot is between two walks on the four-segment loop, `g` of the way from `from` to
+/// `to`, taking the short way round: a plain mix would run the dot across the whole path when
+/// one of them has wrapped from 4 to 0.
+fn blend_walk(from: f32, to: f32, g: f32) -> f32 {
+    let d = (to - from + 2.0).rem_euclid(4.0) - 2.0;
+    (from + g * d).rem_euclid(4.0)
+}
+
 impl Engine {
     pub fn new(intensity: Intensity, now: Instant) -> Self {
         Self {
@@ -501,7 +509,7 @@ impl Engine {
             ring_ms: self.last_ring(beat_ramp, o_gain * o_set, pulse_beat).0,
             // A crossfade from the server's beats to the pulse's, so the dot does not hop.
             conduct: match pulse_beat {
-                Some((walk, _, g)) => walk * g * on + self.conduct(now) * lamp * on * (1.0 - g),
+                Some((walk, _, g)) => blend_walk(self.conduct(now) * lamp, walk, g) * on,
                 None => self.conduct(now) * lamp * on,
             },
             pop: 1.0
@@ -1373,6 +1381,24 @@ mod tests {
             r[0].conduct,
             r[1].conduct
         );
+    }
+
+    #[test]
+    fn the_crossfade_of_the_dots_walk_goes_the_short_way_round_the_loop() {
+        // Half way between 3.9 and 0.1 on the four-segment loop is 0.0, not 2.0.
+        let mid = blend_walk(3.9, 0.1, 0.5);
+        assert!(!(0.05..=3.95).contains(&mid), "{mid}");
+        // The ends are the ends, and a walk that wraps never steps by more than its own step.
+        assert_eq!(blend_walk(1.25, 2.5, 0.0), 1.25);
+        assert!((blend_walk(1.25, 2.5, 1.0) - 2.5).abs() < 1e-5);
+        let mut last = blend_walk(0.0, 3.0, 0.5);
+        for k in 1..=40 {
+            let walk = (3.0 + k as f32 * 0.05).rem_euclid(4.0);
+            let now = blend_walk(0.0, walk, 0.5);
+            let step = (now - last).abs().min(4.0 - (now - last).abs());
+            assert!(step < 0.1, "{k}: stepped {step}");
+            last = now;
+        }
     }
 
     #[test]
