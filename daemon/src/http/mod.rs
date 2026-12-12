@@ -420,7 +420,14 @@ async fn events(
     let app_state = state.app_state;
     let visual = state.visual;
     let viz = state.viz;
-    let cursor = viz.read().expect("viz lock poisoned").cursor();
+    let cursor = {
+        let mut queue = viz.write().expect("viz lock poisoned");
+        eprintln!(
+            "[takt] {}",
+            queue.note_subscriber(std::time::Instant::now())
+        );
+        queue.cursor()
+    };
     let mut interval = tokio::time::interval(AUDIO_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // One tick gives the status or the audio levels, and a `viz` event when the server's beats and

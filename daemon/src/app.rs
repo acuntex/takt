@@ -780,13 +780,17 @@ impl App {
             self.control = Some(client.control());
             if let Some(viz) = &self.viz {
                 // Nothing the old connection announced is valid on the new one.
-                viz.write().expect("viz lock poisoned").reset();
+                if let Some(line) = viz.write().expect("viz lock poisoned").reset() {
+                    eprintln!("[takt] {line}");
+                }
             }
             let played = self.run_connection(&mut events).await;
             self.control = None;
             if let Some(viz) = &self.viz {
                 // Between connections the stream is gone, whatever a late client is told.
-                viz.write().expect("viz lock poisoned").reset();
+                if let Some(line) = viz.write().expect("viz lock poisoned").reset() {
+                    eprintln!("[takt] {line}");
+                }
             }
             // The event stream ended, so the connection task is done: report why it stopped.
             // A sink failure ends a connection for good, which is why the outer loop rebuilds
