@@ -178,12 +178,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         let view = screen.view(started);
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
-        let playing = Playing {
+        let mut playing = Playing {
             active: track,
             playing: view.playing,
             position_ms: view.position_ms,
             duration_ms: view.duration_ms,
         };
+        // A sent Play or Pause shows before the daemon has confirmed it.
+        playing.playing = dock.settle(view.playing, started);
         // An open layer keeps normal idle off; it dims and closes itself instead (see `Settings`).
         if settings.is_open() {
             idle.hold(started);
@@ -262,7 +264,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         if act == Do::OpenSettings {
                             settings.open(started);
                             dock.close();
-                        } else if act_on(act, &mut control, started) {
+                        } else if act_on(act, &mut control, &mut dock, started) {
                             return Ok(());
                         }
                     }
@@ -284,6 +286,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
+                        if let Some(transport) = control::media(key).filter(|_| track) {
+                            dock.sent(transport, started);
+                            // Not over Settings, and not on a dimmed idle screen.
+                            if !settings.is_open() && !idle.is_idle() {
+                                dock.raise(started);
+                            }
+                        }
                         if settings.is_open() {
                             let act = settings.key_at(key, started);
                             settings_act(
@@ -300,7 +309,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         if act == Do::OpenSettings {
                             settings.open(started);
                             dock.close();
-                        } else if act_on(act, &mut control, started) {
+                        } else if act_on(act, &mut control, &mut dock, started) {
                             return Ok(());
                         }
                     }
@@ -345,7 +354,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 pin_answer = None;
             }
         }
-        if act_on(dock.tick(started), &mut control, started) {
+        let act = dock.tick(started);
+        if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
         stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
@@ -769,10 +779,13 @@ fn settings_act(
 }
 
 /// Carries out what the dock asked for; true when the app should end.
-fn act_on(act: Do, control: &mut Control, now: Instant) -> bool {
+fn act_on(act: Do, control: &mut Control, dock: &mut Dock, now: Instant) -> bool {
     match act {
         Do::Nothing => {}
-        Do::Transport(transport) => control.transport(transport, now),
+        Do::Transport(transport) => {
+            control.transport(transport, now);
+            dock.sent(transport, now);
+        }
         Do::SeekTo(position_ms) => control.seek(position_ms),
         Do::Quit => return true,
         Do::OpenSettings => {}
@@ -804,6 +817,7 @@ fn draw_dock(
             active: matches!(view.mode, Mode::Playing | Mode::Paused),
             focus: dock.focus(),
             pressed: dock.pressed(),
+            pending: dock.pending(),
             playing: playing.playing,
             position_ms: playing.position_ms,
             duration_ms: playing.duration_ms,
