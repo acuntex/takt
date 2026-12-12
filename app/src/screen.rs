@@ -46,6 +46,8 @@ pub struct View {
     pub album: String,
     /// 0 to 1.
     pub progress: f32,
+    /// How visible the progress fill is: a change of track fades it out and in.
+    pub fill: f32,
     pub palette: Palette,
     pub cover: Cover,
     /// Changes whenever the scene has to be rebuilt; progress is not part of it.
@@ -58,6 +60,8 @@ pub struct View {
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    /// Playback speed, 1 for normal.
+    pub speed: f64,
     /// The Music Assistant server and this player's name, for the empty screens; empty if unknown.
     pub server: String,
     pub player: String,
@@ -500,6 +504,7 @@ impl Screen {
             artist,
             album,
             progress: self.progress(now),
+            fill: 1.0,
             palette: self.palette,
             cover: match (&self.image, &self.held) {
                 (Some(image), _) => Cover::Image(Rc::clone(image)),
@@ -516,6 +521,11 @@ impl Screen {
                 .as_ref()
                 .is_some_and(|s| s.state == State::Playing)
                 && self.lost_since.is_none(),
+            speed: self
+                .status
+                .as_ref()
+                .and_then(|s| s.playback_speed)
+                .map_or(1.0, |v| f64::from(v) / 1000.0),
         }
     }
 }

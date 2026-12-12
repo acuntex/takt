@@ -894,7 +894,7 @@ impl Scene {
     }
 
     /// The progress line, the one thing that moves between rebuilds.
-    pub fn progress(&self, renderer: &Renderer, progress: f32, alpha: f32) {
+    pub fn progress(&self, renderer: &Renderer, progress: f32, (alpha, fill): (f32, f32)) {
         if !renderer.layer(Layer::Progress) {
             return;
         }
@@ -907,7 +907,7 @@ impl Scene {
             w: PROGRESS.w * progress.clamp(0.0, 1.0),
             ..PROGRESS
         };
-        renderer.fill(done, [r, g, b, alpha]);
+        renderer.fill_to(done, [r, g, b, alpha * fill]);
     }
 }
 
@@ -1193,12 +1193,13 @@ impl Stage {
         self.shown.as_ref().map(|e| e.since)
     }
 
-    /// `line` is how visible the thin progress line is: the dock has its own bar.
+    /// `line` is how visible the thin progress line is (the dock has its own bar) and `fill` how
+    /// visible its fill is (a change of track fades it).
     pub fn draw(
         &self,
         renderer: &Renderer,
         progress: f32,
-        line: f32,
+        (line, fill): (f32, f32),
         now: Instant,
         block: Option<Block>,
         react: &Reaction,
@@ -1390,7 +1391,7 @@ impl Stage {
             }
         }
         renderer.set_block(None);
-        scene.progress(renderer, progress, line);
+        scene.progress(renderer, progress, (line, fill));
         renderer.set_block(block);
         for old in &self.leaving {
             if let Some(fading) = old.fading(now) {
