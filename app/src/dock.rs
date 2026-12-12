@@ -75,8 +75,21 @@ struct Seek {
     sent: bool,
 }
 
+/// A transport command sent and not yet seen in the daemon's status.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    focus: Focus,
+    /// For Play and Pause: the state the status will show.
+    want: Option<bool>,
+    since: Instant,
+}
+
+/// How long a sent command is shown as pending before the status is believed again.
+const PENDING_MS: u64 = 6_000;
+
 pub struct Dock {
     visible: bool,
+    pending: Option<Pending>,
     focus: Focus,
     last_input: Instant,
     seek: Option<Seek>,
@@ -89,6 +102,7 @@ impl Dock {
     pub fn new() -> Self {
         Self {
             visible: false,
+            pending: None,
             focus: Focus::Play,
             last_input: Instant::now(),
             seek: None,
@@ -131,6 +145,66 @@ impl Dock {
     /// A different track started: a seek aimed at the old one is void.
     pub fn new_track(&mut self) {
         self.seek = None;
+        self.pending = self.pending.filter(|p| p.want.is_some());
+    }
+
+    /// A transport command was just sent: the dock shows it at once, the control pulses, and for
+    /// Play and Pause the new state shows before the daemon has confirmed it.
+    pub fn sent(&mut self, transport: Transport, now: Instant) {
+        let (focus, want) = match transport {
+            Transport::Play => (Focus::Play, Some(true)),
+            Transport::Pause => (Focus::Play, Some(false)),
+            Transport::Next => (Focus::Next, None),
+            Transport::Prev => (Focus::Prev, None),
+        };
+        // A repeat of the same command keeps its ring going, and a command without a state of its
+        // own (Next) leaves a pending Play or Pause standing.
+        let same = self
+            .pending
+            .is_some_and(|p| p.focus == focus && p.want == want);
+        let want = want.or(self.pending.and_then(|p| p.want));
+        if !same {
+            self.pending = Some(Pending {
+                focus,
+                want,
+                since: now,
+            });
+        }
+        self.focus = focus;
+        self.last_input = now;
+    }
+
+    /// Raises the dock for a command sent from a key that does not raise it itself (a media key).
+    pub fn raise(&mut self, now: Instant) {
+        self.visible = true;
+        self.last_input = now;
+    }
+
+    /// The control a command is pending on, and since when, for its pulse.
+    pub fn pending(&self) -> Option<(Focus, Instant)> {
+        self.pending.map(|p| (p.focus, p.since))
+    }
+
+    /// Whether the player counts as playing: the status, unless a sent Play or Pause is still
+    /// waiting for it. Called every frame; it settles the pending command.
+    pub fn settle(&mut self, playing: bool, now: Instant) -> bool {
+        let Some(pending) = self.pending else {
+            return playing;
+        };
+        let late = now.saturating_duration_since(pending.since).as_millis() as u64 >= PENDING_MS;
+        match pending.want {
+            Some(want) if want != playing && !late => want,
+            Some(_) => {
+                self.pending = None;
+                playing
+            }
+            None => {
+                if late {
+                    self.pending = None;
+                }
+                playing
+            }
+        }
     }
 
     /// Hides the dock at once, for a screen that has no track to control.
@@ -317,7 +391,7 @@ impl Dock {
                 self.seek = None;
             }
         }
-        let pending = self.seek.is_some_and(|seek| !seek.sent);
+        let pending = self.seek.is_some_and(|seek| !seek.sent) || self.pending.is_some();
         if self.visible && !pending && now.saturating_duration_since(self.last_input) > HIDE_AFTER {
             self.visible = false;
             self.pressed = None;
@@ -421,6 +495,88 @@ mod tests {
 
     fn over(focus: Focus) -> Option<Hit> {
         Some(Hit { focus, ratio: 0.5 })
+    }
+
+    #[test]
+    fn a_sent_pause_shows_at_once_and_pulses_until_the_status_follows() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Pause, now);
+        dock.raise(now);
+        assert!(dock.visible(), "a media key raises the dock");
+        assert_eq!(dock.pending().map(|p| p.0), Some(Focus::Play));
+        // The status still says playing: the screen shows paused already.
+        assert!(!dock.settle(true, ms(now, 300)));
+        assert!(!dock.settle(true, ms(now, 2_000)));
+        // The status caught up: pending is gone and the status rules again.
+        assert!(!dock.settle(false, ms(now, 2_500)));
+        assert!(dock.pending().is_none());
+        assert!(dock.settle(true, ms(now, 2_600)));
+    }
+
+    #[test]
+    fn a_command_the_status_never_confirms_is_believed_away_after_a_while() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Play, now);
+        assert!(dock.settle(false, ms(now, 5_000)));
+        assert!(
+            !dock.settle(false, ms(now, 6_000)),
+            "the status rules again"
+        );
+        assert!(dock.pending().is_none());
+    }
+
+    #[test]
+    fn next_pulses_until_the_track_changes_and_changes_no_state() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Next, now);
+        assert_eq!(dock.pending().map(|p| p.0), Some(Focus::Next));
+        assert!(
+            dock.settle(true, ms(now, 1_000)),
+            "the state is the status's"
+        );
+        dock.new_track();
+        assert!(dock.pending().is_none());
+    }
+
+    #[test]
+    fn a_repeat_keeps_the_ring_and_next_keeps_a_pending_play() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Play, now);
+        dock.sent(Transport::Play, ms(now, 400));
+        assert_eq!(dock.pending().map(|p| p.1), Some(now), "the ring runs on");
+        dock.sent(Transport::Next, ms(now, 800));
+        assert!(dock.settle(false, ms(now, 900)), "the Play is still wanted");
+    }
+
+    #[test]
+    fn a_different_command_replaces_the_pending_one_whatever_they_share() {
+        // Next then Prev share "no state wanted" but not the control.
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Next, now);
+        dock.sent(Transport::Prev, ms(now, 400));
+        assert_eq!(
+            dock.pending(),
+            Some((Focus::Prev, ms(now, 400))),
+            "the ring moves to Prev and starts again"
+        );
+        // Play then Pause share the control but not the state wanted.
+        let mut dock = Dock::new();
+        dock.sent(Transport::Play, now);
+        dock.sent(Transport::Pause, ms(now, 400));
+        assert_eq!(dock.pending().map(|p| p.1), Some(ms(now, 400)));
+        assert!(!dock.settle(true, ms(now, 500)), "Pause is what is wanted");
+    }
+
+    #[test]
+    fn the_dock_stays_up_while_a_command_is_pending() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Play, now);
+        dock.raise(now);
+        assert_eq!(dock.tick(ms(now, 6_500)), Do::Nothing);
+        assert!(dock.visible(), "past the idle time, still pending");
+        dock.settle(true, ms(now, 6_600));
+        assert_eq!(dock.tick(ms(now, 13_000)), Do::Nothing);
+        assert!(!dock.visible(), "settled, then idle: it hides");
     }
 
     #[test]
