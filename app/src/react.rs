@@ -17,19 +17,39 @@ pub const LEAD: Duration = Duration::from_millis(120);
 /// The spectrum bins the daemon is asked for.
 pub const BANDS: usize = 16;
 
-/// The setting: how much the screen reacts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Off and Lively come with the setting row")
-)]
+/// The setting: how much the screen reacts. It is the daemon's `beat_reaction`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Intensity {
     Off,
+    #[default]
     Subtle,
     Lively,
 }
 
+impl<'de> serde::Deserialize<'de> for Intensity {
+    /// Anything but a known name is the default, so a newer daemon never breaks the status.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().and_then(Self::parse).unwrap_or_default())
+    }
+}
+
 impl Intensity {
+    /// The wire name, as the daemon stores it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Intensity::Off => "off",
+            Intensity::Subtle => "subtle",
+            Intensity::Lively => "lively",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        [Intensity::Off, Intensity::Subtle, Intensity::Lively]
+            .into_iter()
+            .find(|i| i.name() == name)
+    }
+
     fn gain(self) -> f32 {
         match self {
             Intensity::Off => 0.0,
@@ -172,8 +192,11 @@ impl Engine {
         }
     }
 
+    pub fn intensity(&self) -> Intensity {
+        self.intensity
+    }
+
     /// A change of the setting glides over 600 ms.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the setting row calls it"))]
     pub fn set_intensity(&mut self, intensity: Intensity, now: Instant) {
         self.intensity = intensity;
         self.gain.set(now, intensity.gain(), 600.0, Curve::InOut);
@@ -411,6 +434,17 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
+    }
+
+    #[test]
+    fn an_engine_reports_the_intensity_it_has_been_given() {
+        let t0 = Instant::now();
+        for level in [Intensity::Off, Intensity::Subtle, Intensity::Lively] {
+            assert_eq!(Engine::new(level, t0).intensity(), level);
+        }
+        let mut engine = Engine::new(Intensity::Subtle, t0);
+        engine.set_intensity(Intensity::Lively, at(t0, 10));
+        assert_eq!(engine.intensity(), Intensity::Lively);
     }
 
     /// Tests feed one frame per value and expect it to stay, so they hold values for good.
