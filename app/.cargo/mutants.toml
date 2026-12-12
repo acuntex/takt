@@ -71,4 +71,7 @@ exclude_re = [
   # `ms < 6_400.0` in `caption_alpha` meets the fade-out at 1.0 on both sides (both curves are at
   # their end there), so `<` and `<=` give the same value.
   '^src/motion\.rs:\d+:\d+: replace < with <= in caption_alpha',
+  # `target > self.c` in `Confidence::step` picks the follower's time constant: at `target == c` the
+  # step `(target - c) * ...` is 0 whichever constant is used.
+  '^src/onsets\.rs:\d+:\d+: replace > with >= in Confidence::step',
 ]
