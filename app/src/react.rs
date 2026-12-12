@@ -170,6 +170,9 @@ const MAX_DT: f32 = 0.1;
 const RING_APART: Duration = Duration::from_millis(250);
 /// A beat that has not been seen for this long no longer counts as "beats arrive".
 const BEATLESS: Duration = Duration::from_millis(1500);
+/// Below this loudness (0 to 1) a beat is not a hit: the music has ended or fallen silent.
+const BEAT_FLOOR: f32 = 0.08;
+
 /// The beat effects glide down this long when the beats left or were cleared.
 const BEAT_RELEASE_MS: f32 = 600.0;
 /// The gap the sway assumes before it has seen two beats, and the longest one it believes.
@@ -187,6 +190,8 @@ pub struct Engine {
     /// The beats counted so far and the gap between the last two: the sway swings once per beat.
     swing: (u32, Duration, Option<Instant>),
     loud_to: f32,
+    /// The last loudness that was heard (not zeroed by staleness): what judges a beat.
+    last_level: Option<f32>,
     bins_to: [f32; BANDS],
     light_to: (f32, f32),
     /// When each type was last heard: loudness, spectrum, f_peak.
@@ -219,6 +224,7 @@ impl Engine {
             last_beat_seen: None,
             swing: (0, SWING_GAP, None),
             loud_to: 0.0,
+            last_level: None,
             bins_to: [0.0; BANDS],
             light_to: (0.0, 0.0),
             heard: [None; 3],
@@ -358,9 +364,12 @@ impl Engine {
         let (mids, treble) = (mids * gains.spectrum, treble * gains.spectrum);
         let bands = bands.map(|band| band * gains.spectrum);
         let light_level = light_level * gains.f_peak;
+        let silent = self.silent();
         let nod: f32 = self
             .beats
             .iter()
+            // A beat announced into silence does not dip the cover before it is dropped.
+            .filter(|beat| !silent || beat.fired)
             .map(|beat| nod_at(signed_ms(now, beat.at)))
             .sum::<f32>()
             .clamp(-0.28, 1.0);
@@ -435,6 +444,7 @@ impl Engine {
         self.bins_to = [0.0; BANDS];
         self.light_to.1 = 0.0;
         self.last_beat_seen = None;
+        self.last_level = None;
     }
 
     fn apply_due(&mut self, now: Instant) {
@@ -444,6 +454,7 @@ impl Engine {
             match frame.data {
                 Data::Loudness(level) => {
                     self.loud_to = f32::from(level) / 65535.0;
+                    self.last_level = Some(self.loud_to);
                     self.heard[0] = Some(frame.at);
                     if let Some(gates) = &mut self.gates {
                         gates.heard(Kind::Loudness, frame.at);
@@ -496,8 +507,19 @@ impl Engine {
         }
     }
 
-    /// A beat that has come is a hit, unless the last one was under 250 ms ago.
+    /// The last loudness heard is below the floor: beats dated now are not music.
+    fn silent(&self) -> bool {
+        self.last_level.is_some_and(|level| level < BEAT_FLOOR)
+    }
+
+    /// A beat that has come is a hit, unless the last one was under 250 ms ago, or unless the
+    /// music is silent: a server may date beats into an outro or a fade, and the screen must not
+    /// keep nodding after the last audible one. Without loudness in the stream there is nothing
+    /// to judge by and every beat counts.
     fn fire_beats(&mut self, now: Instant) {
+        if self.silent() {
+            self.beats.retain(|beat| beat.fired || beat.at > now);
+        }
         self.beats.sort_by_key(|beat| beat.at);
         for beat in self.beats.iter_mut().filter(|b| !b.fired && b.at <= now) {
             beat.fired = true;
@@ -1024,6 +1046,41 @@ mod tests {
             engine.step(at(t0, 1_300), true, false).nod.abs() < 0.01,
             "gone"
         );
+    }
+
+    #[test]
+    fn beats_dated_into_silence_after_the_music_do_not_move_the_screen() {
+        let t0 = Instant::now();
+        let mut engine = lively(t0);
+        engine.push(vec![
+            frame(t0, 0, Data::Loudness(30_000)),
+            frame(t0, 1_000, Data::Loudness(500)),
+            beat(t0, 400, true),
+            // The music has fallen silent: the tracker still dated two beats.
+            beat(t0, 1_300, false),
+            beat(t0, 1_800, false),
+        ]);
+        assert!(
+            engine.step(at(t0, 430), true, false).ring > 0.5,
+            "audible beat"
+        );
+        for ms in [
+            1_190, 1_260, 1_320, 1_330, 1_690, 1_760, 1_820, 1_830, 2_000,
+        ] {
+            let r = engine.step(at(t0, ms), true, false);
+            assert!(r.ring < 0.1, "{ms}: ring {}", r.ring);
+            assert!(r.nod.abs() < 0.05, "{ms}: nod {}", r.nod);
+            // One counted beat: the figure may walk to the end of its first segment, no further.
+            assert!(r.conduct <= 1.001, "{ms}: figure stepped {}", r.conduct);
+        }
+    }
+
+    #[test]
+    fn beats_still_fire_when_no_loudness_is_streamed() {
+        let t0 = Instant::now();
+        let mut engine = lively(t0);
+        engine.push(vec![beat(t0, 400, true), beat(t0, 900, false)]);
+        assert!(engine.step(at(t0, 930), true, false).ring > 0.5);
     }
 
     #[test]
