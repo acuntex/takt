@@ -47,11 +47,15 @@ precision mediump float;
 #endif
 varying vec2 v;
 uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
+uniform vec4 box; uniform float depth;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
   vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
   float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
   c *= (1.0 - a * shade.x) * (1.0 - shade.y);
+  vec2 s = (v - box.xy) / box.zw;
+  vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
+  c *= 1.0 - depth * e.x * e.y;
   float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
   gl_FragColor = vec4(c + (n1 + n2 - 1.0) / 255.0, shade.z);
@@ -128,6 +132,10 @@ pub struct RoomLook {
     pub dim: f32,
     /// The alpha of the whole pass.
     pub alpha: f32,
+    /// How much of the cover's shadow lies on the room, 0 to 1 (see `shadow`).
+    pub shadow: f32,
+    /// Where the shadow's box lies in uv (left, top, width, height), see `shadow::placed`.
+    pub shadow_box: [f32; 4],
 }
 
 pub struct Renderer {
@@ -149,6 +157,8 @@ impl Renderer {
                 id: room_program,
                 mixc: (gl.glGetUniformLocation)(room_program, c"mixc".as_ptr()),
                 shade: (gl.glGetUniformLocation)(room_program, c"shade".as_ptr()),
+                shadow_box: (gl.glGetUniformLocation)(room_program, c"box".as_ptr()),
+                depth: (gl.glGetUniformLocation)(room_program, c"depth".as_ptr()),
             };
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
@@ -250,6 +260,9 @@ impl Renderer {
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
             (self.gl.glUniform4f)(self.room.mixc, r, g, b, look.tint_amount);
             (self.gl.glUniform3f)(self.room.shade, look.vignette, look.dim, alpha);
+            let [bx, by, bw, bh] = look.shadow_box;
+            (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
+            (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
@@ -301,6 +314,8 @@ struct RoomProgram {
     id: u32,
     mixc: c_int,
     shade: c_int,
+    shadow_box: c_int,
+    depth: c_int,
 }
 
 /// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.

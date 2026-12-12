@@ -22,6 +22,7 @@ mod scene;
 mod screen;
 mod settings;
 mod settings_draw;
+mod shadow;
 mod shapes;
 mod status;
 mod text;
@@ -928,6 +929,8 @@ fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
             vignette: 0.0,
             dim: 0.0,
             alpha: 1.0,
+            shadow: 0.0,
+            shadow_box: [0.0, 0.0, 1.0, 1.0],
         },
     );
     renderer.draw(
