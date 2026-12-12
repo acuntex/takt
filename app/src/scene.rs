@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
 use crate::figure_draw::FigureArt;
+use crate::layers::Layer;
 use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
 use crate::react::Reaction;
@@ -311,6 +312,9 @@ impl Scene {
     /// The empty screen's centre column, `ms` after it appeared, at the opacity `fade` (the symbol at
     /// `symbol`, which stays when one empty screen replaces another); the dots pulse.
     pub fn brand_column(&self, renderer: &Renderer, ms: f32, fade: f32, symbol: f32) {
+        if !renderer.layer(Layer::Brand) {
+            return;
+        }
         let Some(brand) = &self.brand else { return };
         let tint = |[r, g, b]: [u8; 3], alpha: f32| {
             [
@@ -608,7 +612,18 @@ impl Scene {
         block: Option<Block>,
         lights: Lights,
     ) {
+        if !renderer.layer(Layer::Room) {
+            if base {
+                renderer.clear(self.clear);
+            }
+            return;
+        }
         let (shadow_box, shadow_alpha) = crate::shadow::placed(block);
+        let lights = if renderer.layer(Layer::Lights) {
+            lights
+        } else {
+            Lights::OFF
+        };
         let look = RoomLook {
             // Without a picture the room is its clear colour alone.
             tint: if self.room.is_some() {
@@ -621,10 +636,14 @@ impl Scene {
             } else {
                 1.0
             },
-            vignette: if self.vignette { 1.0 } else { 0.0 },
+            vignette: if self.vignette && renderer.layer(Layer::Vignette) {
+                1.0
+            } else {
+                0.0
+            },
             dim: level.dim,
             alpha: if base { 1.0 } else { alpha },
-            shadow: if self.shadow {
+            shadow: if self.shadow && renderer.layer(Layer::Shadow) {
                 level.cover * shadow_alpha
             } else {
                 0.0
@@ -707,6 +726,9 @@ impl Scene {
 
     /// The hit ring behind the cover: the halo in the accent at `alpha`, grown by `grow`.
     pub fn ring(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32, hit: (f32, f32)) {
+        if !renderer.layer(Layer::Ring) {
+            return;
+        }
         let (alpha, grow) = hit;
         let Some(halo) = &self.halo else { return };
         let alpha = alpha * level.cover * pose.alpha;
@@ -719,6 +741,9 @@ impl Scene {
 
     /// The treble's sheen over the cover, at `alpha`.
     pub fn sheen(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32, alpha: f32) {
+        if !renderer.layer(Layer::Sheen) {
+            return;
+        }
         let Some(sheen) = &self.sheen else { return };
         let alpha = alpha * level.cover * pose.alpha;
         if alpha <= 0.0 {
@@ -730,6 +755,9 @@ impl Scene {
     /// The cover and its extras, turned clockwise by `tilt` degrees about the bottom centre of the
     /// cover: it rocks on its base. The shadow stays where it is.
     pub fn cover_tilted(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32) {
+        if !renderer.layer(Layer::Cover) {
+            return;
+        }
         let pivot = (COVER_X + COVER / 2.0, COVER_Y + COVER / 2.0);
         let alpha = level.cover * pose.alpha;
         if alpha <= 0.0 {
@@ -757,6 +785,9 @@ impl Scene {
 
     /// Text, with one pose per group (state line, title, artist, album).
     pub fn texts(&self, renderer: &Renderer, poses: &[Pose; 4]) {
+        if !renderer.layer(Layer::Texts) {
+            return;
+        }
         let poses = poses.map(|pose| Pose {
             alpha: pose.alpha * renderer.text(),
             ..pose
@@ -808,6 +839,9 @@ impl Scene {
     /// path with the beats (`react.conduct`) and popping on each (`react.pop`); it rests on beat 1
     /// without beats.
     pub fn status_figure(&self, renderer: &Renderer, react: &Reaction) {
+        if !renderer.layer(Layer::Figure) {
+            return;
+        }
         let Some((art, area)) = &self.figure else {
             return;
         };
@@ -829,6 +863,9 @@ impl Scene {
     /// takes the beats like the status figure (`react.conduct`, `react.pop`); `alpha` is how
     /// visible it is (`renderer.idle_figure()`).
     pub fn idle_figure(&self, renderer: &Renderer, react: &Reaction) {
+        if !renderer.layer(Layer::Figure) {
+            return;
+        }
         let alpha = renderer.idle_figure();
         let Some(art) = &self.idle_figure else {
             return;
@@ -852,6 +889,9 @@ impl Scene {
     /// The caption under the idle cover at `alpha`, moved with `block` but drawn at the screen's
     /// own scale.
     pub fn caption(&self, renderer: &Renderer, block: Option<Block>, alpha: f32) {
+        if !renderer.layer(Layer::Caption) {
+            return;
+        }
         if alpha <= 0.0 || self.caption.is_empty() {
             return;
         }
@@ -870,6 +910,9 @@ impl Scene {
 
     /// The progress line, the one thing that moves between rebuilds.
     pub fn progress(&self, renderer: &Renderer, progress: f32, alpha: f32) {
+        if !renderer.layer(Layer::Progress) {
+            return;
+        }
         if !self.track || alpha <= 0.0 {
             return;
         }
