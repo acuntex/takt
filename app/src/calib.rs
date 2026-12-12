@@ -65,15 +65,17 @@ impl Default for Loudness {
 
 /// How far below `lo` (as a share of the range) a loudness counts as quiet.
 const QUIET_BELOW: f32 = 0.25;
-const QUIET_HOLD: f32 = 0.3;
+/// How long the music must stay below the limit before it counts as quiet; leaving is at once.
+const QUIET_ENTER: f32 = 1.0;
 
 /// Whether the music is quiet (a beat then makes no pop): clearly below the stream's own 5th
-/// percentile, or in absolute silence, for 300 ms to enter and 300 ms to leave.
+/// percentile, or in absolute silence, for a second; the first frame above the limit ends it, so a
+/// click track (loud for a moment, then near nothing) is never quiet and its beats still pop.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Quiet {
     on: bool,
-    /// How long the raw reading has disagreed with the state, in seconds.
-    against: f32,
+    /// How long the raw reading has been below the limit, in seconds.
+    below: f32,
 }
 
 impl Quiet {
@@ -84,14 +86,14 @@ impl Quiet {
     pub fn step(&mut self, x: f32, bounds: (f32, f32), dt: f32) -> bool {
         let (lo, hi) = bounds;
         let raw = x < lo - QUIET_BELOW * (hi - lo) || x < SILENCE;
-        if raw == self.on {
-            self.against = 0.0;
-        } else {
-            self.against += dt;
-            if self.against >= QUIET_HOLD {
-                self.on = raw;
-                self.against = 0.0;
+        if raw {
+            self.below += dt;
+            if self.below >= QUIET_ENTER {
+                self.on = true;
             }
+        } else {
+            self.below = 0.0;
+            self.on = false;
         }
         self.on
     }
@@ -257,17 +259,22 @@ mod tests {
     }
 
     #[test]
-    fn quiet_means_clearly_below_the_range_for_300_ms() {
+    fn quiet_means_clearly_below_the_range_for_a_second() {
         let mut q = Quiet::default();
         // The limit is 0.50 - 0.25 * 0.26 = 0.435.
-        quiet_run(&mut q, 0.40, 0.2);
-        assert!(!q.is_quiet(), "not yet after 200 ms");
+        quiet_run(&mut q, 0.40, 0.9);
+        assert!(!q.is_quiet(), "not yet after 900 ms");
         quiet_run(&mut q, 0.40, 0.15);
-        assert!(q.is_quiet(), "after 350 ms");
-        quiet_run(&mut q, 0.60, 0.2);
-        assert!(q.is_quiet(), "leaving takes 300 ms too");
-        quiet_run(&mut q, 0.60, 0.15);
-        assert!(!q.is_quiet());
+        assert!(q.is_quiet(), "after 1.05 s");
+    }
+
+    #[test]
+    fn the_first_frame_above_the_limit_ends_the_quiet() {
+        let mut q = Quiet::default();
+        quiet_run(&mut q, 0.40, 1.5);
+        assert!(q.is_quiet());
+        quiet_run(&mut q, 0.60, 0.01);
+        assert!(!q.is_quiet(), "one frame is enough to leave");
     }
 
     #[test]
@@ -282,28 +289,24 @@ mod tests {
         // A range this low puts the relative limit below zero: only the absolute floor of 0.08 is
         // left to call 0.05 quiet.
         let mut q = Quiet::default();
-        for _ in 0..50 {
+        for _ in 0..110 {
             q.step(0.05, (0.05, 0.30), 0.01);
         }
         assert!(q.is_quiet());
         let mut q = Quiet::default();
-        for _ in 0..50 {
+        for _ in 0..110 {
             q.step(0.09, (0.05, 0.30), 0.01);
         }
         assert!(!q.is_quiet(), "0.09 is above the floor");
     }
 
     #[test]
-    fn the_hold_is_300_ms_both_ways() {
+    fn the_hold_to_enter_is_one_second() {
         let mut q = Quiet::default();
-        quiet_run(&mut q, 0.40, 0.28);
-        assert!(!q.is_quiet(), "280 ms");
+        quiet_run(&mut q, 0.40, 0.98);
+        assert!(!q.is_quiet(), "980 ms");
         quiet_run(&mut q, 0.40, 0.04);
-        assert!(q.is_quiet(), "320 ms");
-        quiet_run(&mut q, 0.60, 0.28);
-        assert!(q.is_quiet(), "280 ms back");
-        quiet_run(&mut q, 0.60, 0.04);
-        assert!(!q.is_quiet(), "320 ms back");
+        assert!(q.is_quiet(), "1020 ms");
     }
 
     #[test]
@@ -314,13 +317,24 @@ mod tests {
     }
 
     #[test]
-    fn a_flicker_shorter_than_300_ms_does_not_flip_the_state() {
+    fn a_click_track_is_never_quiet() {
+        // A click every 500 ms: loud for 50 ms, then 450 ms of near nothing (0.30 is under the limit).
+        let mut q = Quiet::default();
+        for _ in 0..20 {
+            quiet_run(&mut q, 0.70, 0.05);
+            quiet_run(&mut q, 0.30, 0.45);
+            assert!(!q.is_quiet());
+        }
+    }
+
+    #[test]
+    fn a_dip_shorter_than_a_second_never_counts() {
         let mut q = Quiet::default();
         for _ in 0..10 {
-            quiet_run(&mut q, 0.30, 0.2);
+            quiet_run(&mut q, 0.30, 0.9);
+            assert!(!q.is_quiet());
             quiet_run(&mut q, 0.70, 0.1);
         }
-        assert!(!q.is_quiet());
     }
 
     #[test]
@@ -437,7 +451,7 @@ mod tests {
     fn a_reading_exactly_on_the_quiet_limit_is_not_quiet() {
         // The limit is 0.5 - 0.25 * 0.25 = 0.4375, exact in binary.
         let mut q = Quiet::default();
-        for _ in 0..100 {
+        for _ in 0..200 {
             q.step(0.4375, (0.5, 0.75), 0.01);
         }
         assert!(!q.is_quiet());
@@ -447,7 +461,7 @@ mod tests {
     fn a_reading_exactly_on_the_silence_floor_is_not_quiet() {
         // The relative limit is below zero here, so only the floor can call it quiet.
         let mut q = Quiet::default();
-        for _ in 0..100 {
+        for _ in 0..200 {
             q.step(SILENCE, (0.05, 0.30), 0.01);
         }
         assert!(!q.is_quiet());
@@ -456,7 +470,7 @@ mod tests {
     #[test]
     fn a_reset_clears_the_quiet_state() {
         let mut q = Quiet::default();
-        quiet_run(&mut q, 0.30, 1.0);
+        quiet_run(&mut q, 0.30, 1.2);
         assert!(q.is_quiet());
         q.reset();
         assert_eq!(q, Quiet::default());
