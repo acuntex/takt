@@ -95,4 +95,29 @@ mod tests {
         assert_eq!((q[0][2], q[0][3]), (0.0, 0.0));
         assert_eq!((q[3][2], q[3][3]), (1.0, 1.0));
     }
+
+    #[test]
+    fn every_corner_carries_its_own_padded_position_and_texture_coordinate() {
+        // A rectangle that is not square, padded by 1 px, turned a quarter about the origin.
+        let rect = Rect {
+            x: -2.0,
+            y: -1.0,
+            w: 4.0,
+            h: 2.0,
+        };
+        let q = quad(rect, (0.0, 0.0), 90.0, 1.0);
+        // The padded corners are (-3, -2), (3, -2), (-3, 2), (3, 2); a clockwise quarter turn on
+        // a y-down screen sends (x, y) to (-y, x).
+        let want = [
+            [2.0, -3.0, -0.25, -0.5],
+            [2.0, 3.0, 1.25, -0.5],
+            [-2.0, -3.0, -0.25, 1.5],
+            [-2.0, 3.0, 1.25, 1.5],
+        ];
+        for (corner, want) in q.iter().zip(want) {
+            for (got, want) in corner.iter().zip(want) {
+                assert!(near(*got, want), "{q:?}");
+            }
+        }
+    }
 }
