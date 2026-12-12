@@ -122,3 +122,23 @@ variant that works: on the drum solo, flux over all bands and 16 s gives a phase
 91 % of the beats within 50 ms and a jitter of 13 ms; on a 111 BPM track 15 to 21 ms, 94 % within 50
 ms and a jitter of 15 to 27 ms; a click track 1 ms. A 100 BPM track (phase 85 to 132 ms) and a 176
 BPM track (tempo 0 %) still fail.
+
+### The daemon's own estimate
+
+The daemon runs the flux estimator itself (`daemon/src/tempo.rs`) and sends the result as the viz
+batch's `pulse` field (about four times a second while playing above the quiet floor). The same
+estimator is replayed on a recording and scored against Music Assistant's beats:
+
+```sh
+cd daemon && TAKT_DUMP_PULSE=1 TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release \
+  dump_onsets -- --ignored --nocapture | grep ^PULSE | cut -d' ' -f2- > <pulse.txt>
+node scripts/viz/pulse.js <dir> <pulse.txt>
+```
+
+It prints per track how often the estimate is locked, the tempo within 3 % while locked, the phase
+error while locked (median, share within 50 ms) and the false lock (share more than 100 ms off) and
+the time to the first lock. The estimator is meant for steady, clear rhythms: on the recorded corpus
+a click track, a drum solo and a 111 BPM track lock with a phase median of 8 to 19 ms and 90 to 100
+% of the beats within 50 ms, while a 100 BPM track (peaks at 100 and 134 BPM, a 4:3 ambiguity) still
+locks too often, at a stable offset from Music Assistant's beats. Tempi above 140 BPM are folded and
+not claimed: the corpus has no long clip of 150 to 180 BPM.
