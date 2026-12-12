@@ -116,8 +116,14 @@ void main() {
 /// The field stretched over the frame: the field as it is (its texels are the blocks of the
 /// dither), a fresh noise of `shade.y` levels at every pixel of the frame from the other two
 /// channels of the noise texture, and the room's alpha (`shade.x`). The field is stored upside
-/// down (a texture drawn into starts at the bottom), hence the flip.
-const COMPOSE: &CStr = c"precision mediump float; varying vec2 v;
+/// down (a texture drawn into starts at the bottom), hence the flip. The precision is high where
+/// there is one: the noise lookup's coordinate runs to 30 and a half-float one would repeat texels.
+const COMPOSE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v;
 uniform sampler2D image; uniform sampler2D noise; uniform vec2 shade;
 void main() {
   vec3 c = texture2D(image, vec2(v.x, 1.0 - v.y)).rgb;
