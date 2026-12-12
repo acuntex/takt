@@ -15,6 +15,8 @@ mod config;
 mod discovery;
 #[path = "../src/foreground.rs"]
 mod foreground;
+#[path = "../src/onset.rs"]
+mod onset;
 #[path = "../src/sink/mod.rs"]
 mod sink;
 #[path = "../src/state.rs"]

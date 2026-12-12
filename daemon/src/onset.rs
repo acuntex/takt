@@ -48,6 +48,16 @@ pub struct Detector {
     twiddle: Vec<(f32, f32)>,
 }
 
+impl Band {
+    pub fn name(self) -> &'static str {
+        match self {
+            Band::Low => "low",
+            Band::Mid => "mid",
+            Band::High => "high",
+        }
+    }
+}
+
 impl Default for Detector {
     fn default() -> Self {
         Self::new()
