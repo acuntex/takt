@@ -180,7 +180,22 @@ async fn artwork(State(state): State<HttpState>) -> Response {
         let app_state = state.app_state.read().expect("app state lock poisoned");
         (app_state.artwork.clone(), app_state.artwork_revision)
     };
+    eprintln!(
+        "[takt] {}",
+        served_line("album", image.as_deref(), revision)
+    );
     image_response(image, revision)
+}
+
+/// The log line for an artwork request: which image, its revision and what was answered.
+fn served_line(which: &str, image: Option<&ArtworkImage>, revision: u64) -> String {
+    match image {
+        Some(image) => format!(
+            "served {which} artwork rev {revision}: 200 {} bytes",
+            image.data.len()
+        ),
+        None => format!("served {which} artwork rev {revision}: 404"),
+    }
 }
 
 /// The latest artist image, served exactly like the album image with its own revision.
@@ -192,6 +207,10 @@ async fn artist_artwork(State(state): State<HttpState>) -> Response {
             app_state.artist_artwork_revision,
         )
     };
+    eprintln!(
+        "[takt] {}",
+        served_line("artist", image.as_deref(), revision)
+    );
     image_response(image, revision)
 }
 
@@ -625,5 +644,21 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).expect("read"), "1234");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_artwork_request_is_logged_with_its_status_and_size() {
+        let image = ArtworkImage {
+            format: ImageFormat::Png,
+            data: vec![0; 77],
+        };
+        assert_eq!(
+            served_line("album", Some(&image), 4),
+            "served album artwork rev 4: 200 77 bytes"
+        );
+        assert_eq!(
+            served_line("artist", None, 0),
+            "served artist artwork rev 0: 404"
+        );
     }
 }
