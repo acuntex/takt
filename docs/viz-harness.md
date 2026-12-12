@@ -93,18 +93,24 @@ are only printed.
 ## Tempo and phase from the onsets
 
 How well do the daemon's onsets alone give the tempo and the phase of the music? A causal estimator
-(autocorrelation of the onsets of the last 8 s with a comb and a prior around 120 BPM, phase from
-the circular mean of the onsets) is replayed against Music Assistant's beats of the same track, so
-only tracks with beats (a second play) are scored:
+(autocorrelation of the onsets of the last 8 s with a comb and a prior around 120 BPM, folded into
+70 to 140 BPM, phase from the circular mean of the onsets) is replayed against Music Assistant's
+beats of the same track, so only tracks with beats (a second play) are scored. The variants take the
+phase from all onsets or from the low band only, over 8 or 24 s (with a re-lock when the short phase
+disagrees for 1 s), on the daemon's onsets (at most four a second) or on a looser cap (refractory
+120 ms):
 
 ```sh
 cd daemon && TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release dump_onsets \
   -- --ignored --nocapture | grep ^ONSET | cut -d' ' -f2- > <onsets.txt>
-node scripts/viz/tempo.js <dir> <onsets.txt>
+TAKT_DUMP_REFRACTORY=5760 ... > <uncapped.txt>   # the same with the looser cap
+node scripts/viz/tempo.js <dir> <onsets.txt> <uncapped.txt>
 ```
 
-On the three recorded runs the tempo is right (within 6 %) for 63 to 100 % of the beats on four of
-five tracks, and the phase is weak on music: a median error of 77 to 139 ms against Music
-Assistant's beats and 7 to 41 % of the beats within 50 ms. A click track gives 100 % and 22 ms. The
-onsets cluster on the strong hits, which are not always the beat (a snare on 2 and 4 against a kick
-on 1 and 3), and at most four a second leaves little to lock onto at fast tempos.
+It prints per track and variant: the tempo within 3 %, the median phase error and its bias, the
+beats within 50 and 100 ms, the time to a lock, the jitter (standard deviation of the error over 10
+s) and how often a predicted beat falls within 80 ms of a low-band onset. A click track gives 22 ms
+and 100 %. On music no variant gets the phase within 60 ms: the median error is 59 to 178 ms and at
+most 58 % of the beats are within 100 ms. The onsets cluster on the strong hits, which are not
+always the beat, and a longer window or the low band alone do not fix that. A looser cap helps the
+drum solo only (phase 44 ms, 54 % within 50 ms).

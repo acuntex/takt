@@ -82,19 +82,166 @@ function estimate(onsets, now) {
   return { period, offset, confidence: best.acc / (sum / count), strength };
 }
 
-function run(dir, onsetFile) {
-  const events = readJsonl(path.join(dir, "events.jsonl"));
-  const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
-  const dated = fs
-    .readFileSync(onsetFile, "utf8")
+// The period folded into 70..140 BPM: the swing goes one side per folded beat.
+function fold(p) {
+  let q = p;
+  while (q < 60 / 140) q *= 2;
+  while (q > 60 / 70) q /= 2;
+  return q;
+}
+
+// The offset (a time of a beat, modulo the period) at which the weighted onsets cluster.
+function phaseOf(inWin, period) {
+  let c = 0;
+  let s = 0;
+  let w = 0;
+  for (const o of inWin) {
+    const a = (2 * Math.PI * (o.t % period)) / period;
+    c += o.s * Math.cos(a);
+    s += o.s * Math.sin(a);
+    w += o.s;
+  }
+  if (w === 0) return null;
+  return ((((Math.atan2(s, c) / (2 * Math.PI)) * period) % period) + period) % period;
+}
+
+const wrap = (d, p) => {
+  const m = ((d % p) + p) % p;
+  return m > p / 2 ? m - p : m;
+};
+
+// The estimator state at every step of a track, for one variant:
+//   phaseFrom: "all" or "low" onsets decide the phase; phaseWin: seconds of onsets for the phase;
+//   relock: with a long window, fall back to the short phase when it has disagreed for 1 s.
+function series(onsets, from, to, v) {
+  const out = [];
+  const lows = onsets.filter((o) => o.band === "low");
+  let off = 0;
+  let disagree = 0;
+  let long = null;
+  for (let t = from + WINDOW_S; t < to; t += STEP_S) {
+    const e = estimate(onsets, t);
+    if (!e) continue;
+    const period = e.period;
+    const pool = v.phaseFrom === "low" ? lows : onsets;
+    const short = phaseOf(
+      pool.filter((o) => o.t > t - WINDOW_S && o.t <= t),
+      period
+    );
+    const longer = phaseOf(
+      pool.filter((o) => o.t > t - v.phaseWin && o.t <= t),
+      period
+    );
+    let phase = longer === null ? short : longer;
+    if (v.relock && short !== null && longer !== null) {
+      if (Math.abs(wrap(short - longer, period)) > period / 4) disagree += STEP_S;
+      else disagree = 0;
+      if (disagree >= 1.0) long = short;
+      else if (disagree === 0) long = null;
+      if (long !== null) phase = long;
+    }
+    if (phase === null) continue;
+    off = phase;
+    out.push({
+      t,
+      period: fold(period),
+      offset: off % fold(period),
+      raw: period,
+      conf: e.confidence,
+    });
+  }
+  return out;
+}
+
+const std = (a) => {
+  const m = a.reduce((x, y) => x + y, 0) / a.length;
+  return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length);
+};
+
+function score(states, beats, ref, lowOnsets, start) {
+  if (!states.length) return null;
+  const at = (t) => {
+    let best = null;
+    for (const s of states) {
+      if (s.t <= t) best = s;
+      else break;
+    }
+    return best;
+  };
+  const errs = [];
+  const when = [];
+  let exact = 0;
+  for (const b of beats) {
+    const s = at(b - 0.05);
+    if (!s) continue;
+    if (Math.abs(s.period / ref - 1) < 0.03) exact++;
+    errs.push(wrap(b - s.offset, s.period) * 1000);
+    when.push(b);
+  }
+  if (!errs.length) return null;
+  const abs = errs.map(Math.abs).sort((a, b) => a - b);
+  const signed = errs.slice().sort((a, b) => a - b);
+  // The first beat from which four in a row are within 80 ms.
+  let lock = null;
+  for (let k = 0; k + 3 < errs.length && lock === null; k++) {
+    if ([0, 1, 2, 3].every((d) => Math.abs(errs[k + d]) <= 80)) lock = when[k] - start;
+  }
+  // The jitter: the standard deviation of the signed error inside 10 s windows, averaged.
+  const stds = [];
+  for (let k = 0; k < errs.length; k++) {
+    const w = errs.filter((_, m) => when[m] >= when[k] && when[m] < when[k] + 10);
+    if (w.length >= 8 && k % 4 === 0) stds.push(std(w));
+  }
+  // How often the swing's extreme (a predicted beat) is within 80 ms of a low-band onset.
+  let hit = 0;
+  let grid = 0;
+  for (const s of states) {
+    const g = s.t + ((((s.offset - s.t) % s.period) + s.period) % s.period);
+    grid++;
+    if (lowOnsets.some((o) => Math.abs(o.t - g) <= 0.08)) hit++;
+  }
+  const pct = (n, d) => (d ? Math.round((100 * n) / d) : null);
+  return {
+    exact: pct(exact, errs.length),
+    median: Math.round(percentile(abs, 0.5)),
+    bias: Math.round(percentile(signed, 0.5)),
+    w50: pct(abs.filter((e) => e <= 50).length, abs.length),
+    w100: pct(abs.filter((e) => e <= 100).length, abs.length),
+    lock: lock === null ? "-" : lock.toFixed(0),
+    jitter: stds.length ? Math.round(stds.reduce((x, y) => x + y, 0) / stds.length) : "-",
+    hit: pct(hit, grid),
+  };
+}
+
+function load(file, chunks) {
+  return fs
+    .readFileSync(file, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((l) => {
-      const [sample, strength] = l.split(" ");
-      return { t: byteTime(chunks, Number(sample) * FRAME) / 1000, s: Number(strength) };
+      const [sample, strength, band] = l.split(" ");
+      return { t: byteTime(chunks, Number(sample) * FRAME) / 1000, s: Number(strength), band };
     });
+}
+
+const VARIANTS = [
+  ["base (all, 8 s)", "capped", { phaseFrom: "all", phaseWin: 8 }],
+  ["a: low band, 8 s", "capped", { phaseFrom: "low", phaseWin: 8 }],
+  ["b: all, 24 s + relock", "capped", { phaseFrom: "all", phaseWin: 24, relock: true }],
+  ["c: low, 24 s + relock", "capped", { phaseFrom: "low", phaseWin: 24, relock: true }],
+  ["u: uncapped, base", "uncapped", { phaseFrom: "all", phaseWin: 8 }],
+  ["u: uncapped, low 8 s", "uncapped", { phaseFrom: "low", phaseWin: 8 }],
+  ["u: uncapped, c", "uncapped", { phaseFrom: "low", phaseWin: 24, relock: true }],
+];
+
+function run(dir, capped, uncapped) {
+  const events = readJsonl(path.join(dir, "events.jsonl"));
+  const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
+  const sets = { capped: load(capped, chunks), uncapped: load(uncapped, chunks) };
   const list = tracksOf(events);
-  const rows = [];
+  console.log(
+    "track | variant | tempo exact % | phase median ms | bias ms | within 50 % | within 100 % | lock s | jitter ms | extreme on a low hit %"
+  );
   list.forEach((track, i) => {
     const until = i + 1 < list.length ? list[i + 1].start : Infinity;
     const beats = track.beats.map((b) => b / 1000).sort((a, b) => a - b);
@@ -104,56 +251,33 @@ function run(dir, onsetFile) {
       .map((b, k) => b - beats[k])
       .filter((g) => g > 0.2 && g < 2);
     gaps.sort((a, b) => a - b);
-    const ref = percentile(gaps, 0.5);
-    const inTrack = dated.filter((o) => o.t >= track.start / 1000 && o.t < until / 1000);
-    let tempoExact = 0;
-    let tempoOctave = 0;
-    let samples = 0;
-    const phase = [];
-    for (const b of beats) {
-      if (b < track.start / 1000 + WINDOW_S) continue;
-      const e = estimate(inTrack, b - 0.05);
-      if (!e) continue;
-      samples++;
-      const ratio = Math.log2(e.period / ref);
-      if (Math.abs(ratio) < 0.06) tempoExact++;
-      else if (Math.abs(ratio - Math.round(ratio)) < 0.06) tempoOctave++;
-      // The grid's nearest beat to the real one, ms (positive: the grid is late).
-      const d = (((b - e.offset) % e.period) + e.period) % e.period;
-      const err = d > e.period / 2 ? d - e.period : d;
-      phase.push(Math.abs(err) * 1000);
+    const ref = fold(percentile(gaps, 0.5));
+    const start = track.start / 1000;
+    for (const [name, which, v] of VARIANTS) {
+      const inTrack = sets[which].filter((o) => o.t >= start && o.t < until / 1000);
+      const lows = inTrack.filter((o) => o.band === "low");
+      const r = score(
+        series(inTrack, start, Math.min(until / 1000, beats[beats.length - 1]), v),
+        beats,
+        ref,
+        sets.uncapped.filter((o) => o.band === "low" && o.t >= start && o.t < until / 1000),
+        start
+      );
+      if (!r) continue;
+      console.log(
+        [i + 1, name, r.exact, r.median, r.bias, r.w50, r.w100, r.lock, r.jitter, r.hit].join(" | ")
+      );
     }
-    phase.sort((a, b) => a - b);
-    rows.push({
-      track: i + 1,
-      beats: beats.length,
-      refBpm: (60 / ref).toFixed(1),
-      samples,
-      exact: samples ? Math.round((100 * tempoExact) / samples) : null,
-      octave: samples ? Math.round((100 * tempoOctave) / samples) : null,
-      phaseMedian: phase.length ? percentile(phase, 0.5).toFixed(0) : null,
-      within50: phase.length
-        ? Math.round((100 * phase.filter((p) => p <= 50).length) / phase.length)
-        : null,
-    });
   });
-  console.log(
-    "track | beats | ref BPM | samples | tempo exact % | tempo octave off % | phase median ms | beats within 50 ms %"
-  );
-  for (const r of rows) {
-    console.log(
-      [r.track, r.beats, r.refBpm, r.samples, r.exact, r.octave, r.phaseMedian, r.within50].join(
-        " | "
-      )
-    );
-  }
 }
 
 if (require.main === module) {
-  if (process.argv.length < 4) {
-    console.error("usage: node scripts/viz/tempo.js <recording-dir> <onsets.txt>");
+  if (process.argv.length < 5) {
+    console.error(
+      "usage: node scripts/viz/tempo.js <recording-dir> <onsets.txt> <uncapped-onsets.txt>"
+    );
     process.exit(2);
   }
-  run(process.argv[2], process.argv[3]);
+  run(process.argv[2], process.argv[3], process.argv[4]);
 }
 module.exports = { estimate };

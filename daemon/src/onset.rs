@@ -46,6 +46,7 @@ pub struct Detector {
     /// The last flux values, newest last: `(centre sample, total, [low, mid, high])`.
     fluxes: Vec<(u64, f32, [f32; 3])>,
     last_fired: Option<u64>,
+    refractory: u64,
     window: Vec<f32>,
     twiddle: Vec<(f32, f32)>,
 }
@@ -75,6 +76,7 @@ impl Detector {
             previous: None,
             fluxes: Vec::new(),
             last_fired: None,
+            refractory: REFRACTORY,
             window: (0..WINDOW)
                 .map(|i| 0.5 - 0.5 * (tau * i as f32 / WINDOW as f32).cos())
                 .collect(),
@@ -85,6 +87,13 @@ impl Detector {
                 })
                 .collect(),
         }
+    }
+
+    /// The same detector with another refractory period, in samples (a harness knob).
+    #[cfg(test)]
+    fn with_refractory(mut self, samples: u64) -> Self {
+        self.refractory = samples;
+        self
     }
 
     /// Takes the next mono samples (-1 to 1) and returns the onsets that became certain. An onset
@@ -184,7 +193,7 @@ impl Detector {
         }
         if self
             .last_fired
-            .is_some_and(|last| centre < last + REFRACTORY)
+            .is_some_and(|last| centre < last + self.refractory)
         {
             return None;
         }
@@ -633,7 +642,11 @@ mod tests {
                     / 65_536.0
             })
             .collect();
-        let mut detector = Detector::new();
+        let refractory: u64 = std::env::var("TAKT_DUMP_REFRACTORY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(REFRACTORY);
+        let mut detector = Detector::new().with_refractory(refractory);
         for chunk in mono.chunks(4_800) {
             for o in detector.push(chunk) {
                 println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
