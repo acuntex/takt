@@ -5,8 +5,78 @@
 //! passage gate (`gate(loudness)`: 0 in a quiet passage, 1 in a loud one) and `lively` says
 //! whether the mode is Lively.
 
-// The room shader takes these once the stage is drawn (the next pieces).
+// The ring, the bands and the sheen are drawn by the next pieces.
 #![allow(dead_code)]
+
+use crate::draw::{Block, Rect};
+use crate::react::Reaction;
+
+/// Where the glow sits: the middle of the cover (the mockup's glow circle is centred on it).
+const CENTRE: (f32, f32) = (450.0, 490.0);
+/// How far the glow and the light reach, in pixels, before they fade out (62 % of the way to the
+/// far corner of the mockup's 1300 px circle).
+const REACH: f32 = 570.0;
+/// The light's reach against the glow's.
+const LIGHT_REACH: f32 = 0.8;
+
+/// What the room shader adds besides the picture: the bass glow and the f_peak light as radial
+/// patches (centre x and y in pixels, reach in pixels, alpha) with their colours, and the bass
+/// lift as the factor `1 + lift`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lights {
+    pub glow: [f32; 4],
+    pub glow_colour: [f32; 3],
+    pub light: [f32; 4],
+    pub light_colour: [f32; 3],
+    pub lift: f32,
+}
+
+impl Lights {
+    pub const OFF: Lights = Lights {
+        glow: [0.0; 4],
+        glow_colour: [0.0; 3],
+        light: [0.0; 4],
+        light_colour: [0.0; 3],
+        lift: 0.0,
+    };
+}
+
+/// The lights for what the engine reports, with the palette's primary and accent colours (0 to 1)
+/// and the idle block that has moved the cover: the glow and the light go with it.
+pub fn lights(react: &Reaction, pri: [f32; 3], acc: [f32; 3], block: Option<Block>) -> Lights {
+    if react.on <= 0.0 {
+        return Lights::OFF;
+    }
+    let place = |dy: f32, reach: f32, alpha: f32| {
+        let point = Rect {
+            x: CENTRE.0,
+            y: CENTRE.1 + dy,
+            w: 0.0,
+            h: 0.0,
+        };
+        match block {
+            Some(block) => {
+                let at = block.apply(point);
+                [at.x, at.y, reach * block.scale, alpha * block.alpha]
+            }
+            None => [point.x, point.y, reach, alpha],
+        }
+    };
+    let glow_scale = glow_scale(react.loudness);
+    let (light_alpha, dy, mix) =
+        light(react.light_pos, react.light_level, react.gate, react.lively);
+    Lights {
+        glow: place(
+            0.0,
+            REACH * glow_scale,
+            glow_alpha(react.glow, react.gate, react.lively) * react.on,
+        ),
+        glow_colour: pri,
+        light: place(dy, REACH * glow_scale * LIGHT_REACH, light_alpha * react.on),
+        light_colour: [0, 1, 2].map(|i| pri[i] + (acc[i] - pri[i]) * mix),
+        lift: lift(react.glow, react.gate) * react.on,
+    }
+}
 
 /// The quiet passage gate: loudness below 0.12 gives 0, above 0.55 gives 1, a smoothstep between.
 pub fn gate(loudness: f32) -> f32 {
@@ -77,6 +147,72 @@ pub fn hit_shows(level: f32, lively: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn loud() -> Reaction {
+        Reaction {
+            glow: 1.0,
+            loudness: 1.0,
+            gate: 1.0,
+            lively: true,
+            on: 1.0,
+            light_pos: 0.0,
+            light_level: 1.0,
+            ..Reaction::REST
+        }
+    }
+
+    const PRI: [f32; 3] = [0.8, 0.2, 0.2];
+    const ACC: [f32; 3] = [0.2, 0.4, 1.0];
+
+    #[test]
+    fn the_glow_sits_on_the_cover_and_the_light_follows_the_pitch() {
+        let lights = lights(&loud(), PRI, ACC, None);
+        assert!(near(lights.glow[0], 450.0) && near(lights.glow[1], 490.0));
+        assert!(near(lights.glow[2], 570.0 * 1.04));
+        assert!(near(lights.glow[3], 0.46));
+        assert_eq!(lights.glow_colour, PRI);
+        assert!(near(lights.light[1], 490.0 + 190.0), "a low tone sits low");
+        assert!(near(lights.light[2], 570.0 * 1.04 * 0.8));
+        assert!(near(lights.light[3], 0.36));
+        assert_eq!(lights.light_colour, PRI, "the lowest tone is the primary");
+        assert!(near(lights.lift, 0.04));
+        let high = Reaction {
+            light_pos: 1.0,
+            ..loud()
+        };
+        let high = super::lights(&high, PRI, ACC, None);
+        assert!(near(high.light[1], 490.0 - 190.0));
+        assert!(
+            (0..3).all(|i| near(high.light_colour[i], ACC[i])),
+            "the highest is the accent"
+        );
+    }
+
+    #[test]
+    fn nothing_lights_when_the_setting_is_off_and_it_glides_in_with_the_setting() {
+        assert_eq!(lights(&Reaction::REST, PRI, ACC, None), Lights::OFF);
+        let half = Reaction { on: 0.5, ..loud() };
+        let half = lights(&half, PRI, ACC, None);
+        assert!(near(half.glow[3], 0.23) && near(half.lift, 0.02));
+        assert!(near(half.light[3], 0.18));
+    }
+
+    #[test]
+    fn the_lights_go_with_the_idle_block() {
+        let block = Block {
+            scale: 0.5,
+            dx: 100.0,
+            dy: -20.0,
+            alpha: 0.5,
+        };
+        let lights = lights(&loud(), PRI, ACC, Some(block));
+        // The block scales about the middle of the screen (960, 540).
+        assert!(near(lights.glow[0], 960.0 + (450.0 - 960.0) * 0.5 + 100.0));
+        assert!(near(lights.glow[1], 540.0 + (490.0 - 540.0) * 0.5 - 20.0));
+        assert!(near(lights.glow[2], 570.0 * 1.04 * 0.5));
+        assert!(near(lights.glow[3], 0.23), "the block's opacity");
+        assert!(near(lights.light[3], 0.18));
+    }
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4

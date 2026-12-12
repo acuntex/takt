@@ -931,6 +931,7 @@ fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
             alpha: 1.0,
             shadow: 0.0,
             shadow_box: [0.0, 0.0, 1.0, 1.0],
+            lights: stage::Lights::OFF,
         },
     );
     renderer.draw(
