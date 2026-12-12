@@ -44,6 +44,8 @@ const WORD_FADE_MS: f32 = 200.0;
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
 const DANGER: [u8; 3] = [232, 84, 75];
+/// The beat lamp's opacity at rest.
+const LAMP_REST: f32 = 0.30;
 /// The beat lamp's diameter.
 const LAMP: u32 = 14;
 /// How far the cover grows at the peak of a beat's nod (and shrinks in its dip, by a quarter of it).
@@ -107,7 +109,26 @@ pub struct Scene {
     /// The beat lamp after the state word: a small disc that lights with the beats.
     lamp: Option<Part>,
     acc: [u8; 3],
+    /// The beat lamp's colour at rest: the palette's text colour.
+    lamp_rest: [u8; 3],
     track: bool,
+}
+
+/// The lamp's colour (with its opacity) and how lit it is: the text colour at 0.30 at rest, the
+/// accent at full opacity on a confident beat.
+fn lamp_look(rest: [u8; 3], acc: [u8; 3], strength: f32, pulse: f32) -> ([f32; 4], f32) {
+    let lit = (strength * pulse).clamp(0.0, 1.0);
+    let mixed =
+        |i: usize| (f32::from(rest[i]) + (f32::from(acc[i]) - f32::from(rest[i])) * lit) / 255.0;
+    (
+        [
+            mixed(0),
+            mixed(1),
+            mixed(2),
+            LAMP_REST + (1.0 - LAMP_REST) * lit,
+        ],
+        lit,
+    )
 }
 
 fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
@@ -144,6 +165,7 @@ impl Scene {
             },
             lamp: None,
             acc: clear,
+            lamp_rest: clear,
             track: false,
         }
     }
@@ -275,6 +297,7 @@ impl Scene {
         scene.offline = matches!(view.mode, Mode::Offline);
         scene.track = true;
         scene.acc = p.acc;
+        scene.lamp_rest = p.text;
         scene.vignette = Some(renderer.upload(&art::vignette(96, 54)));
         scene.shadow = Some(Part {
             texture: renderer.upload(&art::shadow(64)),
@@ -372,11 +395,12 @@ impl Scene {
             rgba(mix(p.text, p.bg, 0.4)),
         )?;
         let word = match (self.offline, self.paused) {
-            (true, _) => "OFFLINE · RECONNECTING",
-            (_, true) => "PAUSED",
-            _ => "PLAYING",
+            (true, _) => "Offline \u{b7} reconnecting",
+            (_, true) => "Paused",
+            _ => "Playing",
         };
-        let state = fonts.line(Face::Sans, 32, word, rgba(p.acc))?;
+        // The word is sand; only the glyph carries the accent.
+        let state = fonts.line(Face::Sans, 32, word, rgba(mix(p.text, p.bg, 0.25)))?;
 
         let mut y = COLUMN_BOTTOM;
         let mut place = |scene: &mut Self,
@@ -436,7 +460,7 @@ impl Scene {
             if !self.offline && !self.paused {
                 let mut lamp = shapes::disc(LAMP);
                 for pixel in lamp.data.as_chunks_mut::<4>().0 {
-                    pixel[..3].copy_from_slice(&p.acc);
+                    pixel[..3].copy_from_slice(&[255, 255, 255]);
                 }
                 self.lamp = Some(Part {
                     texture: renderer.upload(&lamp),
@@ -591,14 +615,21 @@ impl Scene {
         }
     }
 
-    /// The beat lamp: dim while beats arrive, lit on each. `strength` is how sure the engine is that
-    /// beats arrive, `pulse` the nod of the beat (0 at rest).
+    /// The beat lamp: a quiet dot in the text colour at rest, the accent and 1.45 times as big on
+    /// a beat. `strength` is how sure the engine is that beats arrive, `pulse` the nod of the beat
+    /// (0 at rest); the lamp stays visible without beats.
     pub fn lamp(&self, renderer: &Renderer, strength: f32, pulse: f32) {
         let Some(lamp) = &self.lamp else { return };
-        let alpha = strength * (0.35 + 0.65 * pulse.clamp(0.0, 1.0));
-        if alpha > 0.0 {
-            renderer.draw(&lamp.texture, lamp.rect, [1.0, 1.0, 1.0, alpha]);
-        }
+        let (color, lit) = lamp_look(self.lamp_rest, self.acc, strength, pulse);
+        let grow = 1.0 + 0.45 * lit;
+        let r = lamp.rect;
+        let rect = Rect {
+            x: r.x - r.w * (grow - 1.0) / 2.0,
+            y: r.y - r.h * (grow - 1.0) / 2.0,
+            w: r.w * grow,
+            h: r.h * grow,
+        };
+        renderer.draw(&lamp.texture, rect, color);
     }
 
     /// The progress line, the one thing that moves between rebuilds.
@@ -1288,5 +1319,19 @@ mod tests {
             shown(1),
             "PAUSED"
         ));
+    }
+
+    #[test]
+    fn the_lamp_rests_visible_and_lights_with_a_confident_beat() {
+        let (rest, lit) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 0.0);
+        assert_eq!(lit, 0.0);
+        assert!((rest[3] - LAMP_REST).abs() < 1e-6, "visible without beats");
+        let (_, none) = lamp_look([200, 200, 200], [255, 0, 0], 0.0, 1.0);
+        assert_eq!(none, 0.0, "a beat nobody trusts does not light it");
+        let (beat, lit) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 1.0);
+        assert_eq!(lit, 1.0);
+        assert_eq!(beat, [1.0, 0.0, 0.0, 1.0], "the accent, opaque");
+        let (half, _) = lamp_look([200, 200, 200], [255, 0, 0], 1.0, 0.5);
+        assert!(half[3] > LAMP_REST && half[3] < 1.0);
     }
 }
