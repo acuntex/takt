@@ -705,6 +705,9 @@ fn draw_scene(
     react: &react::Reaction,
 ) {
     let look = idle.look(now, view.playing);
+    // The idle dimmer is a veil inside every draw of the scene (and in the room pass before its
+    // dither), not a black fill over the finished frame, which would round the frame again.
+    renderer.set_veil(look.overlay(stage.level(now).dim));
     let block = (look != idle::Look::REST)
         .then_some(draw::Block {
             scale: look.scale,
@@ -729,16 +732,7 @@ fn draw_scene(
         block,
         react,
     );
-    let overlay = look.overlay(stage.level(now).dim);
-    if overlay > 0.0 {
-        let full = draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: draw::WIDTH as f32,
-            h: draw::HEIGHT as f32,
-        };
-        renderer.fill(full, [0.0, 0.0, 0.0, overlay]);
-    }
+    renderer.set_veil(0.0);
 }
 
 /// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
