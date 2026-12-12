@@ -145,6 +145,14 @@ impl Dock {
         self.seek.map(|seek| seek.target)
     }
 
+    /// Raises the dock with the focus on the Settings pill: Settings was just closed.
+    pub fn show_settings(&mut self, now: Instant) {
+        self.visible = true;
+        self.focus = Focus::Settings;
+        self.pressed = None;
+        self.last_input = now;
+    }
+
     /// Keeps the focus on something that can take it: called every frame, so a control that goes
     /// inert under the focus (the track stops) is left at once and an OK never lands on it.
     pub fn sync(&mut self, playing: &Playing) {
@@ -678,6 +686,20 @@ mod tests {
             dock.pointer_released(over(Focus::Play), &inert(), now),
             Do::Nothing
         );
+    }
+
+    #[test]
+    fn closing_settings_raises_the_dock_on_the_pill() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        assert!(!dock.visible());
+        dock.show_settings(now);
+        assert!(dock.visible());
+        assert_eq!(dock.focus(), Focus::Settings);
+        dock.pointer_pressed(over(Focus::Settings), &playing(), now);
+        dock.show_settings(ms(now, 6_000));
+        assert_eq!(dock.pressed(), None, "a held press is forgotten");
+        dock.tick(ms(now, 12_000));
+        assert!(dock.visible(), "the hide timer restarted at the call");
     }
 
     #[test]

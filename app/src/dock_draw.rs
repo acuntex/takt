@@ -8,11 +8,12 @@ use std::time::Instant;
 use crate::anim::{Curve, Tween};
 use crate::dock::{Focus, Hit};
 use crate::draw::{Rect, Renderer, Texture};
+use crate::label::Label;
 use crate::palette::mix;
 use crate::palette::Palette;
 use crate::pixels::Rgba;
 use crate::shapes::{self, Icon};
-use crate::text::{Face, Fonts};
+use crate::text::Fonts;
 
 /// How far the dock sits below its place while hidden.
 const SLIDE: f32 = 230.0;
@@ -121,49 +122,6 @@ pub struct Show<'a> {
     /// A seek target to show instead of the position.
     pub seek_ms: Option<u64>,
     pub palette: &'a Palette,
-}
-
-struct Label {
-    text: String,
-    color: [u8; 3],
-    has_texture: bool,
-    texture: Option<Texture>,
-}
-
-impl Label {
-    fn new() -> Self {
-        Self {
-            text: String::new(),
-            color: [0; 3],
-            has_texture: false,
-            texture: None,
-        }
-    }
-
-    /// Whether the picture has to be made again: other text, another colour, or none yet.
-    fn stale(&self, text: &str, color: [u8; 3]) -> bool {
-        !self.has_texture || self.text != text || self.color != color
-    }
-
-    fn set(
-        &mut self,
-        renderer: &Renderer,
-        fonts: &Fonts,
-        size: i32,
-        text: &str,
-        color: [u8; 3],
-    ) -> Result<(), String> {
-        if !self.stale(text, color) {
-            return Ok(());
-        }
-        let image: Option<Rgba> =
-            fonts.line(Face::Sans, size, text, [color[0], color[1], color[2], 255])?;
-        self.texture = image.map(|image| renderer.upload(&image));
-        self.text = text.to_owned();
-        self.color = color;
-        self.has_texture = true;
-        Ok(())
-    }
 }
 
 pub struct DockArt {
@@ -565,18 +523,6 @@ mod tests {
         let l = layout();
         let middle = (l.prev.x + l.next.x + l.next.w) / 2.0;
         assert!((middle - (PANEL.x + PANEL.w / 2.0)).abs() < 0.01);
-    }
-
-    #[test]
-    fn a_label_is_rebuilt_when_its_colour_changes_not_only_its_text() {
-        let mut label = Label::new();
-        assert!(label.stale("Playing", [255, 255, 255]));
-        label.text = "Playing".to_owned();
-        label.color = [255, 255, 255];
-        label.has_texture = true;
-        assert!(!label.stale("Playing", [255, 255, 255]));
-        assert!(label.stale("Paused", [255, 255, 255]));
-        assert!(label.stale("Playing", [10, 10, 10]));
     }
 
     #[test]
