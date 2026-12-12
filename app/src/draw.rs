@@ -61,11 +61,17 @@ precision mediump float;
 varying vec2 v;
 uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
 uniform vec4 box; uniform float depth;
+uniform vec4 glow; uniform vec3 glow_c; uniform vec4 light; uniform vec3 light_c; uniform float lift;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
   vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
   float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
   c *= (1.0 - a * shade.x) * (1.0 - shade.y);
+  vec2 px = v * vec2(1920.0, 1080.0);
+  float g = glow.w * clamp(1.0 - length(px - glow.xy) / max(glow.z, 1.0), 0.0, 1.0);
+  float l = light.w * clamp(1.0 - length(px - light.xy) / max(light.z, 1.0), 0.0, 1.0);
+  c = 1.0 - (1.0 - c) * (1.0 - glow_c * g) * (1.0 - light_c * l);
+  c *= 1.0 + lift;
   vec2 s = (v - box.xy) / box.zw;
   vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
   c *= 1.0 - depth * e.x * e.y;
@@ -149,6 +155,8 @@ pub struct RoomLook {
     pub shadow: f32,
     /// Where the shadow's box lies in uv (left, top, width, height), see `shadow::placed`.
     pub shadow_box: [f32; 4],
+    /// The glow, the light and the lift of the music (see `stage`).
+    pub lights: crate::stage::Lights,
 }
 
 pub struct Renderer {
@@ -183,6 +191,11 @@ impl Renderer {
                 shade: (gl.glGetUniformLocation)(room_program, c"shade".as_ptr()),
                 shadow_box: (gl.glGetUniformLocation)(room_program, c"box".as_ptr()),
                 depth: (gl.glGetUniformLocation)(room_program, c"depth".as_ptr()),
+                glow: (gl.glGetUniformLocation)(room_program, c"glow".as_ptr()),
+                glow_colour: (gl.glGetUniformLocation)(room_program, c"glow_c".as_ptr()),
+                light: (gl.glGetUniformLocation)(room_program, c"light".as_ptr()),
+                light_colour: (gl.glGetUniformLocation)(room_program, c"light_c".as_ptr()),
+                lift: (gl.glGetUniformLocation)(room_program, c"lift".as_ptr()),
             };
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
@@ -344,6 +357,16 @@ impl Renderer {
             let [bx, by, bw, bh] = look.shadow_box;
             (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
             (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
+            let lights = look.lights;
+            let [gx, gy, gz, gw] = lights.glow;
+            (self.gl.glUniform4f)(self.room.glow, gx, gy, gz, gw);
+            let [r, g, b] = lights.glow_colour;
+            (self.gl.glUniform3f)(self.room.glow_colour, r, g, b);
+            let [lx, ly, lz, lw] = lights.light;
+            (self.gl.glUniform4f)(self.room.light, lx, ly, lz, lw);
+            let [r, g, b] = lights.light_colour;
+            (self.gl.glUniform3f)(self.room.light_colour, r, g, b);
+            (self.gl.glUniform1f)(self.room.lift, lights.lift);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
@@ -408,6 +431,11 @@ struct RoomProgram {
     shade: c_int,
     shadow_box: c_int,
     depth: c_int,
+    glow: c_int,
+    glow_colour: c_int,
+    light: c_int,
+    light_colour: c_int,
+    lift: c_int,
 }
 
 /// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.
