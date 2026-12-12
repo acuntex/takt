@@ -4,6 +4,7 @@ mod about_draw;
 mod anim;
 mod art;
 mod avail;
+mod calib;
 mod client;
 mod control;
 mod dance;
