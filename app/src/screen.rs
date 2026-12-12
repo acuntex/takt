@@ -3,7 +3,7 @@
 //! `Screen` takes the client's events and answers with a `View`; nothing here touches SDL or GL.
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::client::Event;
 use crate::palette::Palette;
@@ -85,6 +85,9 @@ struct Key {
     cover: u64,
 }
 
+/// A cover that came this shortly before a title change is taken for the new track's.
+const EARLY_COVER: Duration = Duration::from_millis(1500);
+
 pub struct Screen {
     online: bool,
     /// The beats and levels the daemon announced, waiting for their moment.
@@ -101,6 +104,11 @@ pub struct Screen {
     boundary: u64,
     bytes: Option<Vec<u8>>,
     image: Option<Rc<Rgba>>,
+    /// When the shown cover arrived, to tell a cover sent just before its track's title.
+    image_at: Option<Instant>,
+    /// When the current title began, to tell a track's own cover (right after its title) from one
+    /// meant for the next.
+    title_at: Instant,
     /// Bumped when the shown cover changes.
     cover_id: u64,
     track: u64,
@@ -126,6 +134,8 @@ impl Screen {
             boundary: 0,
             bytes: None,
             image: None,
+            image_at: None,
+            title_at: Instant::now(),
             cover_id: 0,
             track: 0,
             key: None,
@@ -149,7 +159,7 @@ impl Screen {
                 self.status_seq += 1;
                 self.take_status(*status, now)
             }
-            Event::Artwork { revision, image } => self.take_artwork(revision, image),
+            Event::Artwork { revision, image } => self.take_artwork(revision, image, now),
         }
         let lost = !self.online || self.fault;
         match (lost, self.lost_since) {
@@ -204,11 +214,23 @@ impl Screen {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
         if changed {
-            // Whatever revision is known so far belongs to the previous track: its cover must not
-            // stay under the new title, and only a newer image counts.
             self.track += 1;
-            self.boundary = self.latest;
-            self.set_image(None, None);
+            // Music Assistant may send the new cover just before the new title: a cover that came
+            // a moment ago is the new track's and stays. Otherwise whatever revision is known so
+            // far belongs to the previous track: its cover must not stay under the new title, and
+            // only a newer image counts.
+            let early = self.image.is_some()
+                && self.image_at.is_some_and(|at| {
+                    now.saturating_duration_since(at) < EARLY_COVER
+                        && at.saturating_duration_since(self.title_at) >= EARLY_COVER
+                });
+            if !early {
+                self.boundary = self.latest;
+                self.set_image(None, None);
+            }
+        }
+        if changed || self.status.is_none() {
+            self.title_at = now;
         }
         self.latest = self.latest.max(status.artwork_revision);
         self.palette = Palette::resolve(status.color.as_ref());
@@ -237,7 +259,7 @@ impl Screen {
         }
     }
 
-    fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>) {
+    fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>, now: Instant) {
         self.latest = self.latest.max(revision);
         if revision <= self.boundary || bytes == self.bytes {
             return;
@@ -246,6 +268,7 @@ impl Screen {
             .as_deref()
             .and_then(|b| pixels::decode(b).ok())
             .map(Rc::new);
+        self.image_at = image.as_ref().map(|_| now);
         self.set_image(bytes, image);
     }
 
@@ -483,17 +506,98 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_that_arrives_just_before_the_new_title_stays_with_the_new_track() {
+        // Music Assistant may send the new cover before the new metadata: the cover shows for a
+        // moment under the old title and must not be thrown away when the title changes.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let later = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("One", 8))), later);
+        artwork(&mut screen, 8, Some(png(20)), later);
+        assert!(!is_sleeve(&screen, later));
+        let change = later + Duration::from_millis(300);
+        screen.apply(Event::Status(Box::new(status("Two", 8))), change);
+        assert!(!is_sleeve(&screen, change), "the new cover is kept");
+        // The cover the new track really gets later replaces it.
+        artwork(
+            &mut screen,
+            9,
+            Some(png(30)),
+            change + Duration::from_secs(1),
+        );
+        assert!(!is_sleeve(&screen, change + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_skip_right_after_a_tracks_own_cover_drops_that_cover() {
+        // The cover comes a few ms after its own title; skipping on within 1.5 s must not carry it
+        // over to the next track.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        let cover = now + Duration::from_millis(50);
+        artwork(&mut screen, 7, Some(png(10)), cover);
+        let skip = now + Duration::from_millis(900);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), skip);
+        assert!(is_sleeve(&screen, skip));
+    }
+
+    #[test]
+    fn a_cover_exactly_one_early_window_old_is_not_early() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        let later = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("One", 8))), later);
+        artwork(&mut screen, 8, Some(png(20)), later);
+        let change = later + EARLY_COVER;
+        screen.apply(Event::Status(Box::new(status("Two", 8))), change);
+        assert!(
+            is_sleeve(&screen, change),
+            "at the limit the cover is dropped"
+        );
+    }
+
+    #[test]
+    fn the_first_status_stamps_the_time_of_its_title() {
+        // The screen is built long before the first status: a cover that follows that title within
+        // the window is the title's own and must go with a skip, whatever the screen's age.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let first = now + Duration::from_secs(1000);
+        feed(&mut screen, status("One", 7), first);
+        artwork(
+            &mut screen,
+            7,
+            Some(png(10)),
+            first + Duration::from_millis(300),
+        );
+        let skip = first + Duration::from_millis(600);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), skip);
+        assert!(is_sleeve(&screen, skip));
+    }
+
+    #[test]
+    fn an_old_cover_is_dropped_when_the_title_changes_long_after_it() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let later = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), later);
+        assert!(is_sleeve(&screen, later));
+    }
+
+    #[test]
     fn a_new_track_without_new_artwork_shows_the_sleeve() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         feed(&mut screen, status("One", 7), now);
         artwork(&mut screen, 7, Some(png(10)), now);
         // The title changes, the revision still names the old cover.
-        screen.apply(Event::Status(Box::new(status("Two", 7))), now);
-        assert!(is_sleeve(&screen, now));
+        let later = now + Duration::from_secs(10);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), later);
+        assert!(is_sleeve(&screen, later));
         // A later frame of the same track that names no new image changes nothing.
-        screen.apply(Event::Status(Box::new(status("Two", 7))), now);
-        assert!(is_sleeve(&screen, now));
-        assert_eq!(screen.view(now).title, "Two");
+        screen.apply(Event::Status(Box::new(status("Two", 7))), later);
+        assert!(is_sleeve(&screen, later));
+        assert_eq!(screen.view(later).title, "Two");
     }
 
     #[test]
@@ -501,12 +605,13 @@ mod tests {
         let (mut screen, now) = (Screen::new(), Instant::now());
         feed(&mut screen, status("One", 7), now);
         artwork(&mut screen, 7, Some(png(10)), now);
-        screen.apply(Event::Status(Box::new(status("Two", 7))), now);
-        assert!(is_sleeve(&screen, now));
-        let before = screen.view(now).revision;
-        screen.apply(Event::Status(Box::new(status("Two", 9))), now);
-        artwork(&mut screen, 9, Some(png(200)), now);
-        let view = screen.view(now);
+        let later = now + Duration::from_secs(10);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), later);
+        assert!(is_sleeve(&screen, later));
+        let before = screen.view(later).revision;
+        screen.apply(Event::Status(Box::new(status("Two", 9))), later);
+        artwork(&mut screen, 9, Some(png(200)), later);
+        let view = screen.view(later);
         assert!(matches!(view.cover, Cover::Image(_)));
         assert!(view.revision > before);
         assert_eq!(view.title, "Two");
