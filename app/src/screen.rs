@@ -237,7 +237,12 @@ impl Screen {
                     now.saturating_duration_since(at) < EARLY_COVER
                         && at.saturating_duration_since(self.title_at) >= EARLY_COVER
                 });
-            if !early {
+            // The image of an album is sent once: a new track with the same artwork url as the old
+            // one is the same image, and the cover on the screen is already the right one.
+            let same_image = status.artwork_url.is_some()
+                && self.status.as_ref().and_then(|s| s.artwork_url.as_ref())
+                    == status.artwork_url.as_ref();
+            if !early && !same_image {
                 self.boundary = self.latest;
                 self.set_image(None, None);
             }
@@ -540,6 +545,29 @@ mod tests {
             change + Duration::from_secs(1),
         );
         assert!(!is_sleeve(&screen, change + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_new_track_with_the_same_artwork_url_keeps_the_cover() {
+        // Music Assistant sends an album's image once: the next track of it comes with the same
+        // revision and the same url, and the cover that is on the screen is the right one.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let with_url = |title: &str, url: &str| Status {
+            artwork_url: Some(url.to_owned()),
+            ..status(title, 7)
+        };
+        feed(&mut screen, with_url("One", "album-a"), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let later = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(with_url("Two", "album-a"))), later);
+        assert!(!is_sleeve(&screen, later), "same url: the cover stays");
+        // Another album's url: the old cover goes until the new image comes.
+        let next = later + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(with_url("Three", "album-b"))), next);
+        assert!(
+            is_sleeve(&screen, next),
+            "a new url: the old cover must not stay"
+        );
     }
 
     #[test]

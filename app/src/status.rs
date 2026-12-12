@@ -33,6 +33,8 @@ pub struct Status {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// The url of the image the server describes; the same url is the same image.
+    pub artwork_url: Option<String>,
     pub artwork_revision: u64,
     pub color: Option<Colors>,
     pub progress_ms: Option<u64>,
