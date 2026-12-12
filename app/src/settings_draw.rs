@@ -23,10 +23,10 @@ pub const PANEL: Rect = Rect {
 };
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
-/// The top of each row: PIN, Server, Player name, TV audio delay, beat reaction; rows with a note
-/// are taller than the minimum 100.
-const ROW_TOPS: [f32; 5] = [246.0, 378.0, 510.0, 642.0, 774.0];
-const PIN_ROW_H: f32 = 140.0;
+/// The top of each row: PIN, Server, Player name, TV audio delay, beat reaction, About. The PIN row
+/// is taller for its note under the dots; the others are 100 high with their note beside the label.
+const ROW_TOPS: [f32; 6] = [246.0, 366.0, 466.0, 566.0, 666.0, 766.0];
+const PIN_ROW_H: f32 = 120.0;
 const BUTTON_H: f32 = 72.0;
 const PIN_BUTTON_W: f32 = 220.0;
 /// The delay stepper: a round minus button, the value, a round plus button.
@@ -70,6 +70,8 @@ pub struct Show<'a> {
     pub saved: bool,
     pub delay_ms: u16,
     pub reaction: Intensity,
+    /// The app's version, for the About row.
+    pub version: &'a str,
     pub palette: &'a Palette,
 }
 
@@ -114,6 +116,14 @@ fn more_button() -> Rect {
     }
 }
 
+/// The About row's Open button.
+fn about_button() -> Rect {
+    Rect {
+        y: ROW_TOPS[5] + 14.0,
+        ..pin_button()
+    }
+}
+
 /// The beat reaction's button for `level`.
 fn level_button(level: usize) -> Rect {
     let total = LEVEL_W * LEVELS.len() as f32 + LEVEL_GAP * (LEVELS.len() - 1) as f32;
@@ -146,6 +156,8 @@ pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
         Some(Row::Less)
     } else if inside(more_button()) {
         Some(Row::More)
+    } else if inside(about_button()) {
+        Some(Row::About)
     } else if inside(DONE) {
         Some(Row::Done)
     } else {
@@ -168,7 +180,11 @@ pub struct SettingsArt {
     dot: Texture,
     title: Label,
     sub: Label,
-    labels: [Label; 5],
+    labels: [Label; 6],
+    value_about: Label,
+    note_about: Label,
+    open: Label,
+    open_ink: Label,
     level_names: [Label; 3],
     level_inks: [Label; 3],
     note_reaction: Label,
@@ -194,11 +210,11 @@ pub struct SettingsArt {
     cancel_ink: Label,
     note_name: Label,
     /// How focused each control is: the PIN button, the delay stepper, Done.
-    focused: [Tween; 6],
+    focused: [Tween; 7],
     /// When the current name edit began, for the underline and the caret.
     edit_since: Option<Instant>,
     /// How held each button is: the PIN button, minus, plus, Done.
-    pressed: [Tween; 9],
+    pressed: [Tween; 10],
 }
 
 impl SettingsArt {
@@ -224,7 +240,12 @@ impl SettingsArt {
                 Label::new(),
                 Label::new(),
                 Label::new(),
+                Label::new(),
             ],
+            value_about: Label::new(),
+            note_about: Label::new(),
+            open: Label::new(),
+            open_ink: Label::new(),
             level_names: [Label::new(), Label::new(), Label::new()],
             level_inks: [Label::new(), Label::new(), Label::new()],
             note_reaction: Label::new(),
@@ -249,9 +270,9 @@ impl SettingsArt {
             cancel: Label::new(),
             cancel_ink: Label::new(),
             note_name: Label::new(),
-            focused: [Tween::new(0.0, 1.0, now); 6],
+            focused: [Tween::new(0.0, 1.0, now); 7],
             edit_since: None,
-            pressed: [Tween::new(0.0, 1.0, now); 9],
+            pressed: [Tween::new(0.0, 1.0, now); 10],
         }
     }
 
@@ -268,6 +289,7 @@ impl SettingsArt {
             Row::Delay,
             Row::Done,
             Row::Reaction,
+            Row::About,
         ]) {
             tween.set(
                 now,
@@ -286,6 +308,7 @@ impl SettingsArt {
             Row::Level(LEVELS[0]),
             Row::Level(LEVELS[1]),
             Row::Level(LEVELS[2]),
+            Row::About,
         ]) {
             if show.pressed == Some(row) {
                 tween.set(now, 1.0, 80.0, Curve::Lin);
@@ -380,10 +403,13 @@ impl SettingsArt {
             "PLAYER NAME",
             "TV AUDIO DELAY",
             "BEAT REACTION",
+            "ABOUT",
         ]) {
             label.set(renderer, fonts, 24, text, sand)?;
         }
         let line = |i: f32| top(i) + 10.0;
+        // The rows below the PIN are 100 high: label at the top, the value under it.
+        let lab = |i: f32| top(i) + 6.0;
         put(
             renderer,
             &self.labels[0],
@@ -429,7 +455,7 @@ impl SettingsArt {
             renderer,
             &self.note_pin,
             CONTENT_X,
-            line(0.0) + 28.0 + 54.0,
+            line(0.0) + 28.0 + 46.0,
             tint(sand, 0.75),
         );
 
@@ -438,7 +464,7 @@ impl SettingsArt {
             renderer,
             &self.labels[1],
             CONTENT_X,
-            line(1.0),
+            lab(1.0),
             tint(sand, 1.0),
         );
         self.value_server
@@ -447,7 +473,7 @@ impl SettingsArt {
             renderer,
             &self.value_server,
             CONTENT_X,
-            line(1.0) + 28.0,
+            lab(1.0) + 26.0,
             tint(light, 1.0),
         );
         let (word, dot) = match show.link {
@@ -459,7 +485,7 @@ impl SettingsArt {
         let after = CONTENT_X + width_of(&self.value_server) + 28.0;
         let dot_rect = place(Rect {
             x: after,
-            y: line(1.0) + 28.0 + 38.0,
+            y: lab(1.0) + 26.0 + 38.0,
             w: 16.0,
             h: 16.0,
         });
@@ -468,7 +494,7 @@ impl SettingsArt {
             renderer,
             &self.link,
             after + 16.0 + 12.0,
-            line(1.0) + 28.0 + 30.0,
+            lab(1.0) + 26.0 + 30.0,
             tint(sand, 1.0),
         );
         self.note_server
@@ -476,8 +502,8 @@ impl SettingsArt {
         put(
             renderer,
             &self.note_server,
-            CONTENT_X,
-            line(1.0) + 28.0 + 54.0,
+            CONTENT_X + width_of(&self.labels[1]) + 24.0,
+            lab(1.0),
             tint(sand, 0.75),
         );
 
@@ -486,12 +512,12 @@ impl SettingsArt {
             renderer,
             &self.labels[2],
             CONTENT_X,
-            line(2.0),
+            lab(2.0),
             tint(sand, 1.0),
         );
         let shown = show.draft.unwrap_or(show.player);
         self.value_name.set(renderer, fonts, 44, shown, light)?;
-        let (name_y, name_h) = (line(2.0) + 28.0, 56.0);
+        let (name_y, name_h) = (lab(2.0) + 26.0, 56.0);
         put(
             renderer,
             &self.value_name,
@@ -534,8 +560,8 @@ impl SettingsArt {
         put(
             renderer,
             &self.note_name,
-            CONTENT_X,
-            line(2.0) + 28.0 + 58.0,
+            CONTENT_X + width_of(&self.labels[2]) + 24.0,
+            lab(2.0),
             tint(sand, 0.75),
         );
 
@@ -544,7 +570,7 @@ impl SettingsArt {
             renderer,
             &self.labels[3],
             CONTENT_X,
-            line(3.0),
+            lab(3.0),
             tint(sand, 1.0),
         );
         self.note_delay.set(
@@ -558,7 +584,7 @@ impl SettingsArt {
             renderer,
             &self.note_delay,
             CONTENT_X,
-            line(3.0) + 28.0 + 24.0,
+            lab(3.0) + 30.0,
             tint(sand, 0.75),
         );
         self.value_delay
@@ -577,27 +603,65 @@ impl SettingsArt {
             renderer,
             &self.labels[4],
             CONTENT_X,
-            line(4.0),
+            lab(4.0),
             tint(sand, 1.0),
         );
         self.note_reaction.set(
             renderer,
             fonts,
             24,
-            "How strongly the picture moves with the music",
+            "How strongly the picture moves",
             mix(sand, p.bg, 0.25),
         )?;
         put(
             renderer,
             &self.note_reaction,
             CONTENT_X,
-            line(4.0) + 28.0 + 24.0,
+            lab(4.0) + 30.0,
             tint(sand, 0.75),
         );
         for (i, name) in ["Off", "Subtle", "Lively"].into_iter().enumerate() {
             self.level_names[i].set(renderer, fonts, 30, name, light)?;
             self.level_inks[i].set(renderer, fonts, 30, name, p.onlt)?;
         }
+        // Row 6: About. The value sits under the label, like the player name.
+        put(
+            renderer,
+            &self.labels[5],
+            CONTENT_X,
+            lab(5.0),
+            tint(sand, 1.0),
+        );
+        self.value_about.set(
+            renderer,
+            fonts,
+            44,
+            &format!("Takt {}", show.version),
+            light,
+        )?;
+        put(
+            renderer,
+            &self.value_about,
+            CONTENT_X,
+            lab(5.0) + 26.0,
+            tint(light, 1.0),
+        );
+        self.note_about.set(
+            renderer,
+            fonts,
+            24,
+            "Credits and the story behind the name",
+            mix(sand, p.bg, 0.25),
+        )?;
+        put(
+            renderer,
+            &self.note_about,
+            CONTENT_X + width_of(&self.labels[5]) + 24.0,
+            lab(5.0),
+            tint(sand, 0.75),
+        );
+        self.open.set(renderer, fonts, 30, "Open", light)?;
+        self.open_ink.set(renderer, fonts, 30, "Open", p.onlt)?;
         self.minus.set(renderer, fonts, 40, "\u{2212}", light)?;
         self.minus_ink
             .set(renderer, fonts, 40, "\u{2212}", p.onlt)?;
@@ -666,6 +730,15 @@ impl SettingsArt {
                 &self.plus,
                 &self.plus_ink,
                 (3, 4),
+                None,
+            ),
+            (
+                about_button(),
+                &self.outer,
+                &self.inner,
+                &self.open,
+                &self.open_ink,
+                (6, 9),
                 None,
             ),
             (
@@ -802,6 +875,16 @@ mod tests {
             assert!(r.y + r.h < DONE.y, "clear of the Done button");
         }
         assert!(less_button().x + STEP_BUTTON < more_button().x);
+    }
+
+    #[test]
+    fn the_about_button_sits_in_its_row_above_done_and_is_found_by_the_pointer() {
+        let r = about_button();
+        assert!(r.y >= ROW_TOPS[5] && r.y + r.h < DONE.y, "clear of Done");
+        assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
+        let (x, y) = centre(r);
+        assert_eq!(hit(x, y, false), Some(Row::About));
+        assert_eq!(hit(x, y, true), None, "not while the name is edited");
     }
 
     #[test]
