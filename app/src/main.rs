@@ -312,6 +312,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         settings.sync_delay(view.output_delay_ms, started);
         settings.sync_name(&view.player);
+        settings.sync_reaction(view.beat_reaction, started);
         // The chip follows the daemon's reports; it needs a link that answers.
         let reachable = !matches!(
             view.mode,
@@ -408,8 +409,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            // TAKT_SETTINGS=pin|reveal|name|delay|done shows the panel with the PIN revealed or the focus
-            // on the delay stepper or Done.
+            // TAKT_SETTINGS=pin|reveal|name|delay|reaction|done shows the panel with the PIN revealed or the
+            // focus on the delay stepper, the beat reaction or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
                 settings.open(if what == "dim" {
                     at - Duration::from_secs(70)
@@ -432,9 +433,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         press(event::Key::Ok);
                         settings.type_text("s");
                     }
+                    "reaction" => {
+                        for _ in 0..3 {
+                            press(event::Key::Down);
+                        }
+                    }
                     "done" => {
-                        press(event::Key::Down);
-                        press(event::Key::Down);
+                        for _ in 0..4 {
+                            press(event::Key::Down);
+                        }
                     }
                     _ => {}
                 }
@@ -672,6 +679,7 @@ fn draw_settings(
             draft: settings.draft(),
             saved: settings.saved_note(now),
             delay_ms: settings.delay(),
+            reaction: settings.reaction(),
             palette: &view.palette,
         },
     )
@@ -700,6 +708,7 @@ fn settings_act(
         Act::TimedOut => {}
         Act::StartText => keyboard(true),
         Act::StopText => keyboard(false),
+        Act::SetReaction(level) => control.set_reaction(level),
         Act::SaveName(name) => {
             keyboard(false);
             control.set_name(name);
