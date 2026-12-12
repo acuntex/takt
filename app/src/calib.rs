@@ -451,7 +451,7 @@ mod tests {
     fn a_reading_exactly_on_the_quiet_limit_is_not_quiet() {
         // The limit is 0.5 - 0.25 * 0.25 = 0.4375, exact in binary.
         let mut q = Quiet::default();
-        for _ in 0..100 {
+        for _ in 0..200 {
             q.step(0.4375, (0.5, 0.75), 0.01);
         }
         assert!(!q.is_quiet());
@@ -461,7 +461,7 @@ mod tests {
     fn a_reading_exactly_on_the_silence_floor_is_not_quiet() {
         // The relative limit is below zero here, so only the floor can call it quiet.
         let mut q = Quiet::default();
-        for _ in 0..100 {
+        for _ in 0..200 {
             q.step(SILENCE, (0.05, 0.30), 0.01);
         }
         assert!(!q.is_quiet());
