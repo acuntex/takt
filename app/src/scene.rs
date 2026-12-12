@@ -206,11 +206,10 @@ impl Scene {
         Ok(scene)
     }
 
-    /// The empty screen's centre column, `ms` after it appeared: it fades in over 600 ms and the
-    /// dots pulse.
-    pub fn brand_column(&self, renderer: &Renderer, ms: f32) {
+    /// The empty screen's centre column, `ms` after it appeared, at the opacity `fade` (the symbol at
+    /// `symbol`, which stays when one empty screen replaces another); the dots pulse.
+    pub fn brand_column(&self, renderer: &Renderer, ms: f32, fade: f32, symbol: f32) {
         let Some(brand) = &self.brand else { return };
-        let fade = (ms / 600.0).clamp(0.0, 1.0);
         let tint = |[r, g, b]: [u8; 3], alpha: f32| {
             [
                 f32::from(r) / 255.0,
@@ -219,11 +218,19 @@ impl Scene {
                 alpha * fade,
             ]
         };
-        renderer.draw(&brand.symbol.texture, brand.symbol.rect, tint(LIGHT, 1.0));
+        let symbol_tint = |[r, g, b]: [u8; 3]| {
+            [
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+                symbol,
+            ]
+        };
+        renderer.draw(&brand.symbol.texture, brand.symbol.rect, symbol_tint(LIGHT));
         renderer.draw(
             &brand.symbol_dot.texture,
             brand.symbol_dot.rect,
-            tint(NEON, 1.0),
+            symbol_tint(NEON),
         );
         for part in [&brand.title, &brand.hint, &brand.identity]
             .into_iter()
@@ -579,8 +586,12 @@ impl Scene {
 /// A scene that is leaving: when it started and the poses it had then.
 struct Leaving {
     scene: Scene,
+    /// When it started to leave, and how: the kind of the change that sent it out.
     since: Instant,
+    kind: Kind,
     from: motion::Exit,
+    /// When it had appeared, for the dots of an empty screen that go on pulsing while it fades.
+    born: Instant,
 }
 
 impl Leaving {
@@ -588,11 +599,24 @@ impl Leaving {
         now.saturating_duration_since(self.since).as_secs_f32() * 1000.0
     }
 
+    /// A swap fades the scene's content in place.
+    fn fading(&self, now: Instant) -> Option<Pose> {
+        motion::swap_ms(self.kind)?;
+        Some(Pose {
+            alpha: motion::swap_out(self.kind, self.from.alpha, self.ms(now)),
+            ..Pose::REST
+        })
+    }
+
     fn cover(&self, now: Instant) -> Pose {
-        motion::cover_exit(self.from.cover, self.ms(now))
+        self.fading(now)
+            .unwrap_or_else(|| motion::cover_exit(self.from.cover, self.ms(now)))
     }
 
     fn texts(&self, now: Instant) -> [Pose; 4] {
+        if let Some(fading) = self.fading(now) {
+            return [fading; 4];
+        }
         let ms = self.ms(now);
         [0, 1, 2, 3].map(|g| motion::text_exit(self.from.texts[g], g, ms))
     }
@@ -663,6 +687,10 @@ impl Stage {
             playing: !matches!(view.mode, Mode::Brand(_)),
             track: view.track,
             cover_id: view.cover_id,
+            brand: match view.mode {
+                Mode::Brand(kind) => 1 + kind as u8,
+                _ => 0,
+            },
         };
         let scene = build()?;
         self.change(view.revision, id, scene, now);
@@ -702,18 +730,23 @@ impl Stage {
             }
             match (kind, old) {
                 (Kind::Cut, _) | (_, None) => self.leaving.clear(),
-                (Kind::Slide, Some(old)) => {
+                (Kind::Slide | Kind::Swap | Kind::EmptySwap, Some(old)) => {
                     // A scene still arriving leaves from where it is; the ones already leaving go on.
                     let ms = Self::elapsed(&old, now);
                     let from = match old.kind {
                         Kind::Slide if ms < motion::DONE_MS => motion::entering(ms),
                         Kind::Fade if ms < motion::DONE_MS => motion::fading_in(ms),
+                        Kind::Swap | Kind::EmptySwap if ms < motion::DONE_MS => {
+                            motion::swapping_in(old.kind, ms)
+                        }
                         _ => motion::Exit::REST,
                     };
                     self.leaving.push(Leaving {
                         scene: old.scene,
                         since: now,
+                        kind,
                         from,
+                        born: old.since,
                     });
                     let extra = self.leaving.len().saturating_sub(MAX_LEAVING);
                     self.leaving.drain(..extra);
@@ -722,7 +755,9 @@ impl Stage {
                     self.leaving = vec![Leaving {
                         scene: old.scene,
                         since: now,
+                        kind,
                         from: motion::Exit::REST,
+                        born: old.since,
                     }];
                 }
             }
@@ -822,6 +857,31 @@ impl Stage {
                 }
                 scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
             }
+            (leaving @ [_, ..], Kind::Swap | Kind::EmptySwap) => {
+                if entry.kind == Kind::Swap {
+                    for (i, old) in leaving.iter().enumerate() {
+                        let alpha = if i == 0 { 1.0 } else { old.from.room };
+                        old.scene.room(renderer, alpha, i == 0, level);
+                    }
+                    scene.room(renderer, motion::swap_room(entry.kind, ms), false, level);
+                } else {
+                    scene.room(renderer, 1.0, true, level);
+                }
+                renderer.set_block(block);
+                scene.shadow(renderer, level);
+                let own = Pose {
+                    alpha: motion::swap_in(entry.kind, ms),
+                    ..Pose::REST
+                };
+                for old in leaving {
+                    old.scene.cover(renderer, old.cover(now), level);
+                }
+                scene.cover(renderer, own, level);
+                for old in leaving {
+                    old.scene.texts(renderer, &old.texts(now));
+                }
+                scene.texts(renderer, &[own; 4]);
+            }
             ([old, ..], Kind::Fade) => {
                 old.scene.room(renderer, 1.0, true, level);
                 scene.room(renderer, motion::room_alpha(ms), false, level);
@@ -862,7 +922,27 @@ impl Stage {
         renderer.set_block(None);
         scene.progress(renderer, progress, line);
         renderer.set_block(block);
-        scene.brand_column(renderer, ms);
+        for old in &self.leaving {
+            if let Some(fading) = old.fading(now) {
+                let born = now.saturating_duration_since(old.born).as_secs_f32() * 1000.0;
+                let symbol = if old.kind == Kind::EmptySwap {
+                    0.0
+                } else {
+                    motion::swap_out(old.kind, old.from.symbol, old.ms(now))
+                };
+                old.scene.brand_column(renderer, born, fading.alpha, symbol);
+            }
+        }
+        let alpha = match entry.kind {
+            Kind::Swap | Kind::EmptySwap => motion::swap_in(entry.kind, ms),
+            _ => (ms / 600.0).clamp(0.0, 1.0),
+        };
+        let symbol = if entry.kind == Kind::EmptySwap {
+            1.0
+        } else {
+            alpha
+        };
+        scene.brand_column(renderer, ms, alpha, symbol);
         renderer.set_block(None);
     }
 }
@@ -883,6 +963,7 @@ mod tests {
                     playing: true,
                     track: 1,
                     cover_id: 1,
+                    brand: 0,
                 },
                 scene,
                 since: now,
@@ -897,6 +978,7 @@ mod tests {
             playing: true,
             track,
             cover_id: track,
+            brand: 0,
         }
     }
 
@@ -927,6 +1009,7 @@ mod tests {
             playing: true,
             track: 1,
             cover_id,
+            brand: 0,
         };
         stage.change(1, same_track(1), Scene::empty([1, 1, 1]), t0);
         stage.change(2, same_track(2), Scene::empty([2, 2, 2]), ms(2000));
@@ -934,6 +1017,99 @@ mod tests {
         let newest = stage.leaving.last().unwrap();
         assert!((newest.cover(ms(2300)).alpha - motion::cover_fade_in(300.0)).abs() < 1e-6);
         assert!(newest.cover(ms(2300)).alpha < 1.0, "it was still fading in");
+    }
+
+    fn empty_screen(brand: u8) -> Shown {
+        Shown {
+            playing: false,
+            track: 0,
+            cover_id: 0,
+            brand,
+        }
+    }
+
+    #[test]
+    fn a_track_and_an_empty_screen_swap_by_alpha_in_both_directions() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, shown_track(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, empty_screen(1), Scene::empty([2, 2, 2]), ms(5_000));
+        assert_eq!(stage.shown.as_ref().map(|e| e.kind), Some(Kind::Swap));
+        assert_eq!(stage.leaving.len(), 1);
+        let leaving = &stage.leaving[0];
+        assert!((leaving.cover(ms(5_300)).alpha - 0.5).abs() < 1e-3);
+        assert_eq!(leaving.cover(ms(5_600)).alpha, 0.0);
+        assert!((leaving.texts(ms(5_300))[2].alpha - 0.5).abs() < 1e-3);
+        assert_eq!(leaving.cover(ms(5_300)).dx, 0.0, "it fades in place");
+        stage.advance(ms(9_000));
+        assert!(stage.leaving.is_empty(), "a finished swap is dropped");
+        stage.change(3, shown_track(2), Scene::empty([3, 3, 3]), ms(9_000));
+        assert_eq!(stage.shown.as_ref().map(|e| e.kind), Some(Kind::Swap));
+        assert_eq!(stage.leaving.len(), 1, "the one before is not kept");
+    }
+
+    #[test]
+    fn two_kinds_of_empty_screen_crossfade_and_the_same_one_does_not() {
+        let t0 = Instant::now();
+        let mut stage = Stage::default();
+        stage.change(1, empty_screen(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, empty_screen(2), Scene::empty([2, 2, 2]), t0);
+        assert_eq!(stage.shown.as_ref().map(|e| e.kind), Some(Kind::EmptySwap));
+        assert_eq!(stage.leaving.len(), 1);
+        stage.change(3, empty_screen(2), Scene::empty([3, 3, 3]), t0);
+        assert!(stage.leaving.is_empty(), "the same screen is a cut");
+    }
+
+    #[test]
+    fn a_slide_interrupting_a_swap_sends_the_arriving_track_out_from_its_alpha() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, empty_screen(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, shown_track(1), Scene::empty([2, 2, 2]), ms(5_000));
+        stage.change(3, shown_track(2), Scene::empty([3, 3, 3]), ms(5_300));
+        let newest = stage.leaving.last().unwrap();
+        assert!(
+            (newest.cover(ms(5_300)).alpha - 0.5).abs() < 1e-3,
+            "no jump"
+        );
+        assert!(
+            (newest.texts(ms(5_300))[1].alpha - 0.5).abs() < 1e-3,
+            "no jump"
+        );
+        assert!(newest.cover(ms(5_500)).alpha < 0.5, "and on out");
+    }
+
+    #[test]
+    fn a_swap_interrupted_by_another_leaves_from_its_current_alpha() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = Stage::default();
+        stage.change(1, shown_track(1), Scene::empty([1, 1, 1]), t0);
+        stage.change(2, empty_screen(1), Scene::empty([2, 2, 2]), ms(5_000));
+        stage.change(3, shown_track(1), Scene::empty([3, 3, 3]), ms(5_300));
+        assert_eq!(
+            stage.leaving.len(),
+            2,
+            "the first goes on, the empty one joins"
+        );
+        let newest = stage.leaving.last().unwrap();
+        assert!(
+            (newest.from.alpha - 0.5).abs() < 1e-3,
+            "it was half in: {}",
+            newest.from.alpha
+        );
+        assert!(
+            (newest.cover(ms(5_300)).alpha - 0.5).abs() < 1e-3,
+            "no jump"
+        );
+        assert!((stage.leaving[0].cover(ms(5_300)).alpha - 0.5).abs() < 1e-3);
+        assert_eq!(
+            stage.leaving[0].cover(ms(5_600)).alpha,
+            0.0,
+            "it keeps its own pace"
+        );
     }
 
     #[test]
@@ -1032,6 +1208,7 @@ mod tests {
             playing: true,
             track,
             cover_id: 1,
+            brand: 0,
         };
         assert!(word_crossfades(
             Kind::Cut,
