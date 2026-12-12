@@ -576,7 +576,9 @@ mod tests {
         let raw = std::fs::read(path).unwrap();
         let bytes = &raw[from * RATE * 4..((from + secs) * RATE * 4).min(raw.len())];
         let mono: Vec<f32> = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|f| {
                 (i16::from_le_bytes([f[0], f[1]]) as f32 + i16::from_le_bytes([f[2], f[3]]) as f32)
                     / 65_536.0
