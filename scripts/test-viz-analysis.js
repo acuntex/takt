@@ -76,6 +76,9 @@ assert.strictEqual(t.afterLastOnset, 2, "beats after the last onset");
 assert.strictEqual(t.afterQuiet, 2, "beats after the loudness fell");
 assert.strictEqual(t.afterEnd, 0, "none after the end event");
 assert.deepStrictEqual(t.types.sort(), ["beat", "loudness"]);
+// The cross-correlation finds the same 40 ms; a track with fewer than 8 beats gets no estimate.
+assert.ok(Math.abs(t.xcorrMs - 40) <= 5, `xcorr offset ${t.xcorrMs}`);
+assert.strictEqual(tracks[1].xcorrMs, null, "one beat: no estimate");
 
 // The second track's click does not hide the first track's trailing beats, and has its own offset.
 assert.strictEqual(tracks[1].beats, 1);
