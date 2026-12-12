@@ -253,7 +253,8 @@ const TILT_SPEED: f32 = 20.0;
 
 /// The dot's walk `dt` seconds on its way to `target` on the loop, the short way round.
 fn glide_walk(walk: f32, target: f32, dt: f32) -> f32 {
-    let d = (target - walk + 2.0).rem_euclid(4.0) - 2.0;
+    let ahead = (target - walk).rem_euclid(4.0);
+    let d = if ahead >= 2.0 { ahead - 4.0 } else { ahead };
     (walk + d.clamp(-WALK_SPEED * dt, WALK_SPEED * dt)).rem_euclid(4.0)
 }
 
@@ -1458,6 +1459,22 @@ mod tests {
         );
         let tilt = glide_tilt(0.0, 1.5, 1.0 / 60.0);
         assert!((tilt - TILT_SPEED / 60.0).abs() < 1e-5, "{tilt}");
+        // Each direction has its own bound: forward on the loop, and the tilt back down.
+        let forward = glide_walk(0.0, 1.5, 1.0 / 60.0);
+        assert!((forward - WALK_SPEED / 60.0).abs() < 1e-5, "{forward}");
+        let backward = glide_walk(1.5, 0.0, 1.0 / 60.0);
+        assert!(
+            (backward - (1.5 - WALK_SPEED / 60.0)).abs() < 1e-5,
+            "{backward}"
+        );
+        let down = glide_tilt(0.0, -1.5, 1.0 / 60.0);
+        assert!((down + TILT_SPEED / 60.0).abs() < 1e-5, "{down}");
+        // Backwards across the wrap of the loop: 0.1 to 3.5 is 0.6 back, one step of it.
+        let across = glide_walk(0.1, 3.5, 1.0 / 60.0);
+        assert!(
+            (across - (4.0 + 0.1 - WALK_SPEED / 60.0)).abs() < 1e-5,
+            "{across}"
+        );
         assert_eq!(
             glide_tilt(1.4, 1.5, 1.0),
             1.5,
