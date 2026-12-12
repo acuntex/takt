@@ -284,6 +284,17 @@ impl Engine {
         }
     }
 
+    /// Whether the quiet rule holds now, and the gain of a spectrum band (the replay measures them).
+    #[cfg(test)]
+    pub fn is_quiet(&self) -> bool {
+        self.silent()
+    }
+
+    #[cfg(test)]
+    pub fn band_gain(&self, band: usize) -> f32 {
+        self.band_gains.gain(band)
+    }
+
     /// A (re)connect to the daemon: the stream's calibration starts again.
     pub fn reset_calibration(&mut self) {
         self.range.reset();
