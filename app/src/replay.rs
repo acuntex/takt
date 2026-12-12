@@ -57,6 +57,14 @@ pub struct Report {
     /// later), and after a pause (from 100 ms after it to 3.5 s after the resume).
     pub rise_after_clear: f32,
     pub rise_after_pause: f32,
+    /// The largest step of one effect between two frames at 60 Hz, with the time (ms from the
+    /// start) it happened: the dot's walk on its loop (the short way round), the cover's tilt in
+    /// degrees and the dot's pop. A jump the eye sees is a large step here.
+    pub step_conduct: (f32, f64),
+    pub step_sway: (f32, f64),
+    pub step_pop: (f32, f64),
+    /// Every step beyond a jump's size: (ms, effect, step, value before, value after).
+    pub jumps: Vec<(f64, &'static str, f32, f32, f32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +137,9 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
     let mut pause_state = options.pause.map(|(p, _)| (p, false));
     let (mut clear_base, mut pause_base): (Option<[f32; 4]>, Option<[f32; 4]>) = (None, None);
     let (mut rise_clear, mut rise_pause) = (0.0f32, 0.0f32);
+    let mut steps_max = [(0.0f32, 0.0f64); 3];
+    let mut prev: Option<[f32; 3]> = None;
+    let mut jumps: Vec<(f64, &'static str, f32, f32, f32)> = Vec::new();
 
     let step_ms = 1000.0 / 60.0;
     let mut t = 0.0;
@@ -182,6 +193,22 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
         }
         engine.push(queue.take_due(now + LEAD));
         let r = engine.step(now, !paused, false);
+        let shown = [r.conduct, r.sway, r.pop];
+        if let Some(before) = prev {
+            for (i, (a, b)) in shown.iter().zip(before).enumerate() {
+                let mut d = (a - b).abs();
+                if i == 0 {
+                    d = d.min(4.0 - d);
+                }
+                if d > steps_max[i].0 {
+                    steps_max[i] = (d, t);
+                }
+                if d > [0.3, 0.4, 0.3][i] {
+                    jumps.push((t, ["conduct", "sway", "pop"][i], d, b, *a));
+                }
+            }
+        }
+        prev = Some(shown);
         // A rise is how far an effect climbs above where it stood when the window opened; a slow
         // follower never climbs fast per step, so steps are not compared with each other.
         let now_values = [r.nod, r.ring, r.glow, r.loudness];
@@ -279,7 +306,25 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
         }),
         rise_after_clear: rise_clear,
         rise_after_pause: rise_pause,
+        step_conduct: steps_max[0],
+        step_sway: steps_max[1],
+        step_pop: steps_max[2],
+        jumps,
     }
+}
+
+/// The events of a recording of `scripts/viz/record.js`: one JSON line each, with `t` in ms.
+pub fn load_lines(text: &str) -> Vec<Recorded> {
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|e| e["name"] == "viz")
+        .filter_map(|e| {
+            Some(Recorded {
+                t_ms: e["t"].as_f64()?,
+                json: e["data"].to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The events of a features file (`scripts/viz/calibrate.js --export`).
@@ -448,6 +493,33 @@ mod tests {
         }
         let r = replay(&events, Options::default());
         assert!(r.rise_after_clear <= 0.02, "{r:?}");
+    }
+
+    #[test]
+    fn a_recording_is_replayed_and_its_largest_steps_are_printed() {
+        // TAKT_VIZ_RECORDING names an events.jsonl of record.js; nothing is asserted: the numbers
+        // are for the reader (scripts/viz/steps.js runs this and reads them).
+        let Ok(path) = std::env::var("TAKT_VIZ_RECORDING") else {
+            return;
+        };
+        let events = load_lines(&std::fs::read_to_string(path).expect("read"));
+        let r = replay(&events, Options::default());
+        println!(
+            "STEPS conduct {:.3} {:.0}",
+            r.step_conduct.0, r.step_conduct.1
+        );
+        println!("STEPS sway {:.3} {:.0}", r.step_sway.0, r.step_sway.1);
+        println!("STEPS pop {:.3} {:.0}", r.step_pop.0, r.step_pop.1);
+        for (t, what, d, from, to) in &r.jumps {
+            println!("JUMP {t:.0} {what} {d:.2} {from:.2} -> {to:.2}");
+        }
+    }
+
+    #[test]
+    fn a_hermetic_stream_never_steps_the_dot_or_the_tilt_by_more_than_a_frame_of_motion() {
+        let r = replay(&stream(40, 500, music), Options::default());
+        assert!(r.step_conduct.0 < 0.21, "{:?}", r.step_conduct);
+        assert!(r.step_sway.0 < 0.34, "{:?}", r.step_sway);
     }
 
     #[test]
