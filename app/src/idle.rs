@@ -12,6 +12,9 @@ const AFTER_PLAYING: Duration = Duration::from_secs(30);
 const AFTER_OTHER: Duration = Duration::from_secs(15);
 const SHRINK_MS: f32 = 600.0;
 pub const SCALE: f32 = 0.62;
+/// An empty state's column shrinks to this over a second.
+const EMPTY_SCALE: f32 = 0.7;
+const EMPTY_SHRINK_MS: f32 = 1000.0;
 /// The idle dancer's size on screen and its gap to the cover (the group's left part).
 pub const FIGURE: f32 = 160.0;
 pub const FIGURE_GAP: f32 = 48.0;
@@ -32,9 +35,25 @@ const RETURN_MS: f32 = 840.0;
 /// The rest position of the group's centre, where the dance starts.
 const REST_CENTRE: (f32, f32) = (960.0, 540.0);
 
+/// The sideways share of the path an empty state's column takes: its tagline is 700 px wide when
+/// shrunk, a little wider than the 688 px the path's range was sized for.
+const EMPTY_SWING: f32 = 0.98;
+
+fn swing(kind: Kind) -> f32 {
+    if kind == Kind::Empty {
+        EMPTY_SWING
+    } else {
+        1.0
+    }
+}
+
 /// Where the group's centre (the figure, the gap and the shrunk cover) sits on screen while the
 /// block is at its idle scale and not moved: the dance path's centre is carried onto it.
-fn group_centre() -> (f32, f32) {
+fn group_centre(kind: Kind) -> (f32, f32) {
+    if kind == Kind::Empty {
+        // The empty state's column is laid out about the screen centre.
+        return REST_CENTRE;
+    }
     let on_screen = |v: f32, c: f32| c + (v - c) * SCALE;
     let (x, y, side) = COVER_BOX;
     let left = on_screen(x - (FIGURE_GAP + FIGURE) / SCALE, REST_CENTRE.0);
@@ -312,7 +331,12 @@ impl Idle {
     }
 
     fn idle_look(&self, now: Instant, ms: f32, kind: Kind) -> Look {
-        let shrink = OUT.at(ms / SHRINK_MS);
+        let (scale, shrink_ms) = if kind == Kind::Empty {
+            (EMPTY_SCALE, EMPTY_SHRINK_MS)
+        } else {
+            (SCALE, SHRINK_MS)
+        };
+        let shrink = OUT.at(ms / shrink_ms);
         let dim = self.shown_dim(now, kind);
         let cover_lum = if kind == Kind::Playing {
             let settle =
@@ -325,14 +349,19 @@ impl Idle {
         let enter = EXPO_OUT.at((ms / ENTER_MS).min(1.0));
         let (cx, cy) = self.dancer.centre();
         Look {
-            scale: 1.0 + (SCALE - 1.0) * shrink,
-            dx: (cx - group_centre().0) * enter,
-            dy: (cy - group_centre().1) * enter,
+            scale: 1.0 + (scale - 1.0) * shrink,
+            dx: (cx - group_centre(kind).0) * swing(kind) * enter,
+            dy: (cy - group_centre(kind).1) * enter,
             alpha: 1.0,
             dim,
             chrome: 1.0 - shrink,
-            text: 1.0 - shrink,
-            figure: enter,
+            // The empty state's column keeps its text and has no extra figure.
+            text: if kind == Kind::Empty {
+                1.0
+            } else {
+                1.0 - shrink
+            },
+            figure: if kind == Kind::Empty { 0.0 } else { enter },
             cover_lum,
         }
     }
@@ -442,12 +471,12 @@ mod tests {
         // It has eased onto the path by now: the group's centre is the dancer's.
         let (cx, cy) = idle.dancer.centre();
         assert!(
-            (look.dx - (cx - group_centre().0)).abs() < 1.0,
+            (look.dx - (cx - group_centre(Kind::Paused).0)).abs() < 1.0,
             "{}",
             look.dx
         );
         assert!(
-            (look.dy - (cy - group_centre().1)).abs() < 1.0,
+            (look.dy - (cy - group_centre(Kind::Paused).1)).abs() < 1.0,
             "{}",
             look.dy
         );
@@ -511,13 +540,13 @@ mod tests {
         let on = idle.look(s(t0, 16.2), Kind::Paused);
         let (cx, cy) = idle.dancer.centre();
         assert!(
-            (on.dx - (cx - group_centre().0)).abs() < 0.5,
+            (on.dx - (cx - group_centre(Kind::Paused).0)).abs() < 0.5,
             "{} vs {}",
             on.dx,
             cx
         );
         assert!(
-            (on.dy - (cy - group_centre().1)).abs() < 0.5,
+            (on.dy - (cy - group_centre(Kind::Paused).1)).abs() < 0.5,
             "{} vs {}",
             on.dy,
             cy
@@ -529,10 +558,62 @@ mod tests {
             dance(&mut i, t0, 15.0, 0.3, 0.5);
             let (hx, hy) = i.dancer.centre();
             let look = i.look(s(t0, 15.3), Kind::Paused);
-            let (gx, gy) = group_centre();
+            let (gx, gy) = group_centre(Kind::Paused);
             (look.dx / (hx - gx + 1e-6), look.dy / (hy - gy + 1e-6))
         };
         assert!(half.0 > 0.5 || (half.1 > 0.5), "{half:?}");
+    }
+
+    #[test]
+    fn an_empty_screens_column_shrinks_to_0_7_over_1_s_and_keeps_its_text() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Empty);
+        let mid = idle.look(s(t0, 15.6), Kind::Empty);
+        let want = 1.0 + (0.7 - 1.0) * OUT.at(0.6);
+        assert!((mid.scale - want).abs() < 1e-3, "{} vs {want}", mid.scale);
+        assert!(mid.scale > 0.7 + 1e-3, "not done at 600 ms");
+        let done = idle.look(s(t0, 16.2), Kind::Empty);
+        assert!((done.scale - 0.7).abs() < 1e-3, "{}", done.scale);
+        assert_eq!(
+            (done.text, done.figure),
+            (1.0, 0.0),
+            "text stays, no extra figure"
+        );
+    }
+
+    #[test]
+    fn an_empty_screens_column_stays_inside_the_safe_area_along_the_path() {
+        // The column at rest: x 460..1460 (the tagline), y 275..815.
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Empty);
+        let mut at = 15.0;
+        while at < 15.0 + 47.0 * 29.0 {
+            at += 1.0 / 15.0;
+            idle.dance(s(t0, at), 0.9, 0.5);
+            let look = idle.look(s(t0, at), Kind::Empty);
+            let block = crate::draw::Block {
+                scale: look.scale,
+                dx: look.dx,
+                dy: look.dy,
+                alpha: 1.0,
+            };
+            let column = block.apply(crate::draw::Rect {
+                x: 460.0,
+                y: 275.0,
+                w: 1000.0,
+                h: 540.0,
+            });
+            assert!(
+                column.x >= 96.0 - 0.5 && column.x + column.w <= 1824.5,
+                "{column:?} at {at}"
+            );
+            assert!(
+                column.y >= 54.0 - 0.5 && column.y + column.h <= 1026.5,
+                "{column:?} at {at}"
+            );
+        }
     }
 
     #[test]
