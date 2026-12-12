@@ -47,4 +47,10 @@ exclude_re = [
   # `lines.len() > keep` against `>=`: with exactly `keep` lines the last one is re-ellipsized, and it
   # already fits, so `ellipsize` returns it unchanged.
   '^src/wrap\.rs:\d+:\d+: replace > with >= in fit',
+  # `len > 0.0` against `>=` in `Path::at`: a zero-length pair has the same point at both ends, so the
+  # dot sits on `a` whatever `t` is (0, or 1 from the NaN that `0 / 0` gives); no input tells them apart.
+  '^src/figure\.rs:\d+:32: replace > with >= in Path::at',
+  # `ms < 35.0` against `<=` in `pop`: at exactly 35 ms the rise and the fall both give `peak`, so the
+  # curve is continuous there.
+  '^src/figure\.rs:\d+:18: replace < with <= in pop',
 ]
