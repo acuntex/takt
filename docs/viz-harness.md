@@ -160,3 +160,12 @@ the phase by at most a quarter period per beat, and while the estimator says it 
 the cover with the same amplitudes as the beats, walks the figure's dot and rings the halo on its
 beats (gain: confidence times what the server's beats do not already carry; the onset accents give
 way by half). Without a message it fades after 2 s and is gone after 4 s.
+
+## What the daemon sent during a session
+
+`node scripts/viz/plays.js <dir>` turns a `record.js` recording into one line per play (a skip back
+to a title heard before is a new play): seconds, beats and the rate, when the first beat came, the
+share of the pulse locked and its tempo, onsets, clears and the artwork revision against the bound
+one. With `TV_HOST` set it appends what the app logged about beats, clears and covers
+(`takt-app: beat ...`, `takt-app: clear ...`), so the daemon's and the app's view of a play sit side
+by side.
