@@ -79,6 +79,41 @@ pub fn sleeve(side: u32, from: [u8; 3], to: [u8; 3]) -> Rgba {
     }
 }
 
+/// The empty screens' room: night with a violet-deep glow at (30 %, 35 %) and an indigo one at
+/// (72 %, 70 %), both reaching 45 % of the size (the design's radial gradients, opaque).
+pub fn brand_room(width: u32, height: u32) -> Rgba {
+    const NIGHT: [f32; 3] = [6.0, 13.0, 39.0];
+    const VIOLET: [f32; 3] = [53.0, 0.0, 86.0];
+    const INDIGO: [f32; 3] = [65.0, 95.0, 206.0];
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (u, v) = (
+                (x as f32 + 0.5) / width as f32,
+                (y as f32 + 0.5) / height as f32,
+            );
+            // Strength of a glow: 1 at its centre, 0 at 45 % away (measured in widths).
+            let glow = |cx: f32, cy: f32| {
+                let d = ((u - cx) * (u - cx) + (v - cy) * (v - cy) * 0.5625).sqrt();
+                (1.0 - d / 0.45).clamp(0.0, 1.0)
+            };
+            let (a, b) = (glow(0.30, 0.35), glow(0.72, 0.70) * 0.6);
+            let mut pixel = [0_u8; 4];
+            for c in 0..3 {
+                let base = NIGHT[c] * (1.0 - a) + VIOLET[c] * a;
+                pixel[c] = (base * (1.0 - b) + INDIGO[c] * b).round() as u8;
+            }
+            pixel[3] = 255;
+            data.extend(pixel);
+        }
+    }
+    Rgba {
+        width,
+        height,
+        data,
+    }
+}
+
 /// Black with the alpha of the mockup's vignette: clear in the middle, 0.25 at 55 % of the way to
 /// the edge, 0.7 at the edge, around a centre at 40 % / 45 %.
 pub fn vignette(width: u32, height: u32) -> Rgba {
@@ -256,5 +291,35 @@ mod tests {
     fn initials_of_nothing_are_empty() {
         assert_eq!(initials(""), "");
         assert_eq!(initials("!!! ???"), "");
+    }
+
+    #[test]
+    fn the_brand_room_is_night_with_a_violet_glow_left_and_an_indigo_one_right() {
+        let room = brand_room(96, 54);
+        let at = |fx: f32, fy: f32| {
+            let (x, y) = ((fx * 96.0) as usize, (fy * 54.0) as usize);
+            let i = (y * 96 + x) * 4;
+            [
+                room.data[i],
+                room.data[i + 1],
+                room.data[i + 2],
+                room.data[i + 3],
+            ]
+        };
+        let corner = at(0.99, 0.01);
+        assert!(
+            corner[2] < 60 && corner[3] == 255,
+            "night in the corner: {corner:?}"
+        );
+        let violet = at(0.30, 0.35);
+        assert!(
+            violet[0] > corner[0] + 15,
+            "red glow at (30 %, 35 %): {violet:?}"
+        );
+        let indigo = at(0.72, 0.70);
+        assert!(
+            indigo[2] > corner[2] + 40,
+            "blue glow at (72 %, 70 %): {indigo:?}"
+        );
     }
 }
