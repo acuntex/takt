@@ -195,6 +195,8 @@ pub struct Engine {
     last: Instant,
     pending: Vec<Frame>,
     beats: Vec<Beat>,
+    /// Beats received since the last clear, for the trace log only.
+    beats_seen: u32,
     ring: Option<(Instant, f32)>,
     /// The daemon's onsets that are not yet due, the ones that fired lately (time, strength) for
     /// the nod, how much they look like a pulse, and the last of each kind of effect.
@@ -255,6 +257,7 @@ impl Engine {
             last: now,
             pending: Vec::new(),
             beats: Vec::new(),
+            beats_seen: 0,
             ring: None,
             onsets: Vec::new(),
             fired_onsets: Vec::new(),
@@ -303,6 +306,8 @@ impl Engine {
     /// A track change or a clear from the server: what was pending is void and every effect lets
     /// go with its own release, never at once.
     pub fn clear(&mut self, now: Instant) {
+        eprintln!("clear after {} beats", self.beats_seen);
+        self.beats_seen = 0;
         self.rest(now);
         if let Some(gates) = &mut self.gates {
             gates.clear(now);
@@ -343,11 +348,23 @@ impl Engine {
     pub fn push(&mut self, frames: Vec<Frame>) {
         for frame in frames {
             match frame.data {
-                Data::Beat { downbeat } => self.beats.push(Beat {
-                    at: led(frame.at, BEAT_LEAD_MS),
-                    downbeat,
-                    fired: false,
-                }),
+                Data::Beat { downbeat } => {
+                    self.beats_seen += 1;
+                    // The trace of the beats' arrival: the first, the fourth (the ramp starts
+                    // there) and every 32nd since the last clear.
+                    if matches!(self.beats_seen, 1 | 4) || self.beats_seen.is_multiple_of(32) {
+                        eprintln!(
+                            "beat {} since the clear, due in {:.0} ms",
+                            self.beats_seen,
+                            signed_ms(Instant::now(), frame.at)
+                        );
+                    }
+                    self.beats.push(Beat {
+                        at: led(frame.at, BEAT_LEAD_MS),
+                        downbeat,
+                        fired: false,
+                    });
+                }
                 // The daemon's onsets: only the strong ones count, dated as sent (no lead: they
                 // have no dip to anticipate).
                 Data::Onset { strength, band } => {
