@@ -424,6 +424,24 @@ mod tests {
     }
 
     #[test]
+    fn clicks_that_miss_every_control_never_lock_the_remote_out() {
+        // The pointer wakes the dock; a click lands on nothing: the d-pad and Back still work.
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.pointer_moved(None, &playing(), now);
+        assert_eq!(click(&mut dock, None, &playing(), ms(now, 10)), Do::Nothing);
+        assert!(dock.visible());
+        assert_eq!(dock.key(Key::Right, &playing(), ms(now, 20)), Do::Nothing);
+        assert_eq!(dock.focus(), Focus::Next);
+        assert_eq!(
+            dock.key(Key::Ok, &playing(), ms(now, 30)),
+            Do::Transport(Transport::Next)
+        );
+        assert_eq!(dock.key(Key::Back, &playing(), ms(now, 40)), Do::Nothing);
+        assert!(!dock.visible(), "Back closes the dock");
+        assert_eq!(dock.key(Key::Back, &playing(), ms(now, 50)), Do::Quit);
+    }
+
+    #[test]
     fn moving_the_pointer_shows_the_dock_and_focuses_what_is_under_it() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         dock.pointer_moved(None, &playing(), now);
