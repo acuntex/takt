@@ -213,6 +213,61 @@ function score(states, beats, ref, lowOnsets, start) {
   };
 }
 
+// The onset-strength curve of a track: the half-wave-rectified flux of the chosen bands, minus
+// its own moving average over 0.5 s, one value per hop (10.7 ms).
+function envelope(flux, bands, from, to) {
+  const HOP_S = 512 / RATE;
+  const pts = flux.filter((f) => f.t >= from && f.t < to);
+  const raw = pts.map((f) => bands.reduce((a, b) => a + f[b], 0));
+  const half = Math.round(0.25 / HOP_S);
+  const out = [];
+  let sum = 0;
+  const q = [];
+  for (let k = 0; k < raw.length; k++) {
+    q.push(raw[k]);
+    sum += raw[k];
+    if (q.length > 2 * half + 1) sum -= q.shift();
+    out.push({ t: pts[k].t, s: Math.max(0, raw[k] - sum / q.length) });
+  }
+  return out;
+}
+
+// Like series(), on a continuous envelope instead of peak-picked onsets.
+function fluxSeries(env, from, to, v) {
+  const out = [];
+  const HOP_S = 512 / RATE;
+  const lagLo = Math.round(MIN_LAG / HOP_S);
+  const lagHi = Math.round(MAX_LAG / HOP_S);
+  let lo = 0;
+  for (let t = from + WINDOW_S; t < to; t += STEP_S) {
+    while (env[lo] && env[lo].t < t - v.win) lo++;
+    let hi = lo;
+    while (env[hi] && env[hi].t <= t) hi++;
+    const w = env.slice(lo, hi);
+    if (w.length < 400) continue;
+    const x = Float64Array.from(w, (e) => e.s);
+    const n = x.length;
+    const acf = new Float64Array(2 * lagHi + 1);
+    for (let lag = lagLo; lag < acf.length && lag < n; lag++) {
+      let acc = 0;
+      for (let i = 0; i + lag < n; i++) acc += x[i] * x[i + lag];
+      acf[lag] = acc / (n - lag);
+    }
+    let best = null;
+    for (let lag = lagLo; lag <= lagHi; lag++) {
+      const prior = Math.exp(-0.5 * (Math.log2((lag * HOP_S) / 0.5) / 0.5) ** 2);
+      const acc = (acf[lag] + 0.5 * acf[2 * lag]) * prior;
+      if (best === null || acc > best.acc) best = { lag, acc };
+    }
+    if (!best || best.acc <= 0) continue;
+    const period = fold(best.lag * HOP_S);
+    const offset = phaseOf(w, period);
+    if (offset === null) continue;
+    out.push({ t, period, offset: offset % period });
+  }
+  return out;
+}
+
 function load(file, chunks) {
   return fs
     .readFileSync(file, "utf8")
@@ -234,10 +289,22 @@ const VARIANTS = [
   ["u: uncapped, c", "uncapped", { phaseFrom: "low", phaseWin: 24, relock: true }],
 ];
 
-function run(dir, capped, uncapped) {
+function loadFlux(file, chunks) {
+  return fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [sample, low, mid, high] = l.split(" ").map(Number);
+      return { t: byteTime(chunks, sample * FRAME) / 1000, low, mid, high };
+    });
+}
+
+function run(dir, capped, uncapped, fluxFile) {
   const events = readJsonl(path.join(dir, "events.jsonl"));
   const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
   const sets = { capped: load(capped, chunks), uncapped: load(uncapped, chunks) };
+  const flux = fluxFile ? loadFlux(fluxFile, chunks) : null;
   const list = tracksOf(events);
   console.log(
     "track | variant | tempo exact % | phase median ms | bias ms | within 50 % | within 100 % | lock s | jitter ms | extreme on a low hit %"
@@ -268,6 +335,27 @@ function run(dir, capped, uncapped) {
         [i + 1, name, r.exact, r.median, r.bias, r.w50, r.w100, r.lock, r.jitter, r.hit].join(" | ")
       );
     }
+    if (flux) {
+      const lowHits = sets.uncapped.filter(
+        (o) => o.band === "low" && o.t >= start && o.t < until / 1000
+      );
+      const end = Math.min(until / 1000, beats[beats.length - 1]);
+      for (const [name, bands, win] of [
+        ["f: flux low, 8 s", ["low"], 8],
+        ["f: flux low+mid, 8 s", ["low", "mid"], 8],
+        ["f: flux low+mid, 16 s", ["low", "mid"], 16],
+        ["f: flux all, 16 s", ["low", "mid", "high"], 16],
+      ]) {
+        const env = envelope(flux, bands, start, until / 1000);
+        const r = score(fluxSeries(env, start, end, { win }), beats, ref, lowHits, start);
+        if (!r) continue;
+        console.log(
+          [i + 1, name, r.exact, r.median, r.bias, r.w50, r.w100, r.lock, r.jitter, r.hit].join(
+            " | "
+          )
+        );
+      }
+    }
   });
 }
 
@@ -278,6 +366,6 @@ if (require.main === module) {
     );
     process.exit(2);
   }
-  run(process.argv[2], process.argv[3], process.argv[4]);
+  run(process.argv[2], process.argv[3], process.argv[4], process.argv[5]);
 }
 module.exports = { estimate };

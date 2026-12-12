@@ -647,9 +647,17 @@ mod tests {
             .and_then(|v| v.parse().ok())
             .unwrap_or(REFRACTORY);
         let mut detector = Detector::new().with_refractory(refractory);
-        for chunk in mono.chunks(4_800) {
+        let flux = std::env::var("TAKT_DUMP_FLUX").is_ok();
+        // One hop at a time, so that each push adds at most one flux value.
+        for chunk in mono.chunks(if flux { HOP } else { 4_800 }) {
+            let seen = detector.fluxes.last().map(|f| f.0);
             for o in detector.push(chunk) {
                 println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
+            }
+            if let Some((at, _, bands)) = detector.fluxes.last().filter(|f| Some(f.0) != seen) {
+                if flux {
+                    println!("FLUX {at} {:.3} {:.3} {:.3}", bands[0], bands[1], bands[2]);
+                }
             }
         }
     }
