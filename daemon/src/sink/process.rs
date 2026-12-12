@@ -550,6 +550,11 @@ async fn pump_decoder_to_bridge(mut stdout: ChildStdout, shared: Arc<Shared>) {
     }
 }
 
+/// An onset's strength (0 to 1) as the queue holds it: in thousandths.
+fn thousandths(strength: f32) -> u16 {
+    (strength * 1000.0).round() as u16
+}
+
 /// Pumps PCM from the bridge into the player's stdin.
 ///
 /// Waits for data outside the lock; under the `io` lock, waits if `flushing` is active,
@@ -643,7 +648,7 @@ async fn pump_bridge_to_player(
                             queue.ingest(
                                 onset.at,
                                 Data::Onset {
-                                    strength: (onset.strength * 1000.0).round() as u16,
+                                    strength: thousandths(onset.strength),
                                     band: onset.band,
                                 },
                             );
@@ -718,4 +723,16 @@ async fn reap_all(children: &Mutex<Children>) {
     let _ = children.pacat.start_kill();
     let _ = children.gst.wait().await;
     let _ = children.pacat.wait().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_onsets_strength_is_kept_in_thousandths() {
+        assert_eq!(thousandths(0.0), 0);
+        assert_eq!(thousandths(0.4567), 457);
+        assert_eq!(thousandths(1.0), 1_000);
+    }
 }

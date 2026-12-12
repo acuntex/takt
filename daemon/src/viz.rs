@@ -1028,4 +1028,9 @@ mod tests {
         assert!(queue.reset().unwrap().contains("peak 1"));
         assert!(queue.reset().is_none());
     }
+
+    #[test]
+    fn the_queue_has_a_debug_form_that_names_it() {
+        assert!(format!("{:?}", VizQueue::new(4)).contains("VizQueue"));
+    }
 }
