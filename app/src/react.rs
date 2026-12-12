@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::anim::{Curve, Tween};
 use crate::avail::{Availability, Gains, Kind};
+use crate::calib;
 use crate::viz::{Data, Frame};
 
 /// How far ahead of `now` the caller takes frames from the queue: the nod starts its dip 120 ms
@@ -170,8 +171,6 @@ const MAX_DT: f32 = 0.1;
 const RING_APART: Duration = Duration::from_millis(250);
 /// A beat that has not been seen for this long no longer counts as "beats arrive".
 const BEATLESS: Duration = Duration::from_millis(1500);
-/// Below this loudness (0 to 1) a beat is not a hit: the music has ended or fallen silent.
-const BEAT_FLOOR: f32 = 0.08;
 
 /// The beat effects glide down this long when the beats left or were cleared.
 const BEAT_RELEASE_MS: f32 = 600.0;
@@ -192,6 +191,13 @@ pub struct Engine {
     loud_to: f32,
     /// The last loudness that was heard (not zeroed by staleness): what judges a beat.
     last_level: Option<f32>,
+    /// The stream's loudness range, the quiet state and the band gains (spec 7.4b): they follow
+    /// the stream, so a track change does not touch them; a reconnect does.
+    range: calib::Loudness,
+    quiet: calib::Quiet,
+    band_gains: calib::Bands,
+    /// When the last loudness and the last spectrum frame were due, for their durations.
+    frame_at: [Option<Instant>; 2],
     bins_to: [f32; BANDS],
     light_to: (f32, f32),
     /// When each type was last heard: loudness, spectrum, f_peak.
@@ -225,6 +231,10 @@ impl Engine {
             swing: (0, SWING_GAP, None),
             loud_to: 0.0,
             last_level: None,
+            range: calib::Loudness::new(),
+            quiet: calib::Quiet::default(),
+            band_gains: calib::Bands::new(),
+            frame_at: [None; 2],
             bins_to: [0.0; BANDS],
             light_to: (0.0, 0.0),
             heard: [None; 3],
@@ -261,6 +271,14 @@ impl Engine {
         if let Some(gates) = &mut self.gates {
             gates.clear(now);
         }
+    }
+
+    /// A (re)connect to the daemon: the stream's calibration starts again.
+    pub fn reset_calibration(&mut self) {
+        self.range.reset();
+        self.quiet.reset();
+        self.band_gains.reset();
+        self.frame_at = [None; 2];
     }
 
     pub fn intensity(&self) -> Intensity {
@@ -304,6 +322,12 @@ impl Engine {
             }
         }
         self.apply_due(now);
+        match self.last_level {
+            Some(x) => {
+                self.quiet.step(x, self.range.bounds(), dt);
+            }
+            None => self.quiet.reset(),
+        }
         self.let_stale_go(now);
         self.fire_beats(now);
         self.beats
@@ -445,6 +469,7 @@ impl Engine {
         self.light_to.1 = 0.0;
         self.last_beat_seen = None;
         self.last_level = None;
+        self.quiet.reset();
     }
 
     fn apply_due(&mut self, now: Instant) {
@@ -453,8 +478,10 @@ impl Engine {
         for frame in self.pending.drain(..due) {
             match frame.data {
                 Data::Loudness(level) => {
-                    self.loud_to = f32::from(level) / 65535.0;
-                    self.last_level = Some(self.loud_to);
+                    let x = f32::from(level) / 65535.0;
+                    let dt = Self::frame_dt(&mut self.frame_at[0], frame.at);
+                    self.loud_to = self.range.step(x, dt);
+                    self.last_level = Some(x);
                     self.heard[0] = Some(frame.at);
                     if let Some(gates) = &mut self.gates {
                         gates.heard(Kind::Loudness, frame.at);
@@ -465,11 +492,15 @@ impl Engine {
                     if let Some(gates) = &mut self.gates {
                         gates.heard(Kind::Spectrum, frame.at);
                     }
-                    for (i, to) in self.bins_to.iter_mut().enumerate() {
+                    let mut raw = [0.0; BANDS];
+                    for (i, to) in raw.iter_mut().enumerate() {
                         *to = bins
                             .get(i * bins.len() / BANDS)
                             .map_or(0.0, |&bin| f32::from(bin) / 65535.0);
                     }
+                    let dt = Self::frame_dt(&mut self.frame_at[1], frame.at);
+                    self.band_gains.step(&raw, dt);
+                    self.bins_to = self.band_gains.apply(&raw).map(|v| v.min(1.0));
                 }
                 Data::FPeak { hz, amp } => {
                     self.heard[2] = Some(frame.at);
@@ -507,9 +538,20 @@ impl Engine {
         }
     }
 
-    /// The last loudness heard is below the floor: beats dated now are not music.
+    /// How long the frame due at `at` lasted: the time since the one before it, at most 0.2 s,
+    /// and 0 for the first.
+    fn frame_dt(last: &mut Option<Instant>, at: Instant) -> f32 {
+        let dt = last.map_or(0.0, |was| {
+            at.saturating_duration_since(was).as_secs_f32().min(0.2)
+        });
+        *last = Some(at);
+        dt
+    }
+
+    /// The music is quiet (clearly below the stream's own range, or silent): beats dated now are
+    /// not music.
     fn silent(&self) -> bool {
-        self.last_level.is_some_and(|level| level < BEAT_FLOOR)
+        self.quiet.is_quiet()
     }
 
     /// A beat that has come is a hit, unless the last one was under 250 ms ago, or unless the
@@ -665,7 +707,7 @@ mod tests {
         let mut last = Reaction::REST;
         let mut ms = from_ms;
         while ms <= to_ms {
-            let mut frames = vec![frame(t0, ms, Data::Loudness(40_000))];
+            let mut frames = vec![frame(t0, ms, Data::Loudness(50_000))];
             if with_spectrum {
                 frames.push(frame(t0, ms, Data::Spectrum(vec![50_000; 16])));
             }
@@ -674,6 +716,142 @@ mod tests {
             ms += 30;
         }
         last
+    }
+
+    /// Feeds `loud` (u16) and, when given, `bins` every 30 ms from `from_ms` to `to_ms`.
+    fn feed(
+        engine: &mut Engine,
+        t0: Instant,
+        (from_ms, to_ms): (u64, u64),
+        loud: u16,
+        bins: Option<&[u16]>,
+    ) -> Reaction {
+        let mut last = Reaction::REST;
+        let mut ms = from_ms;
+        while ms <= to_ms {
+            let mut frames = vec![frame(t0, ms, Data::Loudness(loud))];
+            if let Some(bins) = bins {
+                frames.push(frame(t0, ms, Data::Spectrum(bins.to_vec())));
+            }
+            engine.push(frames);
+            last = engine.step(at(t0, ms), true, false);
+            ms += 30;
+        }
+        last
+    }
+
+    #[test]
+    fn loudness_is_placed_in_the_streams_range() {
+        let t0 = Instant::now();
+        // The start range is 0.50 to 0.76: 0.63 sits in the middle, 0.50 at the bottom.
+        let mut mid = lively(t0);
+        let r = feed(&mut mid, t0, (0, 8_000), (0.63 * 65535.0) as u16, None);
+        assert!(near(r.loudness, 0.5), "{}", r.loudness);
+        let mut low = lively(t0);
+        let r = feed(&mut low, t0, (0, 8_000), (0.50 * 65535.0) as u16, None);
+        assert!(r.loudness < 0.05, "{}", r.loudness);
+    }
+
+    #[test]
+    fn the_range_survives_a_track_change_and_goes_with_a_reconnect() {
+        let t0 = Instant::now();
+        let mut engine = lively(t0);
+        // A loud stream for two minutes pulls the top of the range up.
+        feed(&mut engine, t0, (0, 120_000), (0.95 * 65535.0) as u16, None);
+        engine.clear(at(t0, 120_030));
+        let r = feed(
+            &mut engine,
+            t0,
+            (121_000, 129_000),
+            (0.76 * 65535.0) as u16,
+            None,
+        );
+        assert!(
+            r.loudness < 0.9,
+            "the range stayed: 0.76 is not the top any more: {}",
+            r.loudness
+        );
+        engine.reset_calibration();
+        let r = feed(
+            &mut engine,
+            t0,
+            (130_000, 138_000),
+            (0.76 * 65535.0) as u16,
+            None,
+        );
+        assert!(r.loudness > 0.95, "back at the start range: {}", r.loudness);
+    }
+
+    #[test]
+    fn a_quiet_passage_below_the_range_stops_the_beats_after_300_ms() {
+        let t0 = Instant::now();
+        let mut engine = lively(t0);
+        feed(&mut engine, t0, (0, 2_000), (0.63 * 65535.0) as u16, None);
+        // 0.40 is under 0.50 - 0.25 * 0.26 = 0.435: the music has fallen away, with no zero frame.
+        engine.push(vec![beat(t0, 2_600, false), beat(t0, 3_400, false)]);
+        feed(
+            &mut engine,
+            t0,
+            (2_010, 3_000),
+            (0.40 * 65535.0) as u16,
+            None,
+        );
+        let r = feed(
+            &mut engine,
+            t0,
+            (3_010, 3_600),
+            (0.40 * 65535.0) as u16,
+            None,
+        );
+        assert!(
+            r.ring < 0.1,
+            "a beat dated into a fade makes no ring: {}",
+            r.ring
+        );
+        assert!(r.nod.abs() < 0.05, "nor a nod: {}", r.nod);
+    }
+
+    #[test]
+    fn beats_in_a_loud_passage_still_hit() {
+        let t0 = Instant::now();
+        let mut engine = lively(t0);
+        feed(&mut engine, t0, (0, 2_000), (0.63 * 65535.0) as u16, None);
+        engine.push(vec![beat(t0, 2_500, true)]);
+        let mut peak = 0.0f32;
+        let mut ms = 2_010;
+        while ms <= 2_700 {
+            engine.push(vec![frame(t0, ms, Data::Loudness((0.63 * 65535.0) as u16))]);
+            peak = peak.max(engine.step(at(t0, ms), true, false).ring);
+            ms += 30;
+        }
+        assert!(peak > 0.5, "{peak}");
+    }
+
+    #[test]
+    fn a_bass_heavy_spectrum_is_brought_down_over_minutes() {
+        let t0 = Instant::now();
+        // A spectrum 1.3 x the 2.10 shape: after ten minutes the bass band reads about its target.
+        let shape = |scale: f32| -> Vec<u16> {
+            (0..BANDS)
+                .map(|b| {
+                    let target = match b {
+                        0..=2 => 0.44,
+                        3..=9 => 0.44 - (b as f32 - 2.0) / 8.0 * 0.22,
+                        _ => 0.22,
+                    };
+                    (target * scale * 65535.0) as u16
+                })
+                .collect()
+        };
+        let mut engine = lively(t0);
+        let r = feed(&mut engine, t0, (0, 2_000), 40_000, Some(&shape(1.3)));
+        assert!(
+            r.bands[0] > 0.5,
+            "at first the bass reads as sent: {}",
+            r.bands[0]
+        );
+        let r = feed(&mut engine, t0, (2_030, 600_000), 40_000, Some(&shape(1.3)));
+        assert!((r.bands[0] - 0.44).abs() < 0.04, "{}", r.bands[0]);
     }
 
     #[test]
@@ -1057,15 +1235,17 @@ mod tests {
             frame(t0, 1_000, Data::Loudness(500)),
             beat(t0, 400, true),
             // The music has fallen silent: the tracker still dated two beats.
-            beat(t0, 1_300, false),
-            beat(t0, 1_800, false),
+            beat(t0, 1_700, false),
+            beat(t0, 2_200, false),
         ]);
         assert!(
             engine.step(at(t0, 430), true, false).ring > 0.5,
             "audible beat"
         );
+        // The quiet state needs 300 ms to settle (1_000 to 1_300).
         for ms in [
-            1_190, 1_260, 1_320, 1_330, 1_690, 1_760, 1_820, 1_830, 2_000,
+            1_200, 1_300, 1_400, 1_500, 1_600, 1_660, 1_720, 1_730, 2_100, 2_160, 2_220, 2_230,
+            2_400,
         ] {
             let r = engine.step(at(t0, ms), true, false);
             assert!(r.ring < 0.1, "{ms}: ring {}", r.ring);
