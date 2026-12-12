@@ -3,7 +3,7 @@
 // two beats dated after the music has ended.
 "use strict";
 const assert = require("assert");
-const { analyze } = require("./viz/analyze.js");
+const { analyze, maxOf } = require("./viz/analyze.js");
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -91,4 +91,13 @@ bare.events = bare.events.filter((e) => !(e.data && e.data.beats));
 const none = analyze(bare)[0];
 assert.strictEqual(none.beats, 0);
 assert.strictEqual(none.medianMs, null);
+// A long recording has far more windows than a spread argument list can hold.
+assert.strictEqual(
+  maxOf(
+    Array.from({ length: 400000 }, (_, i) => i % 1000),
+    0
+  ),
+  999
+);
+assert.strictEqual(maxOf([], 7), 7);
 console.log("viz analysis: ok");
