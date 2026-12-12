@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,7 +50,9 @@ use tokio::sync::{watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use super::bridge::Bridge;
+use crate::onset::Tap;
 use crate::visual::{AudioAnalyzer, SharedAudioVisual};
+use crate::viz::Data;
 
 /// Default decoder binary. The TV has `gst-launch-1.0`; the brief's `gst-launch` is
 /// shorthand.
@@ -548,6 +550,11 @@ async fn pump_decoder_to_bridge(mut stdout: ChildStdout, shared: Arc<Shared>) {
     }
 }
 
+/// An onset's strength (0 to 1) as the queue holds it: in thousandths.
+fn thousandths(strength: f32) -> u16 {
+    (strength * 1000.0).round() as u16
+}
+
 /// Pumps PCM from the bridge into the player's stdin.
 ///
 /// Waits for data outside the lock; under the `io` lock, waits if `flushing` is active,
@@ -568,6 +575,9 @@ async fn pump_bridge_to_player(
     }
 
     let mut analyzer = AudioAnalyzer::default();
+    let viz = visual.as_ref().and_then(|visual| visual.read().ok()?.viz());
+    let mut tap = Tap::new();
+    let mut last_level = 0.0f32;
     let mut buf = vec![0u8; PLAYER_WRITE_BUF];
     // Underrun bookkeeping: `delivered` says audio reached the player since the bridge last
     // went empty, so a single idle period counts once instead of once per loop iteration.
@@ -586,6 +596,7 @@ async fn pump_bridge_to_player(
                 // result of that flush, not an underrun.
                 epoch = io.epoch;
                 delivered = false;
+                tap.reset();
             }
             if io.flushing {
                 flush_notified.as_mut().enable();
@@ -625,6 +636,25 @@ async fn pump_bridge_to_player(
             let levels = analyzer.analyze(&buf[..n]);
             if let Ok(mut visual) = visual.write() {
                 visual.update(levels);
+            }
+            if let Some(viz) = &viz {
+                // An onset is reported a hop after its peak, maybe in the next chunk: the louder of the
+                // two decides the loudness floor.
+                let found = tap.feed(&buf[..n], levels.level.max(last_level), Instant::now());
+                last_level = levels.level;
+                if !found.is_empty() {
+                    if let Ok(mut queue) = viz.write() {
+                        for onset in found {
+                            queue.ingest(
+                                onset.at,
+                                Data::Onset {
+                                    strength: thousandths(onset.strength),
+                                    band: onset.band,
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -693,4 +723,16 @@ async fn reap_all(children: &Mutex<Children>) {
     let _ = children.pacat.start_kill();
     let _ = children.gst.wait().await;
     let _ = children.pacat.wait().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_onsets_strength_is_kept_in_thousandths() {
+        assert_eq!(thousandths(0.0), 0);
+        assert_eq!(thousandths(0.4567), 457);
+        assert_eq!(thousandths(1.0), 1_000);
+    }
 }

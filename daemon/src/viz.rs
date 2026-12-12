@@ -33,7 +33,6 @@ pub enum Data {
     Peak(u8),
     /// An onset the daemon found in the audio itself (not the server's `Peak`): strength in
     /// thousandths (0 to 1000) and the band with most of its flux.
-    #[allow(dead_code)] // the sink feeds it from the next layer
     Onset {
         strength: u16,
         band: crate::onset::Band,
@@ -101,6 +100,12 @@ pub struct VizQueue {
     stream_epoch: u64,
     clears: VecDeque<(u64, Clear)>,
     clear_epoch: u64,
+}
+
+impl std::fmt::Debug for VizQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VizQueue").finish_non_exhaustive()
+    }
 }
 
 /// What one connection has already been told.
@@ -235,7 +240,7 @@ impl VizQueue {
         let Some(started) = tally.started else {
             return;
         };
-        let names = ["beat", "loudness", "f_peak", "spectrum", "peak"];
+        let names = ["beat", "loudness", "f_peak", "spectrum", "peak", "onset"];
         let rel = |at: Option<Instant>| {
             at.map_or("-".to_string(), |at| {
                 format!("{:+}", signed_ms(at, started))
@@ -1022,5 +1027,10 @@ mod tests {
         queue.ingest(t0, Data::Peak(3));
         assert!(queue.reset().unwrap().contains("peak 1"));
         assert!(queue.reset().is_none());
+    }
+
+    #[test]
+    fn the_queue_has_a_debug_form_that_names_it() {
+        assert!(format!("{:?}", VizQueue::new(4)).contains("VizQueue"));
     }
 }
