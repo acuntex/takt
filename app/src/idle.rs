@@ -336,6 +336,24 @@ mod tests {
     }
 
     #[test]
+    fn every_idle_begins_the_dance_afresh_from_the_rest_centre() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        let home = idle.dancer.centre();
+        idle.start(s(t0, 5.0));
+        // It dances for half a minute, far from where it began.
+        for k in 1..=1_800 {
+            idle.dance(s(t0, 5.0 + k as f32 / 60.0), 1.0, 0.5);
+        }
+        let away = idle.dancer.centre();
+        assert!((away.0 - home.0).hypot(away.1 - home.1) > 100.0, "{away:?}");
+        // A new idle (here, the start of one) puts it back and restarts its clock.
+        idle.start(s(t0, 60.0));
+        assert_eq!(idle.dancer.centre(), home);
+        assert_eq!(idle.danced, s(t0, 60.0));
+    }
+
+    #[test]
     fn starting_goes_straight_into_idle_from_now() {
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
