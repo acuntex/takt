@@ -164,6 +164,7 @@ impl Screen {
                 self.online = false;
                 self.viz.reset();
                 self.react.clear(now);
+                self.react.reset_calibration();
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
             }
