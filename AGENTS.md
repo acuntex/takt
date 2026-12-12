@@ -30,7 +30,7 @@ Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant on
 # local checks (same order as the skill verify); everything here is TV-free
 node --check web/app.js && node --check web/visual.js && node --check web/progress.js
 node scripts/test-visual.js && node scripts/test-progress.js
-node scripts/version-check.js          # appinfo.json, Cargo.toml, Cargo.lock, setup.sh, ls2 manifest
+node scripts/version-check.js          # appinfo.json, both Cargo.toml and Cargo.lock, setup.sh, ls2 manifest
 node scripts/skills-check.js            # validates the skill frontmatter
 pnpm exec prettier --check .            # pinned prettier 3.9.10
 (for t in tests/hooks/*.sh; do bash "$t" || exit 1; done) # hook tests
