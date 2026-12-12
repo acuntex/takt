@@ -37,6 +37,7 @@ mod shadow;
 mod shapes;
 mod stage;
 mod status;
+mod tempo;
 mod text;
 mod tilt;
 mod viz;

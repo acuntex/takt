@@ -142,3 +142,9 @@ a click track, a drum solo and a 111 BPM track lock with a phase median of 8 to 
 % of the beats within 50 ms, while a 100 BPM track (peaks at 100 and 134 BPM, a 4:3 ambiguity) still
 locks too often, at a stable offset from Music Assistant's beats. Tempi above 140 BPM are folded and
 not claimed: the corpus has no long clip of 150 to 180 BPM.
+
+In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
+the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
+the cover with the same amplitudes as the beats (gain: confidence times what the server's beats do
+not already carry; the onset accents give way by half). Without a message it fades after 2 s and is
+gone after 4 s.
