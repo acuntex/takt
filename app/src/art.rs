@@ -101,7 +101,10 @@ pub fn brand_room(width: u32, height: u32) -> Rgba {
             let mut pixel = [0_u8; 4];
             for c in 0..3 {
                 let base = NIGHT[c] * (1.0 - a) + VIOLET[c] * a;
-                pixel[c] = (base * (1.0 - b) + INDIGO[c] * b).round() as u8;
+                let noise = dither(x, y);
+                pixel[c] = (base * (1.0 - b) + INDIGO[c] * b + noise)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
             }
             pixel[3] = 255;
             data.extend(pixel);
@@ -127,6 +130,15 @@ fn vignette_alpha(u: f32, v: f32) -> f32 {
     } else {
         0.25 + 0.45 * (r - 0.55) / 0.45
     }
+}
+
+/// A fixed noise from -0.5 to 0.5 for the pixel (x, y): added before a value is rounded to 8 bits,
+/// it turns a slow gradient's wide flat steps into a fine mix of the two neighbouring levels.
+/// The room shader adds the same kind of noise after sampling; both are needed, since a picture
+/// that is already rounded holds its steps.
+fn dither(x: u32, y: u32) -> f32 {
+    let t = (x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract();
+    (52.982_92 * t).fract() - 0.5
 }
 
 /// `small` stretched to `width` x `height` with a cubic (Catmull-Rom) fit instead of the GPU's
@@ -170,7 +182,8 @@ pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
                     .iter()
                     .map(|&(j, w)| w * wide[(j * width as usize + x) * 4 + c])
                     .sum();
-                data.push(sum.round().clamp(0.0, 255.0) as u8);
+                let noise = if c < 3 { dither(x as u32, y) } else { 0.0 };
+                data.push((sum + noise).round().clamp(0.0, 255.0) as u8);
             }
         }
     }
@@ -332,6 +345,21 @@ mod tests {
         };
         let big = smooth_upscale(&flat, 30, 30);
         assert!(big.data.chunks(4).all(|p| p == [7, 8, 9, 255]));
+    }
+
+    #[test]
+    fn a_step_of_one_level_between_samples_becomes_a_mix_not_a_hard_edge() {
+        let small = Rgba {
+            width: 24,
+            height: 1,
+            data: (0..24)
+                .flat_map(|x| [if x < 12 { 10 } else { 11 }, 13, 18, 255])
+                .collect(),
+        };
+        let big = smooth_upscale(&small, 480, 2);
+        let row: Vec<u8> = (0..480).map(|x| pixel(&big, x, 0)[0]).collect();
+        let changes = row.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(changes > 6, "{changes}");
     }
 
     #[test]
