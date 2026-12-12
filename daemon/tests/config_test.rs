@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use config::Config;
+use config::{BeatReaction, Config};
 use serde_json::{json, Value};
 
 /// Temporary directory that is removed when the test finishes.
@@ -121,16 +121,23 @@ fn missing_file_creates_defaults_with_a_stable_keypair() {
     assert_eq!(second.server, first.server);
     assert_eq!(second.player_name, first.player_name);
 
-    // The on-disk JSON has exactly the six public fields, never the source path.
+    assert_eq!(
+        first.beat_reaction,
+        BeatReaction::Subtle,
+        "the reaction defaults to subtle"
+    );
+
+    // The on-disk JSON has exactly the seven public fields, never the source path.
     let object = read_json(&path);
     let object = object.as_object().expect("config is a JSON object");
-    assert_eq!(object.len(), 6, "unexpected fields in serialized config");
+    assert_eq!(object.len(), 7, "unexpected fields in serialized config");
     assert!(object.contains_key("server"));
     assert!(object.contains_key("player_name"));
     assert!(object.contains_key("client_id"));
     assert!(object.contains_key("client_secret"));
     assert_eq!(object["auto_open"], true);
     assert_eq!(object["output_delay_ms"], 0);
+    assert_eq!(object["beat_reaction"], "subtle");
     assert!(!object.contains_key("path"));
 
     // Atomic save must not leave a temp file behind.
@@ -325,7 +332,7 @@ fn corrupt_identity_file_is_replaced_instead_of_blocking_startup() {
     let json = read_json(&path);
     assert_eq!(json["client_id"], config.client_id);
     assert_eq!(json["client_secret"], config.client_secret);
-    assert_eq!(json.as_object().expect("object").len(), 6);
+    assert_eq!(json.as_object().expect("object").len(), 7);
     #[cfg(unix)]
     assert_mode_0600(&path);
     assert_eq!(
@@ -389,7 +396,7 @@ fn old_32_hex_client_id_is_migrated_to_a_keypair() {
     let json = read_json(&path);
     assert_eq!(json["client_id"], config.client_id);
     assert_eq!(json["client_secret"], config.client_secret);
-    assert_eq!(json.as_object().expect("object").len(), 6);
+    assert_eq!(json.as_object().expect("object").len(), 7);
     #[cfg(unix)]
     assert_mode_0600(&path);
 
@@ -451,7 +458,7 @@ fn missing_or_invalid_key_material_is_regenerated() {
         let json = read_json(&path);
         assert_eq!(json["client_id"], config.client_id);
         assert_eq!(json["client_secret"], config.client_secret);
-        assert_eq!(json.as_object().expect("object").len(), 6);
+        assert_eq!(json.as_object().expect("object").len(), 7);
         #[cfg(unix)]
         assert_mode_0600(&path);
         assert_eq!(
@@ -498,7 +505,7 @@ fn individually_valid_but_mismatched_keypair_is_regenerated() {
     let json = read_json(&path);
     assert_eq!(json["client_id"], config.client_id);
     assert_eq!(json["client_secret"], config.client_secret);
-    assert_eq!(json.as_object().expect("object").len(), 6);
+    assert_eq!(json.as_object().expect("object").len(), 7);
 
     // Regeneration is persisted and stable: a second load keeps the new identity.
     let reloaded = Config::load(&path).expect("load regenerated config");
@@ -622,5 +629,43 @@ fn unreadable_or_unwritable_path_returns_an_error() {
     assert!(
         !dir.path().join("missing-parent").exists(),
         "load must not create a partial directory tree"
+    );
+}
+
+#[test]
+fn the_beat_reaction_round_trips_and_a_wrong_value_falls_back_to_subtle() {
+    let dir = TempDir::new("beat-reaction");
+    let path = dir.path().join("config.json");
+    let mut config = Config::load(&path).expect("defaults");
+    for (reaction, stored) in [
+        (BeatReaction::Off, "off"),
+        (BeatReaction::Subtle, "subtle"),
+        (BeatReaction::Lively, "lively"),
+    ] {
+        config.beat_reaction = reaction;
+        config.save().expect("save");
+        assert_eq!(read_json(&path)["beat_reaction"], stored);
+        assert_eq!(Config::load(&path).expect("reload").beat_reaction, reaction);
+    }
+    // A typo, a number or null must not cost the identity: they read as the default.
+    for bad in [json!("loud"), json!(3), json!(null), json!("")] {
+        let mut document = read_json(&path);
+        let id = document["client_id"].clone();
+        document["beat_reaction"] = bad.clone();
+        fs::write(&path, document.to_string()).expect("write");
+        let loaded = Config::load(&path).expect("load");
+        assert_eq!(loaded.beat_reaction, BeatReaction::Subtle, "stored {bad}");
+        assert_eq!(loaded.client_id, id.as_str().expect("id"), "identity kept");
+    }
+    // An older file without the key reads as the default as well.
+    let mut document = read_json(&path);
+    document
+        .as_object_mut()
+        .expect("object")
+        .remove("beat_reaction");
+    fs::write(&path, document.to_string()).expect("write");
+    assert_eq!(
+        Config::load(&path).expect("load").beat_reaction,
+        BeatReaction::Subtle
     );
 }
