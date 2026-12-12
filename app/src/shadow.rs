@@ -75,6 +75,9 @@ mod tests {
         assert_eq!((x, y, w, h), (150.0 - 70.0, 190.0 - 40.0, 740.0, 740.0));
         let (uv, alpha) = placed(None);
         assert!((uv[0] - x / 1920.0).abs() < 1e-6 && (uv[3] - h / 1080.0).abs() < 1e-6);
+        // Every component is a fraction of the screen: the width by 1920, the height by 1080.
+        assert!((uv[1] - y / 1080.0).abs() < 1e-6, "{}", uv[1]);
+        assert!((uv[2] - w / 1920.0).abs() < 1e-6, "{}", uv[2]);
         assert_eq!(alpha, 1.0);
     }
 
