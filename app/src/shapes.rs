@@ -91,7 +91,7 @@ pub fn symbol(side: u32) -> Rgba {
 const SYMBOL_RADIUS: f32 = 4.5;
 
 /// The logo's path as a polyline in a 100 x 100 square.
-fn symbol_points() -> Vec<(f32, f32)> {
+pub(crate) fn symbol_points() -> Vec<(f32, f32)> {
     const PATH: [[(f32, f32); 4]; 3] = [
         [(50.0, 82.0), (50.0, 93.0), (27.0, 79.0), (15.0, 64.0)],
         [(15.0, 64.0), (34.0, 49.0), (66.0, 49.0), (85.0, 64.0)],
