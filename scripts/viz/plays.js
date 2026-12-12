@@ -94,7 +94,7 @@ if (process.env.TV_HOST) {
         "-o",
         "BatchMode=yes",
         `root@${process.env.TV_HOST}`,
-        "grep -E 'takt-app: (beat|clear)|artwork|early' /tmp/takt-app.log | tail -40",
+        "grep -E 'beat [0-9]+ since|clear after|title changed|artwork|early' /tmp/takt-app.log | tail -40",
       ],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
     );

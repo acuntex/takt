@@ -94,7 +94,11 @@ const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
 
 /// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
-fn log_line(line: &str) {
+pub(crate) fn log_line(line: &str) {
+    // The tests write no log (the file on a host would fill with their lines).
+    if cfg!(test) {
+        return;
+    }
     eprintln!("takt-app: {line}");
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
