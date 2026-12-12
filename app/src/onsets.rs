@@ -42,7 +42,8 @@ impl Confidence {
     /// An onset that counts (strong enough) was heard at `at`.
     pub fn note(&mut self, at: Instant) {
         self.times.push_back(at);
-        while self.times.len() > 64 {
+        // One in, one out: it never holds more than 64.
+        if self.times.len() > 64 {
             self.times.pop_front();
         }
     }
@@ -200,5 +201,109 @@ mod tests {
         }
         c.clear();
         assert_eq!(c.step(t0 + Duration::from_secs(11)), 0.0);
+    }
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    /// A `Confidence` that has heard onsets at `ms` (from `t0`).
+    fn heard(t0: Instant, ms: &[u64]) -> Confidence {
+        let mut c = Confidence::new();
+        for &m in ms {
+            c.note(at(t0, m));
+        }
+        c
+    }
+
+    #[test]
+    fn smoothstep_is_the_cubic_between_its_ends() {
+        assert_eq!(smoothstep(0.0, 1.0, 0.0), 0.0);
+        assert_eq!(smoothstep(0.0, 1.0, 1.0), 1.0);
+        assert!((smoothstep(0.0, 10.0, 5.0) - 0.5).abs() < 1e-6);
+        assert!((smoothstep(0.0, 1.0, 0.25) - 0.15625).abs() < 1e-6);
+        assert_eq!(smoothstep(0.0, 1.0, 7.0), 1.0, "clamped");
+    }
+
+    #[test]
+    fn it_remembers_at_most_64_onsets() {
+        let t0 = Instant::now();
+        let mut c = Confidence::new();
+        for k in 0..200 {
+            c.note(at(t0, k * 10));
+            assert!(c.times.len() <= 64);
+        }
+        assert_eq!(c.times.len(), 64);
+        assert_eq!(c.times.front().copied(), Some(at(t0, 136 * 10)));
+    }
+
+    #[test]
+    fn the_regularity_needs_three_gaps_and_looks_at_the_last_eight() {
+        let t0 = Instant::now();
+        // Three onsets (two gaps) are too few to call regular: only the density's 0.4 share.
+        let few = heard(t0, &[0, 500, 1_000]).target(at(t0, 1_000));
+        assert!((few - 0.4 * 0.15625).abs() < 1e-4, "{few}");
+        // Four (three gaps) are enough: density 4/4 s = 1 per s gives 0.5, fully regular.
+        let four = heard(t0, &[0, 500, 1_000, 1_500]).target(at(t0, 1_500));
+        assert!((four - 0.5).abs() < 1e-4, "{four}");
+        // Nine onsets are the nine looked at: eight gaps. The oldest gap is 1.5 s and the other
+        // seven 0.5 s; without the long one the pulse is perfect. A tenth, older onset would count
+        // for nothing.
+        let mut ms = vec![0u64];
+        ms.extend((0..8).map(|k| 1_500 + 500 * k));
+        let with_long_gap = heard(t0, &ms).target(at(t0, 5_000));
+        let mut even = ms.clone();
+        even[0] = 1_000;
+        let without = heard(t0, &even).target(at(t0, 5_000));
+        assert!((without - 1.0).abs() < 1e-4, "{without}");
+        assert!(with_long_gap < 0.95, "{with_long_gap}");
+        let mut older = vec![0u64];
+        older.extend(even.iter().copied());
+        older[0] = 300;
+        older.sort_unstable();
+        let tenth = heard(t0, &older).target(at(t0, 5_000));
+        assert!(
+            (tenth - 1.0).abs() < 1e-4,
+            "an older onset is not looked at: {tenth}"
+        );
+    }
+
+    #[test]
+    fn an_uneven_pulse_scores_by_the_spread_of_its_gaps() {
+        let t0 = Instant::now();
+        // Gaps of 0.3 and 0.7 s alternate: mean 0.5, deviation 0.2, so 0.4 of the mean.
+        let mut ms = vec![0u64];
+        for k in 0..12 {
+            let last = *ms.last().unwrap();
+            ms.push(last + if k % 2 == 0 { 300 } else { 700 });
+        }
+        let now = *ms.last().unwrap();
+        let target = heard(t0, &ms).target(at(t0, now));
+        let regular = 1.0 - smoothstep(0.25, 0.6, 0.4);
+        assert!((target - (0.4 + 0.6 * regular)).abs() < 5e-3, "{target}");
+    }
+
+    #[test]
+    fn onsets_at_one_instant_are_not_regular_and_not_a_number() {
+        let t0 = Instant::now();
+        let target = heard(t0, &[0, 0, 0, 0, 0]).target(at(t0, 0));
+        // Five in 4 s: density smoothstep(0.5, 1.5, 1.25) = 0.84375, a regularity of 0.
+        assert!((target - 0.4 * 0.84375).abs() < 1e-4, "{target}");
+    }
+
+    #[test]
+    fn the_follower_rises_in_a_second_and_falls_in_two() {
+        let t0 = Instant::now();
+        let ms: Vec<u64> = (0..40).map(|k| k * 250).collect();
+        let mut rising = heard(t0, &ms);
+        rising.stepped = Some(at(t0, 9_800));
+        rising.c = 0.0;
+        let c = rising.step(at(t0, 9_900));
+        assert!((c - (1.0 - (-0.1f32).exp())).abs() < 1e-4, "{c}");
+        let mut falling = Confidence::new();
+        falling.stepped = Some(t0);
+        falling.c = 1.0;
+        let c = falling.step(at(t0, 100));
+        assert!((c - (-0.05f32).exp()).abs() < 1e-4, "{c}");
     }
 }
