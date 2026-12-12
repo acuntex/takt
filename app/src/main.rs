@@ -180,6 +180,11 @@ fn run() -> Result<(), String> {
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
     let renderer = Renderer::new(gl)?;
+    // A flat test pattern instead of the screen, to judge the display chain: the env var, or on
+    // the TV (where an app gets no environment) the existence of this file.
+    let gradient = std::env::var_os("TAKT_GRADIENT_TEST").is_some()
+        || std::path::Path::new("/tmp/takt-gradient-test").exists();
+    let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
@@ -577,6 +582,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at,
             )?;
+            if let Some(strip) = &gradient_art {
+                draw_gradient_test(&renderer, strip);
+            }
             return pixels::save_png(&renderer.read_frame(), path);
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
@@ -639,6 +647,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             settings.dim(started),
             started,
         );
+        if let Some(strip) = &gradient_art {
+            draw_gradient_test(&renderer, strip);
+        }
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
@@ -872,6 +883,31 @@ fn draw_dock(
             palette: &view.palette,
         },
     )
+}
+
+/// The test pattern: the same dark gradient (#0b0d12 to #17161c) over the top half through the
+/// room's dithered pass and over the bottom half plainly, so the two show what the dither does.
+fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
+    renderer.room(
+        strip,
+        draw::RoomLook {
+            tint: [0.0; 3],
+            tint_amount: 0.0,
+            vignette: 0.0,
+            dim: 0.0,
+            alpha: 1.0,
+        },
+    );
+    renderer.draw(
+        strip,
+        draw::Rect {
+            x: 0.0,
+            y: draw::HEIGHT as f32 / 2.0,
+            w: draw::WIDTH as f32,
+            h: draw::HEIGHT as f32 / 2.0,
+        },
+        [1.0; 4],
+    );
 }
 
 /// Opens the dock with the focus on `focus` for a screenshot.

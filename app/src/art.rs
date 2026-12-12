@@ -194,6 +194,26 @@ pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
     }
 }
 
+/// One row of `steps` texels from #0b0d12 to #17161c, the test gradient of the TV check; the GPU
+/// stretches it across the screen.
+pub fn gradient_strip(steps: u32) -> Rgba {
+    const FROM: [f32; 3] = [11.0, 13.0, 18.0];
+    const TO: [f32; 3] = [23.0, 22.0, 28.0];
+    let mut data = Vec::new();
+    for k in 0..steps {
+        let t = k as f32 / (steps - 1) as f32;
+        for c in 0..3 {
+            data.push((FROM[c] + (TO[c] - FROM[c]) * t).round() as u8);
+        }
+        data.push(255);
+    }
+    Rgba {
+        width: steps,
+        height: 1,
+        data,
+    }
+}
+
 /// A soft black square for behind the cover: full 0.75 in the middle, fading to nothing at the edge.
 pub fn shadow(side: u32) -> Rgba {
     let smooth = |u: f32| {
@@ -380,6 +400,14 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert!(longest <= 45, "{longest}");
+    }
+
+    #[test]
+    fn the_gradient_strip_runs_from_the_dark_start_to_the_dark_end() {
+        let g = gradient_strip(12);
+        assert_eq!((g.width, g.height), (12, 1));
+        assert_eq!(pixel(&g, 0, 0), [11, 13, 18, 255]);
+        assert_eq!(pixel(&g, 11, 0), [23, 22, 28, 255]);
     }
 
     #[test]
