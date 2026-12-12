@@ -677,3 +677,84 @@ async fn player_pump_publishes_pcm_levels_to_the_shared_visual() {
     sink.stop().await.expect("stop sink");
     env.cleanup();
 }
+
+#[test]
+fn a_sink_error_names_the_child_that_failed() {
+    assert_eq!(
+        SinkError::Decoder.to_string(),
+        "decoder (gst-launch) exited unexpectedly"
+    );
+    assert_eq!(
+        SinkError::Player.to_string(),
+        "player (pacat) exited unexpectedly"
+    );
+}
+
+#[tokio::test]
+async fn a_player_that_runs_dry_after_audio_counts_one_underrun_per_dry_spell() {
+    let _guard = SERIAL.lock().await;
+    // 20 000 bytes reach the player and the bridge then stays empty: one dry spell, however many
+    // times the pump looks again.
+    let env = TestEnv::prepare("burst", "cat");
+    std::env::set_var("FAKE_GST_BURST_BYTES", "20000");
+
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+    assert!(
+        file_len_at_least(&env.pacat_out, 20_000, Duration::from_secs(5)).await,
+        "the burst reached the player"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while sink.underruns() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(sink.underruns(), 1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sink.underruns(), 1, "waiting longer does not count again");
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}
+
+#[tokio::test]
+async fn dropping_a_sink_without_stopping_it_still_kills_both_children() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare("stream", "cat");
+
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+    let gst_pid = sink.gst_pid().expect("decoder pid");
+    let pacat_pid = sink.pacat_pid().expect("player pid");
+    drop(sink);
+
+    assert!(
+        dead_within(gst_pid, Duration::from_secs(5)).await,
+        "decoder"
+    );
+    assert!(
+        dead_within(pacat_pid, Duration::from_secs(5)).await,
+        "player"
+    );
+    env.cleanup();
+}
+
+#[tokio::test]
+async fn a_player_that_was_never_fed_has_no_underruns() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare("silent", "cat");
+
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        sink.underruns(),
+        0,
+        "an empty bridge before any audio is not an underrun"
+    );
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}

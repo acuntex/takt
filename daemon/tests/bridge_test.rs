@@ -145,3 +145,13 @@ fn byte_order_is_preserved() {
     assert_eq!(bridge.len(), 0);
     assert!(bridge.is_empty());
 }
+
+#[test]
+fn a_bridge_is_empty_exactly_while_nothing_is_buffered() {
+    let mut bridge = Bridge::new(0.5);
+    assert!(bridge.is_empty());
+    assert_eq!(bridge.push(&[1, 2, 3, 4]).expect("room"), 4);
+    assert!(!bridge.is_empty());
+    bridge.flush();
+    assert!(bridge.is_empty());
+}
