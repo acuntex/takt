@@ -255,3 +255,56 @@ impl<B: AudioBackend> Audio<B> {
         })
     }
 }
+
+#[cfg(test)]
+mod echo_tests {
+    use super::*;
+
+    fn at(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn recording_an_echo_drops_the_ones_whose_window_is_over() {
+        let mut history = Vec::new();
+        record_echo(&mut history, true, at(0));
+        record_echo(&mut history, false, at(100));
+        assert_eq!(history.len(), 2, "both are inside the window");
+        record_echo(&mut history, true, at(499));
+        assert_eq!(history.len(), 3, "the first is 499 ms old: still inside");
+        record_echo(&mut history, false, at(500));
+        assert_eq!(
+            history.len(),
+            3,
+            "the first is 500 ms old: over; the rest stay"
+        );
+        assert_eq!(history[0].written_at, at(100));
+    }
+
+    #[test]
+    fn pruning_keeps_an_echo_until_its_window_is_strictly_over() {
+        let mut history = vec![Echo {
+            value: 1u8,
+            written_at: at(0),
+        }];
+        prune_echoes(&mut history, at(499));
+        assert_eq!(history.len(), 1);
+        prune_echoes(&mut history, at(500));
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn a_volume_outside_0_to_100_is_an_error_not_a_wrapped_byte() {
+        for volume in [-1, 101, 256, 300] {
+            let payload = format!(r#"{{"returnValue":true,"volume":{volume}}}"#);
+            assert!(parse_volume_reply(&payload).is_err(), "{volume}");
+        }
+        for volume in [0u8, 100] {
+            let payload = format!(r#"{{"returnValue":true,"volume":{volume}}}"#);
+            assert_eq!(
+                parse_volume_reply(&payload).expect("in range").volume,
+                Some(volume)
+            );
+        }
+    }
+}

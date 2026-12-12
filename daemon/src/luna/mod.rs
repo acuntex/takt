@@ -1324,3 +1324,204 @@ fn load() -> Result<Luna> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_relaunch_token_is_new() {
+        let first = next_relaunch_token();
+        let second = next_relaunch_token();
+        let third = next_relaunch_token();
+        assert!(first < second && second < third, "{first} {second} {third}");
+    }
+
+    #[test]
+    fn a_string_with_a_nul_byte_is_refused_and_any_other_converts() {
+        assert_eq!(cstr("abc").expect("plain").to_bytes(), b"abc");
+        assert!(cstr("").expect("empty").to_bytes().is_empty());
+        assert!(cstr("a\0b").is_err());
+    }
+
+    fn ack() -> (Ack, Receiver<Result<(), String>>) {
+        mpsc::sync_channel(1)
+    }
+
+    #[test]
+    fn every_context_hands_its_result_to_the_waiting_caller_once() {
+        let (sender, receiver) = ack();
+        let mut context = ForegroundContext {
+            ack: Some(sender),
+            pending: 0,
+        };
+        context.finish(Err("first".into()));
+        context.finish(Err("second".into()));
+        assert_eq!(receiver.try_recv(), Ok(Err("first".to_owned())));
+        assert!(
+            receiver.try_recv().is_err(),
+            "the second finish has nobody to tell"
+        );
+
+        let (sender, receiver) = ack();
+        let (events, _kept) = tokio::sync::mpsc::unbounded_channel();
+        let mut context = ForegroundSubscriptionContext {
+            sender: events,
+            ack: Some(sender),
+            accepted: false,
+            failed: false,
+        };
+        context.finish(Ok(()));
+        assert_eq!(receiver.try_recv(), Ok(Ok(())));
+
+        let (sender, receiver) = ack();
+        let mut context = VetoContext { ack: Some(sender) };
+        context.finish(Err("veto".into()));
+        assert_eq!(receiver.try_recv(), Ok(Err("veto".to_owned())));
+
+        let (sender, receiver) = ack();
+        let mut context = volume_context(Some(sender));
+        context.finish(Err("volume".into()));
+        assert_eq!(receiver.try_recv(), Ok(Err("volume".to_owned())));
+    }
+
+    fn volume_context(ack: Option<Ack>) -> VolumeContext {
+        VolumeContext {
+            callback: Box::new(|_, _| {}),
+            ack,
+            master_fallback_attempted: false,
+            accepted: false,
+            failed: false,
+            last_muted: false,
+            observation: VolumeObservation::default(),
+            polling_started: false,
+            poll_failures: 0,
+        }
+    }
+
+    #[test]
+    fn without_ls2_nothing_can_be_scheduled() {
+        assert!(LUNA.get().is_none(), "the test binary never loads LS2");
+        assert!(schedule_command_pump(std::ptr::null_mut()).is_err());
+        assert!(schedule_volume_poll(std::ptr::null_mut()).is_err());
+        assert!(
+            schedule_foreground_timeout(1, foreground_timeout_probe, std::ptr::null_mut()).is_err()
+        );
+    }
+
+    unsafe extern "C" fn foreground_timeout_probe(_: *mut c_void) -> c_int {
+        0
+    }
+
+    #[test]
+    fn a_volume_poll_that_cannot_be_armed_fails_the_subscription_once() {
+        let (sender, receiver) = ack();
+        let mut context = volume_context(Some(sender));
+        context.arm_volume_poll();
+        assert!(!context.polling_started);
+        let Ok(Err(reason)) = receiver.try_recv() else {
+            panic!("the caller must hear that polling could not start");
+        };
+        assert!(
+            reason.contains("volume polling fallback failed"),
+            "{reason}"
+        );
+
+        // After the master fallback was tried the chain is not armed again: nothing is said.
+        let (sender, receiver) = ack();
+        let mut context = volume_context(Some(sender));
+        context.master_fallback_attempted = true;
+        context.arm_volume_poll();
+        assert!(receiver.try_recv().is_err());
+
+        // Nor while a chain already runs.
+        let (sender, receiver) = ack();
+        let mut context = volume_context(Some(sender));
+        context.polling_started = true;
+        context.arm_volume_poll();
+        assert!(receiver.try_recv().is_err());
+        assert!(context.polling_started);
+    }
+
+    /// A worker whose glib thread is played by the test: answers the next command.
+    fn worker_answering(answer: impl FnOnce(Command) + Send + 'static) -> LunaWorker {
+        let (commands, receiver) = mpsc::channel();
+        std::thread::spawn(move || answer(receiver.recv().expect("one command")));
+        LunaWorker { commands }
+    }
+
+    #[test]
+    fn the_worker_sends_each_request_as_its_command_and_returns_the_answer() {
+        let worker = worker_answering(|command| match command {
+            Command::SetMuted { muted: true, ack } => ack.send(Ok(())).unwrap(),
+            _ => panic!("expected SetMuted(true)"),
+        });
+        assert!(AudioBackend::set_muted(&worker, true).is_ok());
+
+        let worker = worker_answering(|command| match command {
+            Command::SetMuted { ack, .. } => ack.send(Err("tv said no".into())).unwrap(),
+            _ => panic!("expected SetMuted"),
+        });
+        let error = AudioBackend::set_muted(&worker, false).expect_err("passed on");
+        assert!(format!("{error:#}").contains("tv said no"));
+
+        let worker = worker_answering(|command| match command {
+            Command::RegisterVeto {
+                timestamp_secs: 77,
+                ack,
+            } => ack.send(Ok(())).unwrap(),
+            _ => panic!("expected RegisterVeto(77)"),
+        });
+        assert!(TvPowerBackend::register_screen_saver_veto(&worker, 77).is_ok());
+
+        let worker = worker_answering(|command| match command {
+            Command::RegisterVeto { ack, .. } => ack.send(Err("refused".into())).unwrap(),
+            _ => panic!("expected RegisterVeto"),
+        });
+        assert!(TvPowerBackend::register_screen_saver_veto(&worker, 1).is_err());
+
+        let worker = worker_answering(|command| match command {
+            Command::SubscribeVolume { ack, .. } => ack.send(Err("no volume".into())).unwrap(),
+            _ => panic!("expected SubscribeVolume"),
+        });
+        assert!(AudioBackend::subscribe(&worker, Box::new(|_, _| {})).is_err());
+
+        let worker = worker_answering(|command| match command {
+            Command::EnsureUiForeground { ack } => ack.send(Err("no launch".into())).unwrap(),
+            _ => panic!("expected EnsureUiForeground"),
+        });
+        assert!(worker.ensure_ui_foreground().is_err());
+
+        let worker = worker_answering(|command| match command {
+            Command::SubscribeForeground { ack, .. } => ack.send(Err("no sub".into())).unwrap(),
+            _ => panic!("expected SubscribeForeground"),
+        });
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        assert!(worker.subscribe_foreground(sender).is_err());
+    }
+
+    #[test]
+    fn the_foreground_query_returns_what_the_tv_named() {
+        let answer = |reply: Option<&'static str>| {
+            let worker = worker_answering(move |command| match command {
+                Command::QueryForeground { ack } => ack.send(Ok(reply.map(str::to_owned))).unwrap(),
+                _ => panic!("expected QueryForeground"),
+            });
+            worker.foreground_app().expect("answered")
+        };
+        assert_eq!(
+            answer(Some("com.example.app")),
+            Some("com.example.app".to_owned())
+        );
+        assert_eq!(answer(None), None);
+    }
+
+    #[test]
+    fn a_closed_worker_is_an_error_not_a_silent_success() {
+        let (commands, receiver) = mpsc::channel();
+        drop(receiver);
+        let worker = LunaWorker { commands };
+        assert!(worker.ensure_ui_foreground().is_err());
+        assert!(worker.foreground_app().is_err());
+    }
+}
