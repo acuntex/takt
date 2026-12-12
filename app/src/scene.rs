@@ -681,6 +681,10 @@ impl Scene {
 
     /// Text, with one pose per group (state line, title, artist, album).
     pub fn texts(&self, renderer: &Renderer, poses: &[Pose; 4]) {
+        let poses = poses.map(|pose| Pose {
+            alpha: pose.alpha * renderer.text(),
+            ..pose
+        });
         for (group, part) in &self.texts {
             let pose = poses[*group];
             if pose.alpha <= 0.0 {
