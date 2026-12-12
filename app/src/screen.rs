@@ -1162,6 +1162,22 @@ mod tests {
     }
 
     #[test]
+    fn a_status_update_while_playing_keeps_the_frames_announced_ahead() {
+        let now = Instant::now();
+        let after = |ms: u64| now + Duration::from_millis(ms);
+        let mut screen = Screen::new();
+        feed(&mut screen, status("One", 0), now);
+        screen.apply(steady_beats(now, 12), now);
+        // The daemon repeats the status of the playing track (position, volume): nothing is voided.
+        screen.apply(Event::Status(Box::new(status("One", 0))), after(500));
+        let mut nod = 0.0_f32;
+        for ms in (0..=5_000).step_by(20) {
+            nod = nod.max(screen.react(after(ms), true, false).nod);
+        }
+        assert!(nod > 0.1, "the beats were voided: {nod}");
+    }
+
+    #[test]
     fn the_reported_beat_reaction_sets_how_far_the_cover_nods() {
         use crate::react::Intensity;
         let now = Instant::now();
