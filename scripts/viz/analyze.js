@@ -94,6 +94,8 @@ function strengths(pcm, chunks) {
   return { bands: [rise(low), rise(full)], times, n };
 }
 
+// UNRELIABLE on periodic audio (a click track reads +310 ms where its true offset is +27 ms): use
+// the onset-match median in the table, and scripts/viz/calibrate.js, which says when to trust it.
 // The shift of the beats against the audio (beat minus onset, ms) at which the beats sit on the
 // strongest onsets of the whole signal, searched over -400..400 ms. Null below 8 beats.
 function xcorr(beats, s) {
@@ -121,7 +123,7 @@ function tracksOf(events) {
   const tracks = [];
   let cur = null;
   const begin = (t) => {
-    cur = { start: t, end: null, beats: [], loud: [], types: new Set() };
+    cur = { start: t, end: null, beats: [], loud: [], bins: [], ahead: [], types: new Set() };
     tracks.push(cur);
   };
   for (const ev of events) {
@@ -133,7 +135,11 @@ function tracksOf(events) {
       if (Array.isArray(d[key]) && d[key].length) cur.types.add(name);
     }
     for (const b of d.beats || []) cur.beats.push(ev.t + b.in_ms);
-    for (const l of d.loudness || []) cur.loud.push([ev.t + l.in_ms, l.level / 65535]);
+    for (const l of d.loudness || []) {
+      cur.loud.push([ev.t + l.in_ms, l.level / 65535]);
+      cur.ahead.push([ev.t, l.in_ms]);
+    }
+    for (const s of d.spectrum || []) cur.bins.push([ev.t + s.in_ms, s.bins.map((b) => b / 65535)]);
     if (d.stream === null) {
       cur.end = ev.t;
       cur = null;
@@ -199,7 +205,7 @@ function table(rows) {
     "matched",
     "median ms",
     "spread ms",
-    "xcorr ms",
+    "xcorr ms (unreliable on periodic audio)",
     "after last onset",
     "after quiet",
     "after end",
@@ -239,4 +245,4 @@ if (require.main === module) {
   console.log(table(analyze({ events, chunks, pcm })));
 }
 
-module.exports = { analyze, table, maxOf };
+module.exports = { analyze, table, maxOf, onsets, tracksOf, percentile, readJsonl, SYNC_MS, FLOOR };
