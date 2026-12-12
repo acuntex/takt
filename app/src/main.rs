@@ -15,6 +15,7 @@ mod draw;
 mod empty;
 mod event;
 mod ffi;
+mod field;
 mod figure;
 mod figure_draw;
 mod frames;

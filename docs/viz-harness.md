@@ -204,3 +204,11 @@ screen to leave out at the next start of the app: `room`, `lights`, `vignette`, 
 environment is that of `scenario.js`) and prints the last frame lines of each. `draw` in the frame
 line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits
 for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
+
+The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
+it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and
+stretched by one quad, and only when something it is made of changes (the picture, the look, the
+lights, the veil). The dither's blocks are the texels of that field, with a finer noise added at
+every pixel of the frame by the quad (`TAKT_DITHER`: `block`, the default, `pixel` or `off`).
+`TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res`) makes the field a quarter of the frame, the
+fallback if half does not keep the budget (`draw` p95 about 21 ms, 240 frames per 5 s or more).
