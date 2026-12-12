@@ -190,6 +190,82 @@ impl Detector {
     }
 }
 
+use std::time::{Duration, Instant};
+
+/// How long after a chunk is handed to the player it is heard: the player's own cushion (see
+/// `PLAYER_ARGS` in the sink). A measured value belongs here once the corpus run has one.
+pub const LEAD: Duration = Duration::from_millis(500);
+/// Below this loudness (the 0 to 1 scale of `VisualLevels::level`) nothing is reported.
+pub const LEVEL_FLOOR: f32 = 0.08;
+
+/// An onset dated for the clients: when it is heard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timed {
+    pub at: Instant,
+    pub strength: f32,
+    pub band: Band,
+}
+
+/// The detector on the player's byte stream: S16LE stereo at 48 kHz in chunks, dated by when the
+/// chunk was handed over.
+pub struct Tap {
+    detector: Detector,
+    /// Mono samples fed so far.
+    fed: u64,
+}
+
+impl Default for Tap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Tap {
+    pub fn new() -> Self {
+        Self {
+            detector: Detector::new(),
+            fed: 0,
+        }
+    }
+
+    /// Feeds one chunk handed to the player at `now`, with the loudness the analyzer reports for
+    /// it; returns the onsets that became certain, dated. A chunk below the loudness floor still
+    /// feeds the detector (its history stays true) but reports nothing.
+    pub fn feed(&mut self, pcm: &[u8], level: f32, now: Instant) -> Vec<Timed> {
+        let mono: Vec<f32> = pcm
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|f| {
+                let left = i16::from_le_bytes([f[0], f[1]]) as f32;
+                let right = i16::from_le_bytes([f[2], f[3]]) as f32;
+                (left + right) / 65_536.0
+            })
+            .collect();
+        self.fed += mono.len() as u64;
+        let found = self.detector.push(&mono);
+        if level < LEVEL_FLOOR {
+            return Vec::new();
+        }
+        found
+            .into_iter()
+            .map(|onset| {
+                let behind = Duration::from_secs_f64((self.fed - onset.at) as f64 / 48_000.0);
+                Timed {
+                    at: (now + LEAD).checked_sub(behind).unwrap_or(now),
+                    strength: onset.strength,
+                    band: onset.band,
+                }
+            })
+            .collect()
+    }
+
+    /// The stream restarts (a flush): nothing of the old audio carries over.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +535,57 @@ mod tests {
         let mut detector = Detector::new();
         detector.push(&vec![0.1; WINDOW + HOP * 200]);
         assert_eq!(detector.fluxes.len(), HISTORY + 3);
+    }
+
+    fn stereo(mono: &[f32]) -> Vec<u8> {
+        mono.iter()
+            .flat_map(|s| {
+                let v = (s * 32_767.0) as i16;
+                [v.to_le_bytes(), v.to_le_bytes()].concat()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_click_is_dated_by_when_its_chunk_was_handed_over_plus_the_lead() {
+        let click_at = RATE; // one second into the stream
+        let samples = clicks(RATE * 3, &[click_at], 0.8);
+        let start = Instant::now();
+        let mut tap = Tap::new();
+        let mut found = Vec::new();
+        // 100 ms chunks, handed over as the stream's own clock runs.
+        for (i, chunk) in samples.chunks(4_800).enumerate() {
+            let now = start + Duration::from_millis(100 * (i as u64 + 1));
+            found.extend(tap.feed(&stereo(chunk), 0.5, now));
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let heard = found[0].at.duration_since(start).as_secs_f32();
+        // The click is 1 s into the audio, which is handed over by 1.1 s and heard LEAD later,
+        // less what remains of its chunk: the stream's own time plus the lead, within a hop.
+        let expected = 1.0 + 0.1 + LEAD.as_secs_f32() - 0.1;
+        assert!((heard - expected).abs() < 0.03, "{heard} vs {expected}");
+    }
+
+    #[test]
+    fn below_the_loudness_floor_nothing_is_reported_and_above_it_it_is() {
+        let samples = clicks(RATE * 2, &[RATE], 0.8);
+        let run = |level: f32| {
+            let mut tap = Tap::new();
+            let now = Instant::now();
+            samples
+                .chunks(4_800)
+                .flat_map(|c| tap.feed(&stereo(c), level, now))
+                .count()
+        };
+        assert_eq!(run(0.05), 0);
+        assert_eq!(run(0.5), 1);
+    }
+
+    #[test]
+    fn a_reset_forgets_the_old_stream() {
+        let mut tap = Tap::new();
+        tap.feed(&stereo(&vec![0.3; 3_000]), 0.5, Instant::now());
+        tap.reset();
+        assert_eq!(tap.fed, 0);
     }
 }
