@@ -70,7 +70,22 @@ struct Frame {
     data: Data,
 }
 
+/// What one stream delivered, for the one log line per track.
+#[derive(Default)]
+struct Tally {
+    started: Option<Instant>,
+    asked: Option<StreamInfo>,
+    count: [u32; 5],
+    first: [Option<Instant>; 5],
+    last: [Option<Instant>; 5],
+    unclocked: u32,
+    clears: u32,
+    subscribers: u32,
+}
+
 pub struct VizQueue {
+    tally: Tally,
+    report: Option<String>,
     capacity: usize,
     frames: VecDeque<Frame>,
     next_seq: u64,
@@ -111,6 +126,8 @@ fn signed_ms(at: Instant, now: Instant) -> i64 {
 impl VizQueue {
     pub fn new(capacity: usize) -> Self {
         Self {
+            tally: Tally::default(),
+            report: None,
             capacity,
             frames: VecDeque::new(),
             next_seq: 0,
@@ -134,6 +151,9 @@ impl VizQueue {
     /// A frame the server announced, to be heard at `at`.
     pub fn ingest(&mut self, at: Instant, data: Data) {
         let kind = data.kind();
+        self.tally.count[kind] += 1;
+        self.tally.first[kind].get_or_insert(at);
+        self.tally.last[kind] = Some(self.tally.last[kind].map_or(at, |last| last.max(at)));
         self.frames.push_back(Frame {
             seq: self.next_seq,
             at,
@@ -162,13 +182,87 @@ impl VizQueue {
             }
         };
         self.clear_epoch += 1;
+        self.tally.clears += 1;
         self.clears.push_back((self.clear_epoch, clear));
         while self.clears.len() > CLEARS {
             self.clears.pop_front();
         }
     }
 
+    /// The server announced a stream (a new track starts one): the last one's report is final.
+    pub fn begin(&mut self, stream: StreamInfo, now: Instant) {
+        self.finish();
+        self.tally = Tally {
+            started: Some(now),
+            asked: Some(stream),
+            ..Tally::default()
+        };
+        self.set_stream(Some(stream));
+    }
+
+    /// A frame that could not be dated because the server's clock is not known yet.
+    pub fn note_unclocked(&mut self) {
+        self.tally.unclocked += 1;
+    }
+
+    /// A client subscribed: how many frames wait for it, for the log.
+    pub fn note_subscriber(&mut self, now: Instant) -> String {
+        self.tally.subscribers += 1;
+        let waiting = self.frames.iter().filter(|f| f.at > now).count();
+        format!(
+            "viz subscriber: stream {}, {waiting} frames waiting",
+            if self.stream.is_some() { "on" } else { "off" }
+        )
+    }
+
+    /// The line for the track that just ended, once; `None` if nothing was reported or it was
+    /// taken already.
+    pub fn take_report(&mut self) -> Option<String> {
+        self.report.take()
+    }
+
+    fn finish(&mut self) {
+        let tally = std::mem::take(&mut self.tally);
+        let Some(started) = tally.started else {
+            return;
+        };
+        let names = ["beat", "loudness", "f_peak", "spectrum", "peak"];
+        let rel = |at: Option<Instant>| {
+            at.map_or("-".to_string(), |at| {
+                format!("{:+}", signed_ms(at, started))
+            })
+        };
+        let types: Vec<String> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                format!(
+                    "{name} {} ({} .. {} ms)",
+                    tally.count[i],
+                    rel(tally.first[i]),
+                    rel(tally.last[i])
+                )
+            })
+            .collect();
+        let asked = tally.asked.map_or(String::new(), |s| {
+            format!(
+                "asked beat={} loudness={} f_peak={} peak={} bins={}; ",
+                s.beat, s.loudness, s.f_peak, s.peak, s.spectrum
+            )
+        });
+        self.report = Some(format!(
+            "viz track: {asked}{}; unclocked {}; clears {}; subscribers {}",
+            types.join(", "),
+            tally.unclocked,
+            tally.clears,
+            tally.subscribers
+        ));
+    }
+
     pub fn set_stream(&mut self, stream: Option<StreamInfo>) {
+        if stream.is_none() {
+            self.finish();
+        }
         if stream != self.stream {
             self.stream = stream;
             self.stream_epoch += 1;
@@ -176,9 +270,11 @@ impl VizQueue {
     }
 
     /// A new connection to the server: nothing from the old one is valid.
-    pub fn reset(&mut self) {
+    /// Returns the line of the track it cut off, for the caller to log.
+    pub fn reset(&mut self) -> Option<String> {
         self.clear(None);
         self.set_stream(None);
+        self.take_report()
     }
 
     /// A cursor for a client that connects now: it gets the stream state and every frame that is
@@ -356,14 +452,17 @@ pub fn feed(
 ) -> bool {
     use syncspin_client::{Event, VisualizerData};
     match event {
-        Event::VisualizerStart(stream) => queue.set_stream(Some(StreamInfo {
-            beat: stream.beat,
-            downbeats: stream.downbeats,
-            loudness: stream.loudness,
-            f_peak: stream.f_peak,
-            peak: stream.peak,
-            spectrum: stream.spectrum.map_or(0, |layout| layout.n_disp_bins),
-        })),
+        Event::VisualizerStart(stream) => queue.begin(
+            StreamInfo {
+                beat: stream.beat,
+                downbeats: stream.downbeats,
+                loudness: stream.loudness,
+                f_peak: stream.f_peak,
+                peak: stream.peak,
+                spectrum: stream.spectrum.map_or(0, |layout| layout.n_disp_bins),
+            },
+            Instant::now(),
+        ),
         Event::Visualizer(frame) => {
             let data = match &frame.data {
                 VisualizerData::Beat { downbeat } => Some(Data::Beat {
@@ -381,8 +480,10 @@ pub fn feed(
                 VisualizerData::Peak(strength) => Some(Data::Peak(*strength)),
                 _ => None,
             };
-            if let (Some(data), Some(when)) = (data, at(frame.timestamp_us)) {
-                queue.ingest(when, data);
+            match (data, at(frame.timestamp_us)) {
+                (Some(data), Some(when)) => queue.ingest(when, data),
+                (Some(_), None) => queue.note_unclocked(),
+                _ => {}
             }
         }
         Event::VisualizerClear { from_timestamp } => match from_timestamp {
@@ -394,6 +495,9 @@ pub fn feed(
         },
         Event::VisualizerEnd => queue.set_stream(None),
         _ => return false,
+    }
+    if let Some(line) = queue.take_report() {
+        eprintln!("[takt] {line}");
     }
     true
 }
@@ -771,5 +875,79 @@ mod tests {
             json(&queue.batch(&mut cursor, now).unwrap())["stream"]["beat"],
             true
         );
+    }
+
+    #[test]
+    fn a_finished_track_leaves_one_report_line_with_counts_and_times() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        let stream = StreamInfo {
+            beat: true,
+            loudness: true,
+            ..StreamInfo::default()
+        };
+        queue.begin(stream, t0);
+        queue.ingest(
+            t0 + Duration::from_millis(100),
+            Data::Beat { downbeat: true },
+        );
+        queue.ingest(
+            t0 + Duration::from_millis(900),
+            Data::Beat { downbeat: false },
+        );
+        queue.ingest(t0 + Duration::from_millis(50), Data::Loudness(7));
+        queue.note_unclocked();
+        queue.clear(None);
+        queue.set_stream(None);
+        let line = queue.take_report().expect("a line at the end");
+        assert!(
+            line.starts_with("viz track: asked beat=true loudness=true"),
+            "{line}"
+        );
+        assert!(line.contains("beat 2 (+100 .. +900 ms)"), "{line}");
+        assert!(line.contains("loudness 1 (+50 .. +50 ms)"), "{line}");
+        assert!(line.contains("spectrum 0 (- .. - ms)"), "{line}");
+        assert!(
+            line.contains("unclocked 1; clears 1; subscribers 0"),
+            "{line}"
+        );
+        assert!(queue.take_report().is_none(), "reported once");
+    }
+
+    #[test]
+    fn the_next_stream_start_closes_the_track_before_it() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        queue.begin(StreamInfo::default(), t0);
+        queue.ingest(t0, Data::Peak(3));
+        queue.begin(StreamInfo::default(), t0 + Duration::from_secs(200));
+        assert!(queue.take_report().unwrap().contains("peak 1"));
+    }
+
+    #[test]
+    fn a_subscriber_is_told_whether_a_stream_is_on_and_how_much_waits() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        assert_eq!(
+            queue.note_subscriber(t0),
+            "viz subscriber: stream off, 0 frames waiting"
+        );
+        queue.begin(StreamInfo::default(), t0);
+        queue.ingest(t0 + Duration::from_secs(1), Data::Peak(1));
+        queue.ingest(t0 - Duration::from_secs(1), Data::Peak(1));
+        assert_eq!(
+            queue.note_subscriber(t0),
+            "viz subscriber: stream on, 1 frames waiting"
+        );
+    }
+
+    #[test]
+    fn a_reset_returns_the_line_of_the_track_it_cut_off() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        queue.begin(StreamInfo::default(), t0);
+        queue.ingest(t0, Data::Peak(3));
+        assert!(queue.reset().unwrap().contains("peak 1"));
+        assert!(queue.reset().is_none());
     }
 }
