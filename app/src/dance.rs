@@ -24,7 +24,7 @@ const RATE: (f32, f32) = (0.1, 64.0);
 /// The pitch lifts the path by at most this many px.
 const LIFT_PX: f32 = 60.0;
 /// The lean at full lateral speed, in degrees.
-const LEAN_DEG: f32 = 2.0;
+const LEAN_DEG: f32 = 1.0;
 /// Follower time constants in seconds: the energy up and down, the pitch lift, the lean.
 const ENERGY_UP_S: f32 = 3.0;
 const ENERGY_DOWN_S: f32 = 5.0;
@@ -343,15 +343,15 @@ mod tests {
             (step - 2.0 * (1.0 - (-1.0f32).exp())).abs() < 1e-5,
             "{step}"
         );
-        assert_eq!(LEAN_DEG, 2.0);
+        assert_eq!(LEAN_DEG, 1.0);
     }
 
     #[test]
-    fn the_group_leans_into_its_direction_of_travel_by_at_most_2_degrees() {
+    fn the_group_leans_into_its_direction_of_travel_by_at_most_1_degree() {
         let ds = run(120.0, 1.0, 0.5);
         let widest = ds.iter().map(|d| d.lean().abs()).fold(0.0, f32::max);
-        assert!(widest <= 2.0 + 1e-3, "{widest}");
-        assert!(widest > 0.5, "it does lean: {widest}");
+        assert!(widest <= 1.0 + 1e-3, "{widest}");
+        assert!(widest > 0.25, "it does lean: {widest}");
         // It follows the travel with a lag: judge the whole run, not each frame.
         let together: f32 = ds.iter().map(|d| d.lean() * d.vx).sum();
         assert!(together > 0.0, "the lean goes with the travel: {together}");
