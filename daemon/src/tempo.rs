@@ -36,6 +36,19 @@ const JITTER_OF: usize = 16;
 /// Updates a lock must hold (1 s) and an unlock must (2 s).
 const LOCK_UPDATES: usize = 4;
 const UNLOCK_UPDATES: usize = 8;
+/// The folded periods, in hops (70 to 140 BPM), and how far the autocorrelation is needed: four
+/// of the longest.
+const FOLD_MIN: f32 = 60.0 / 140.0;
+const FOLD_MAX: f32 = 60.0 / 70.0;
+const ACF_MAX: usize = 4 * 72 + 2;
+/// The beat grid must stand out from the half-beat points this much to lock, and below the lower
+/// one for 2 s it unlocks; the best candidate must beat the second by the same kind of margins.
+const CONTRAST_LOCK: f32 = 1.30;
+const CONTRAST_UNLOCK: f32 = 1.15;
+const DOMINANCE_LOCK: f32 = 1.15;
+const DOMINANCE_UNLOCK: f32 = 1.05;
+/// Candidates whose score is within this share of the best are ties, which the prior breaks.
+const TIE: f32 = 1.05;
 
 /// What the estimator knows after an update.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,7 +79,7 @@ pub struct Tempo {
     lock_run: usize,
     unlock_run: usize,
     locked: bool,
-    /// Scratch for the autocorrelation, so that an update allocates nothing.
+    /// Scratch for the autocorrelation.
     values: Vec<f32>,
     acf: Vec<f32>,
 }
@@ -95,7 +108,7 @@ impl Tempo {
             unlock_run: 0,
             locked: false,
             values: Vec::with_capacity(HISTORY),
-            acf: vec![0.0; 2 * MAX_LAG + 1],
+            acf: vec![0.0; ACF_MAX + 2],
         }
     }
 
@@ -125,7 +138,8 @@ impl Tempo {
         self.values.extend(self.curve.iter().map(|c| c.1));
         let n = self.values.len();
         let x = &self.values;
-        for lag in MIN_LAG..=2 * MAX_LAG {
+        let acf0 = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
+        for lag in MIN_LAG..=ACF_MAX {
             let mut acc = 0.0f32;
             for i in 0..n - lag {
                 acc += x[i] * x[i + lag];
@@ -176,14 +190,109 @@ impl Tempo {
         } else {
             lag as f32
         };
-        let mut period = lag_f * HOP_S;
-        while period < 60.0 / 140.0 {
-            period *= 2.0;
+        if acf0 <= f32::EPSILON {
+            return self.unlocked_estimate();
         }
-        while period > 60.0 / 70.0 {
-            period /= 2.0;
+        // The raw peak folded into 70 to 140 BPM (octaves do not matter for a swing).
+        let fold = |mut p: f32| {
+            while p < FOLD_MIN {
+                p *= 2.0;
+            }
+            while p > FOLD_MAX {
+                p /= 2.0;
+            }
+            p
+        };
+        let raw = lag_f * HOP_S;
+        // Only the raw peak: its 2:3, 3:2, 3:4 and 4:3 relatives as further candidates picked
+        // polyrhythm grids on busy music (docs/viz-harness.md). The list stays a list for them to
+        // come back behind a gate.
+        let periods = [fold(raw)];
+        let mut candidates: Vec<Candidate> = periods
+            .into_iter()
+            .map(|period| self.candidate(period, acf0))
+            .collect();
+        candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let top_score = candidates[0].score;
+        if top_score <= 0.0 {
+            return self.unlocked_estimate();
         }
-        self.finish(period, ratio)
+        // The prior only breaks ties: among the near-best, the period closest to 120 BPM.
+        let chosen = candidates
+            .iter()
+            .filter(|c| c.score * TIE >= top_score)
+            .min_by(|a, b| {
+                (a.period / PRIOR_S)
+                    .log2()
+                    .abs()
+                    .total_cmp(&(b.period / PRIOR_S).log2().abs())
+            })
+            .copied()
+            .unwrap_or(candidates[0]);
+        let second = candidates
+            .iter()
+            .filter(|c| (c.period / chosen.period - 1.0).abs() >= 0.02)
+            .map(|c| c.score)
+            .fold(0.0f32, f32::max);
+        let dominance = if second > 0.0 {
+            chosen.score / second
+        } else {
+            f32::INFINITY
+        };
+        self.finish(chosen, ratio, dominance)
+    }
+
+    /// The comb (the mean autocorrelation at one to four periods) and the contrast of the beat
+    /// grid against the half-beat points, with the grid's phase.
+    fn candidate(&self, period: f32, acf0: f32) -> Candidate {
+        let at = |lag: f32| {
+            let l = lag / HOP_S;
+            let k = l.floor() as usize;
+            if k + 1 >= self.acf.len() {
+                return 0.0;
+            }
+            let f = l - k as f32;
+            self.acf[k] * (1.0 - f) + self.acf[k + 1] * f
+        };
+        let comb = (1..=4).map(|k| at(period * k as f32) / acf0).sum::<f32>() / 4.0;
+        let hops = period / HOP_S;
+        let n = self.values.len();
+        let mean = self.values.iter().sum::<f32>() / n as f32;
+        // The curve at a point, the largest of the hop and its neighbours (a bump spreads).
+        let sample = |pos: f32| {
+            let i = pos.round() as i64;
+            (i - 1..=i + 1)
+                .filter(|&j| j >= 0 && (j as usize) < n)
+                .map(|j| self.values[j as usize])
+                .fold(0.0f32, f32::max)
+        };
+        let (mut best_theta, mut best_on, mut best_off) = (0.0f32, -1.0f32, 0.0f32);
+        let steps = hops.round() as usize;
+        for step in 0..steps {
+            let theta = step as f32 * hops / steps as f32;
+            let (mut on, mut off, mut count) = (0.0f32, 0.0f32, 0u32);
+            let mut pos = theta;
+            while pos + hops / 2.0 < n as f32 {
+                on += sample(pos);
+                off += sample(pos + hops / 2.0);
+                count += 1;
+                pos += hops;
+            }
+            if count == 0 {
+                continue;
+            }
+            let on = on / count as f32;
+            if on > best_on {
+                (best_theta, best_on, best_off) = (theta, on, off / count as f32);
+            }
+        }
+        let contrast = (best_on / (best_off + 0.05 * mean).max(f32::EPSILON)).min(10.0);
+        Candidate {
+            period,
+            theta: best_theta,
+            contrast,
+            score: comb.max(0.0) * contrast,
+        }
     }
 
     /// No usable period: nothing is locked and nothing believed.
@@ -201,26 +310,22 @@ impl Tempo {
         }
     }
 
-    /// The phase of the curve at `period`, the jitter of the last phases, the gate and the lock.
-    fn finish(&mut self, period: f32, ratio: f32) -> Estimate {
-        let p = f64::from(period);
-        let (mut c, mut s, mut w) = (0.0f64, 0.0f64, 0.0f64);
-        for &(at, v) in &self.curve {
-            let angle = std::f64::consts::TAU * ((at as f64 / f64::from(RATE)) % p) / p;
-            c += f64::from(v) * angle.cos();
-            s += f64::from(v) * angle.sin();
-            w += f64::from(v);
-        }
-        if w <= 0.0 {
-            return self.unlocked_estimate();
-        }
-        let phase = (s.atan2(c) / std::f64::consts::TAU).rem_euclid(1.0);
-        let now = centre_of(&self.curve) as f64 / f64::from(RATE);
-        let ahead = (phase - (now % p) / p).rem_euclid(1.0);
-        let next_beat = ((now + ahead * p) * f64::from(RATE)).round() as u64;
+    /// The next beat of the chosen grid, the jitter of the last beats, the gate and the lock.
+    fn finish(&mut self, c: Candidate, ratio: f32, dominance: f32) -> Estimate {
+        let p = f64::from(c.period);
+        let first = self.curve.front().map_or(0, |c| c.0);
+        let last = centre_of(&self.curve);
+        let hop = f64::from(HOP_S);
+        let newest = (last - first) as f64 / HOP as f64;
+        let grid = f64::from(c.theta);
+        let hops = p / hop;
+        // The first grid point after the newest hop.
+        let m = ((newest - grid) / hops).floor() + 1.0;
+        let next_hops = grid + m * hops;
+        let next_beat = first + (next_hops * HOP as f64).round() as u64;
         let beat_s = next_beat as f64 / f64::from(RATE);
-        if let Some(last) = self.last_beat {
-            let jump = (beat_s - last + p / 2.0).rem_euclid(p) - p / 2.0;
+        if let Some(prev) = self.last_beat {
+            let jump = (beat_s - prev + p / 2.0).rem_euclid(p) - p / 2.0;
             self.jumps.push_back(jump as f32);
             if self.jumps.len() > JITTER_OF {
                 self.jumps.pop_front();
@@ -228,9 +333,16 @@ impl Tempo {
         }
         self.last_beat = Some(beat_s);
         let jitter = self.jitter_ms();
-        let confidence = smoothstep(0.5, 0.8, ratio) * (1.0 - smoothstep(30.0, 70.0, jitter));
+        let contrast = c.contrast;
+        let confidence = smoothstep(0.5, 0.8, ratio)
+            * (1.0 - smoothstep(30.0, 70.0, jitter))
+            * smoothstep(CONTRAST_UNLOCK, 1.6, contrast);
         if self.locked {
-            if ratio < 0.35 || jitter > 70.0 {
+            if ratio < 0.35
+                || jitter > 70.0
+                || contrast < CONTRAST_UNLOCK
+                || dominance < DOMINANCE_UNLOCK
+            {
                 self.unlock_run += 1;
                 if self.unlock_run >= UNLOCK_UPDATES {
                     self.locked = false;
@@ -239,7 +351,11 @@ impl Tempo {
             } else {
                 self.unlock_run = 0;
             }
-        } else if ratio >= 0.5 && jitter <= 40.0 {
+        } else if ratio >= 0.5
+            && jitter <= 40.0
+            && contrast >= CONTRAST_LOCK
+            && dominance >= DOMINANCE_LOCK
+        {
             self.lock_run += 1;
             if self.lock_run >= LOCK_UPDATES {
                 self.locked = true;
@@ -249,7 +365,7 @@ impl Tempo {
             self.lock_run = 0;
         }
         Estimate {
-            period,
+            period: c.period,
             next_beat,
             confidence,
             locked: self.locked,
@@ -271,6 +387,16 @@ impl Tempo {
             / n;
         var.sqrt() * 1000.0
     }
+}
+
+/// One period the grid is tried at: where its beats fall (hops into the curve), how far the beat
+/// grid stands out from the half-beat points, and the comb times the contrast.
+#[derive(Clone, Copy)]
+struct Candidate {
+    period: f32,
+    theta: f32,
+    contrast: f32,
+    score: f32,
 }
 
 fn centre_of(curve: &VecDeque<(u64, f32)>) -> u64 {
@@ -372,6 +498,50 @@ mod tests {
         assert!(last.locked, "{last:?}");
         assert!((last.period - beat).abs() / beat < 0.03, "{last:?}");
         assert!(phase_error_ms(last, beat, first).abs() < 60.0, "{last:?}");
+    }
+
+    /// A bump with a sustained tail (a pad or a reverb after the attack).
+    fn tailed(t: f32, period: f32, first: f32, height: f32, tail: f32) -> f32 {
+        if t < first {
+            return 0.0;
+        }
+        let d = (t - first).rem_euclid(period);
+        height * (-d / tail).exp()
+    }
+
+    #[test]
+    fn a_sustained_tail_does_not_drag_the_phase_late() {
+        let (period, first) = (0.5, 0.2);
+        let estimates = run(40.0, |t| {
+            tailed(t, period, first, 40.0, 0.01) + tailed(t, period, first, 12.0, 0.08)
+        });
+        let (_, last) = estimates.last().unwrap();
+        assert!(last.locked, "{last:?}");
+        let error = phase_error_ms(last, period, first);
+        assert!(error.abs() < 25.0, "{error} ms");
+    }
+
+    /// A tempo that has been fed `secs` seconds of `flux`, with the scratch of its last estimate.
+    fn fed(secs: f32, mut flux: impl FnMut(f32) -> f32) -> Tempo {
+        let mut tempo = Tempo::new();
+        for k in 0..(secs * RATE / HOP as f32) as u64 {
+            let centre = (k + 2) * HOP;
+            tempo.push(centre, flux(centre as f32 / RATE));
+        }
+        tempo.estimate();
+        tempo
+    }
+
+    #[test]
+    fn a_grid_as_loud_between_the_beats_as_on_them_has_no_contrast() {
+        let flux = |t: f32| bumps(t, 0.6, 0.1, 30.0) + bumps(t, 0.6, 0.4, 29.0);
+        let tempo = fed(30.0, flux);
+        let c = tempo.candidate(0.6, 1.0);
+        assert!(c.contrast < CONTRAST_UNLOCK, "contrast {}", c.contrast);
+        // The same beats without the half-beat bumps stand out.
+        let clean = fed(30.0, |t| bumps(t, 0.6, 0.1, 30.0));
+        let c = clean.candidate(0.6, 1.0);
+        assert!(c.contrast > 3.0, "contrast {}", c.contrast);
     }
 
     #[test]
