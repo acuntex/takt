@@ -499,9 +499,10 @@ impl Engine {
             lively,
             on,
             ring_ms: self.last_ring(beat_ramp, o_gain * o_set, pulse_beat).0,
+            // A crossfade from the server's beats to the pulse's, so the dot does not hop.
             conduct: match pulse_beat {
-                Some((walk, _, g)) if g > lamp => walk * g * on,
-                _ => self.conduct(now) * lamp * on,
+                Some((walk, _, g)) => walk * g * on + self.conduct(now) * lamp * on * (1.0 - g),
+                None => self.conduct(now) * lamp * on,
             },
             pop: 1.0
                 + (self.pop(now) - 1.0) * lamp * on
@@ -529,7 +530,8 @@ impl Engine {
         let found = newest.map(|(at, peak)| (ms_since(self.last, at), peak));
         // The pulse's ring: a beat's strength (0.7) times its gain, as young as its last beat.
         match (found, pulse) {
-            (Some(f), Some((_, since, _))) if f.0 <= since => Some(f),
+            // The server's or the onsets' ring is kept while it is younger or stronger.
+            (Some(f), Some((_, since, g))) if f.0 <= since || f.1 >= 0.7 * g => Some(f),
             (_, Some((_, since, g))) => Some((since, 0.7 * g)),
             (f, None) => f,
         }
@@ -1370,6 +1372,27 @@ mod tests {
             "{} {}",
             r[0].conduct,
             r[1].conduct
+        );
+    }
+
+    #[test]
+    fn a_weak_pulse_ring_does_not_cut_a_stronger_servers_ring_short() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        engine.ring = Some((t0 - Duration::from_millis(300), 0.9));
+        engine.last = t0;
+        // The pulse's beat came 100 ms ago with a gain of 0.1: younger, but far weaker.
+        let (ms, peak) = engine.last_ring(1.0, 0.0, Some((0.0, 100.0, 0.1)));
+        assert!(
+            (ms - 300.0).abs() < 1.0 && (peak - 0.9).abs() < 1e-3,
+            "{ms} {peak}"
+        );
+        // Without a server ring the pulse's is shown.
+        engine.ring = None;
+        let (ms, peak) = engine.last_ring(1.0, 0.0, Some((0.0, 100.0, 0.1)));
+        assert!(
+            (ms - 100.0).abs() < 1.0 && (peak - 0.07).abs() < 1e-3,
+            "{ms} {peak}"
         );
     }
 
