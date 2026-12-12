@@ -154,6 +154,6 @@ no long clip of 150 to 180 BPM.
 
 In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
 the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
-the cover with the same amplitudes as the beats (gain: confidence times what the server's beats do
-not already carry; the onset accents give way by half). Without a message it fades after 2 s and is
-gone after 4 s.
+the cover with the same amplitudes as the beats, walks the figure's dot and rings the halo on its
+beats (gain: confidence times what the server's beats do not already carry; the onset accents give
+way by half). Without a message it fades after 2 s and is gone after 4 s.
