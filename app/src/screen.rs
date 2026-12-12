@@ -254,6 +254,12 @@ impl Screen {
             let same_image = status.artwork_url.is_some()
                 && self.status.as_ref().and_then(|s| s.artwork_url.as_ref())
                     == status.artwork_url.as_ref();
+            eprintln!(
+                "title changed: early {early} same_image {same_image} cover {} latest {} boundary {}",
+                self.image.is_some(),
+                self.latest,
+                self.boundary
+            );
             if !early && !same_image {
                 self.boundary = self.latest;
                 self.set_image(None, None);
@@ -292,12 +298,22 @@ impl Screen {
     fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>, now: Instant) {
         self.latest = self.latest.max(revision);
         if revision <= self.boundary || bytes == self.bytes {
+            eprintln!(
+                "artwork {revision} dropped: boundary {} same bytes {}",
+                self.boundary,
+                bytes == self.bytes
+            );
             return;
         }
         let image = bytes
             .as_deref()
             .and_then(|b| pixels::decode(b).ok())
             .map(Rc::new);
+        eprintln!(
+            "artwork {revision}: {} bytes, decoded {}",
+            bytes.as_ref().map_or(0, Vec::len),
+            image.is_some()
+        );
         self.image_at = image.as_ref().map(|_| now);
         self.set_image(bytes, image);
     }
