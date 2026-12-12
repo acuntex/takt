@@ -46,8 +46,10 @@ jobs:
         # `--in-place` because the daemon embeds `../web` with `include_str!`, which a copy of the
         # `daemon/` directory does not contain; it is also what cargo-mutants recommends in CI. Each
         # crate gets the diff with its own paths (`--relative`); a crate with no mutant in the diff
-        # passes. `--timeout` is set by hand, as cargo-mutants' guidance says when the baseline
-        # is not what sets it, and the address-space limit kills a mutant that allocates without end.
+        # passes. No `--timeout`: it would also limit the baseline's test run, which takes longer than
+        # 30 s on a CI runner. cargo-mutants sets a mutant's timeout from the baseline (five times its
+        # test time) and `--minimum-test-timeout` is the floor; the address-space limit kills a mutant
+        # that allocates without end.
         env:
           BASE: ${{ github.base_ref }}
         run: |
@@ -56,7 +58,7 @@ jobs:
           for crate in daemon app; do
             git diff --relative="$crate" "origin/$BASE...HEAD" > "$RUNNER_TEMP/$crate.diff"
             # Both crates run even when the first one has a survivor: the author sees every gap at once.
-            (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --timeout 30 --no-shuffle) || status=1
+            (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --minimum-test-timeout 60 --no-shuffle) || status=1
           done
           exit $status
       - name: Upload the surviving mutants
@@ -101,7 +103,7 @@ jobs:
         # one mutant at a time (the shards are what runs in parallel).
         run: |
           ulimit -v 8000000
-          cargo mutants --in-place --timeout 30 --no-times --shard ${{ matrix.shard }}/${{ matrix.total }}
+          cargo mutants --in-place --minimum-test-timeout 60 --no-times --shard ${{ matrix.shard }}/${{ matrix.total }}
         working-directory: ${{ matrix.crate }}
       - name: Upload the surviving mutants
         if: always()
