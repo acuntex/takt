@@ -16,6 +16,8 @@ mod label;
 mod motion;
 mod palette;
 mod pixels;
+#[cfg_attr(not(test), expect(dead_code, reason = "drawn by the next piece"))]
+mod react;
 mod scene;
 mod screen;
 mod settings;
