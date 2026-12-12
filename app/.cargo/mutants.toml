@@ -18,6 +18,9 @@ exclude_globs = [
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
 # and column; an edit above it makes it stale, and the mutant comes back as a survivor.
 exclude_re = [
+  # `gains.beat_ramp < beat_ramp.value` against `<=`: when they are equal the else branch restarts
+  # the tween at the same value, which is what the glide's own no-op would leave.
+  '^src/react\.rs:\d+:28: replace < with <= in Engine::step',
   # `diff < EPSILON` against `<=`: they differ only for a difference of exactly one machine epsilon,
   # which no target the app sets can produce.
   '^src/anim\.rs:87:33: replace < with <= in Tween::set',
