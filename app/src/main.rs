@@ -6,6 +6,7 @@ mod art;
 mod avail;
 mod client;
 mod control;
+mod dance;
 mod dock;
 mod dock_draw;
 mod draw;
