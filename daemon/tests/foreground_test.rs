@@ -9,9 +9,12 @@ mod foreground;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use foreground::{leave_verdict, ForegroundCache, LeaveVerdict, APP_ID, LAUNCHER_APP_IDS};
+use foreground::{
+    arm_grace, in_grace, leave_verdict, ForegroundCache, GraceUntil, LeaveVerdict, APP_ID,
+    AUTO_OPEN_GRACE, LAUNCHER_APP_IDS,
+};
 
 #[test]
 fn our_own_app_is_not_leaving() {
@@ -134,4 +137,35 @@ fn a_cache_clone_shares_the_query_and_the_cached_answer() {
         1,
         "the clone must share the window, not cost a second Luna query"
     );
+}
+
+#[test]
+fn the_grace_window_is_closed_until_armed_and_holds_for_exactly_its_length() {
+    let grace = GraceUntil::default();
+    let now = Instant::now();
+    assert!(!in_grace(&grace, now), "nothing armed, nothing to wait for");
+
+    arm_grace(&grace, now);
+    let just_before = AUTO_OPEN_GRACE - Duration::from_millis(1);
+    assert!(in_grace(&grace, now), "it starts at once");
+    assert!(in_grace(&grace, now + just_before));
+    assert!(
+        !in_grace(&grace, now + AUTO_OPEN_GRACE),
+        "the window ends at its length, not a moment later"
+    );
+    assert!(!in_grace(&grace, now + AUTO_OPEN_GRACE * 2));
+}
+
+#[test]
+fn arming_again_moves_the_window_to_the_new_start() {
+    let grace = GraceUntil::default();
+    let now = Instant::now();
+    arm_grace(&grace, now);
+    let later = now + Duration::from_secs(3);
+    arm_grace(&grace, later);
+    assert!(
+        in_grace(&grace, now + AUTO_OPEN_GRACE),
+        "the first window would be over by now"
+    );
+    assert!(!in_grace(&grace, later + AUTO_OPEN_GRACE));
 }
