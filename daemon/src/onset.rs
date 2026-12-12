@@ -53,7 +53,7 @@ pub struct Detector {
     last_fired: Option<u64>,
     refractory: u64,
     /// The flux of the hops the last `push` completed: `(centre sample, sum over the bands)`.
-    pub last_flux: Vec<(u64, f32)>,
+    pub last_flux: Vec<(u64, f32, f32)>,
     window: Vec<f32>,
     twiddle: Vec<(f32, f32)>,
 }
@@ -116,7 +116,7 @@ impl Detector {
             let flux = self.flux(&magnitudes);
             self.previous = Some(magnitudes);
             self.fluxes.push((centre, flux.iter().sum(), flux));
-            self.last_flux.push((centre, flux.iter().sum()));
+            self.last_flux.push((centre, flux.iter().sum(), flux[0]));
             if self.fluxes.len() > HISTORY + 3 {
                 self.fluxes.remove(0);
             }
@@ -298,8 +298,8 @@ impl Tap {
         let mono: Vec<f32> = pcm.as_chunks::<4>().0.iter().map(mono_sample).collect();
         self.fed += mono.len() as u64;
         let found = self.detector.push(&mono);
-        for &(centre, flux) in &self.detector.last_flux {
-            if let Some(estimate) = self.tempo.push(centre, flux) {
+        for &(centre, flux, low) in &self.detector.last_flux {
+            if let Some(estimate) = self.tempo.push(centre, flux, low) {
                 self.pulse = Some((centre, estimate));
             }
         }
@@ -727,11 +727,19 @@ mod tests {
                 println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
             }
             if std::env::var("TAKT_DUMP_PULSE").is_ok() {
-                for &(centre, flux) in &detector.last_flux {
-                    if let Some(e) = tempo.push(centre, flux) {
+                for &(centre, flux, low) in &detector.last_flux {
+                    if let Some(e) = tempo.push(centre, flux, low) {
                         println!(
-                            "PULSE {centre} {} {:.4} {:.3} {}",
-                            e.next_beat, e.period, e.confidence, e.locked
+                            "PULSE {centre} {} {:.4} {:.3} {} {} {}",
+                            e.next_beat,
+                            e.period,
+                            e.confidence,
+                            e.locked,
+                            tempo.gate().is_some_and(|g| g.offbeat),
+                            tempo.gate().map_or(String::new(), |g| format!(
+                                "{:.2},{:.2},{:.2},{:.0}",
+                                g.ratio, g.contrast, g.dominance, g.jitter_ms
+                            ))
                         );
                     }
                 }

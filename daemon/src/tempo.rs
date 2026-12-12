@@ -45,7 +45,17 @@ const ACF_MAX: usize = 4 * 81 + 2;
 /// The beat grid must stand out from the half-beat points this much to lock, and below the lower
 /// one for 2 s it unlocks; the best candidate must beat the second by the same kind of margins.
 const CONTRAST_LOCK: f32 = 1.30;
-const CONTRAST_UNLOCK: f32 = 1.15;
+const CONTRAST_UNLOCK: f32 = 1.10;
+/// The weaker lock for off-beat music (reggae): the grid hardly stands out from the half-beat
+/// points, but the period is clear and steady.
+const WEAK_RATIO: f32 = 0.70;
+const WEAK_JITTER_MS: f32 = 20.0;
+/// Weak locks must hold for 2 s of updates, clean ones for one.
+const WEAK_UPDATES: usize = 8;
+/// The low band must favour the other phase by this factor, for `SHIFT_UPDATES` updates in a row,
+/// to move the phase half a period.
+const SHIFT_BY: f32 = 1.15;
+const SHIFT_UPDATES: usize = 4;
 const DOMINANCE_LOCK: f32 = 1.15;
 const DOMINANCE_UNLOCK: f32 = 1.05;
 /// Candidates whose score is within this share of the best are ties, which the prior breaks.
@@ -76,6 +86,9 @@ pub struct Gate {
     /// The period of the estimate, seconds.
     pub period: f32,
     pub locked: bool,
+    /// The phase sits half a period after the loudest points, on the low band's (only below the
+    /// clean contrast).
+    pub offbeat: bool,
 }
 
 pub struct Tempo {
@@ -86,6 +99,13 @@ pub struct Tempo {
     recent_sum: f32,
     /// The onset-strength curve: `(centre sample, value)`, newest last.
     curve: VecDeque<(u64, f32)>,
+    /// The same for the low band alone.
+    low_recent: VecDeque<f32>,
+    low_sum: f32,
+    low_curve: VecDeque<f32>,
+    /// The phase is held half a period after the loudest points, and how many updates in a row
+    /// the low band has favoured the other phase.
+    shift_votes: usize,
     /// Hops since the last estimate.
     since: usize,
     /// How far each estimate's next beat moved against the one before, in seconds (wrapped into
@@ -98,6 +118,7 @@ pub struct Tempo {
     locked: bool,
     /// Scratch for the autocorrelation.
     values: Vec<f32>,
+    low_values: Vec<f32>,
     acf: Vec<f32>,
 }
 
@@ -119,6 +140,10 @@ impl Tempo {
             recent: VecDeque::with_capacity(AVERAGE + 1),
             recent_sum: 0.0,
             curve: VecDeque::with_capacity(HISTORY + 1),
+            low_recent: VecDeque::with_capacity(AVERAGE + 1),
+            low_sum: 0.0,
+            low_curve: VecDeque::with_capacity(HISTORY + 1),
+            shift_votes: 0,
             since: 0,
             jumps: VecDeque::with_capacity(JITTER_OF + 1),
             last_beat: None,
@@ -126,13 +151,24 @@ impl Tempo {
             unlock_run: 0,
             locked: false,
             values: Vec::with_capacity(HISTORY),
+            low_values: Vec::with_capacity(HISTORY),
             acf: vec![0.0; ACF_MAX + 2],
         }
     }
 
-    /// Takes the flux of the next hop (its centre sample and the sum over the bands); returns an
-    /// estimate every `STEP` hops once there is enough curve.
-    pub fn push(&mut self, centre: u64, flux: f32) -> Option<Estimate> {
+    /// Takes the flux of the next hop (its centre sample, the sum over the bands and the low band's
+    /// own); returns an estimate every `STEP` hops once there is enough curve.
+    pub fn push(&mut self, centre: u64, flux: f32, low: f32) -> Option<Estimate> {
+        self.low_recent.push_back(low);
+        self.low_sum += low;
+        if self.low_recent.len() > AVERAGE {
+            self.low_sum -= self.low_recent.pop_front().unwrap_or(0.0);
+        }
+        let low_mean = self.low_sum / self.low_recent.len() as f32;
+        self.low_curve.push_back((low - low_mean).max(0.0));
+        if self.low_curve.len() > HISTORY {
+            self.low_curve.pop_front();
+        }
         self.recent.push_back(flux);
         self.recent_sum += flux;
         if self.recent.len() > AVERAGE {
@@ -154,6 +190,8 @@ impl Tempo {
     fn estimate(&mut self) -> Estimate {
         self.values.clear();
         self.values.extend(self.curve.iter().map(|c| c.1));
+        self.low_values.clear();
+        self.low_values.extend(self.low_curve.iter());
         let n = self.values.len();
         let x = &self.values;
         let acf0 = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
@@ -276,32 +314,16 @@ impl Tempo {
         let hops = period / HOP_S;
         let n = self.values.len();
         let mean = self.values.iter().sum::<f32>() / n as f32;
-        // The curve at a point, the largest of the hop and its neighbours (a bump spreads).
-        let sample = |pos: f32| {
-            let i = pos.round() as i64;
-            (i - 1..=i + 1)
-                .filter(|&j| j >= 0 && (j as usize) < n)
-                .map(|j| self.values[j as usize])
-                .fold(0.0f32, f32::max)
-        };
         let (mut best_theta, mut best_on, mut best_off) = (0.0f32, -1.0f32, 0.0f32);
         let steps = hops.round() as usize;
         for step in 0..steps {
             let theta = step as f32 * hops / steps as f32;
-            let (mut on, mut off, mut count) = (0.0f32, 0.0f32, 0u32);
-            let mut pos = theta;
-            while pos + hops / 2.0 < n as f32 {
-                on += sample(pos);
-                off += sample(pos + hops / 2.0);
-                count += 1;
-                pos += hops;
-            }
-            if count == 0 {
+            let Some(on) = grid_mean(&self.values, theta, hops, false) else {
                 continue;
-            }
-            let on = on / count as f32;
+            };
             if on > best_on {
-                (best_theta, best_on, best_off) = (theta, on, off / count as f32);
+                let off = grid_mean(&self.values, theta, hops, true).unwrap_or(0.0);
+                (best_theta, best_on, best_off) = (theta, on, off);
             }
         }
         let contrast = (best_on / (best_off + 0.05 * mean).max(f32::EPSILON)).min(10.0);
@@ -341,13 +363,22 @@ impl Tempo {
         let last = centre_of(&self.curve);
         let hop = f64::from(HOP_S);
         let newest = (last - first) as f64 / HOP as f64;
-        let grid = f64::from(c.theta);
         let hops = p / hop;
-        // The first grid point after the newest hop.
-        let m = ((newest - grid) / hops).floor() + 1.0;
-        let next_hops = grid + m * hops;
-        let next_beat = first + (next_hops * HOP as f64).round() as u64;
-        let beat_s = next_beat as f64 / f64::from(RATE);
+        let weak_contrast = c.contrast < CONTRAST_LOCK;
+        // The first grid point after the newest hop, for a grid at `theta` hops.
+        let next_of = |theta: f64| {
+            let m = ((newest - theta) / hops).floor() + 1.0;
+            first + ((theta + m * hops) * HOP as f64).round() as u64
+        };
+        let seconds = |beat: u64| beat as f64 / f64::from(RATE);
+        let (grid, offbeat) = if weak_contrast {
+            self.pick_phase(&c, |theta| seconds(next_of(theta)))
+        } else {
+            self.shift_votes = 0;
+            (f64::from(c.theta), false)
+        };
+        let next_beat = next_of(grid);
+        let beat_s = seconds(next_beat);
         if let Some(prev) = self.last_beat {
             let jump = (beat_s - prev + p / 2.0).rem_euclid(p) - p / 2.0;
             self.jumps.push_back(jump as f32);
@@ -358,9 +389,11 @@ impl Tempo {
         self.last_beat = Some(beat_s);
         let jitter = self.jitter_ms();
         let contrast = c.contrast;
+        let clean = ratio >= 0.5 && jitter <= 40.0 && contrast >= CONTRAST_LOCK;
+        let weak = ratio >= WEAK_RATIO && jitter <= WEAK_JITTER_MS && contrast >= CONTRAST_UNLOCK;
         let confidence = smoothstep(0.5, 0.8, ratio)
             * (1.0 - smoothstep(30.0, 70.0, jitter))
-            * smoothstep(CONTRAST_UNLOCK, 1.6, contrast);
+            * (0.5 + 0.5 * smoothstep(1.15, 1.6, contrast));
         if self.locked {
             if ratio < 0.35
                 || jitter > 70.0
@@ -375,13 +408,9 @@ impl Tempo {
             } else {
                 self.unlock_run = 0;
             }
-        } else if ratio >= 0.5
-            && jitter <= 40.0
-            && contrast >= CONTRAST_LOCK
-            && dominance >= DOMINANCE_LOCK
-        {
+        } else if (clean || weak) && dominance >= DOMINANCE_LOCK {
             self.lock_run += 1;
-            if self.lock_run >= LOCK_UPDATES {
+            if self.lock_run >= if clean { LOCK_UPDATES } else { WEAK_UPDATES } {
                 self.locked = true;
                 self.unlock_run = 0;
             }
@@ -395,6 +424,7 @@ impl Tempo {
             jitter_ms: jitter,
             period: c.period,
             locked: self.locked,
+            offbeat,
         });
         Estimate {
             period: c.period,
@@ -402,6 +432,44 @@ impl Tempo {
             confidence,
             locked: self.locked,
         }
+    }
+
+    /// Below the clean contrast the loudest points may be the skank, not the beat, and which of
+    /// the two grids (the loudest points or half a period after them) the curve's argmax picks
+    /// can alternate. The grid the last estimate held (the one whose next beat is the nearer to
+    /// the last one) is kept, unless the low band (kick, one-drop) favours the other by
+    /// `SHIFT_BY` for `SHIFT_UPDATES` updates in a row; the first time the low band picks. A tie
+    /// or a silent low band keeps the phase. Returns the grid's theta and whether it is the one
+    /// half a period after the loudest points.
+    fn pick_phase(&mut self, c: &Candidate, beat_of: impl Fn(f64) -> f64) -> (f64, bool) {
+        let hops = c.period / HOP_S;
+        let own = grid_mean(&self.low_values, c.theta, hops, false).unwrap_or(0.0);
+        let after = grid_mean(&self.low_values, c.theta, hops, true).unwrap_or(0.0);
+        let mean = self.low_values.iter().sum::<f32>() / self.low_values.len().max(1) as f32;
+        let floor = 0.05 * mean;
+        let thetas = [f64::from(c.theta), f64::from(c.theta + hops / 2.0)];
+        let lows = [own, after];
+        let p = f64::from(c.period);
+        let mut held = match self.last_beat {
+            Some(prev) => {
+                let off = |k: usize| {
+                    ((beat_of(thetas[k]) - prev + p / 2.0).rem_euclid(p) - p / 2.0).abs()
+                };
+                usize::from(off(1) < off(0))
+            }
+            None => usize::from(after > own),
+        };
+        let other = 1 - held;
+        if lows[other] > 0.0 && lows[other] >= SHIFT_BY * (lows[held] + floor) {
+            self.shift_votes += 1;
+            if self.shift_votes >= SHIFT_UPDATES {
+                held = other;
+                self.shift_votes = 0;
+            }
+        } else {
+            self.shift_votes = 0;
+        }
+        (thetas[held], held == 1)
     }
 
     /// The spread of the last jumps of the predicted beat, in ms; infinite until there are eight.
@@ -419,6 +487,29 @@ impl Tempo {
             / n;
         var.sqrt() * 1000.0
     }
+}
+
+/// The mean of the curve on a grid of `hops` apart from `theta`, each point the largest of the hop
+/// and its neighbours (a bump spreads); with `half` the points half a period after the grid's. The
+/// grid stops half a period short of the end either way, so both count the same points.
+fn grid_mean(values: &[f32], theta: f32, hops: f32, half: bool) -> Option<f32> {
+    let offset = if half { hops / 2.0 } else { 0.0 };
+    let n = values.len() as f32;
+    let sample = |pos: f32| {
+        let i = pos.round() as i64;
+        (i - 1..=i + 1)
+            .filter(|&j| j >= 0 && (j as usize) < values.len())
+            .map(|j| values[j as usize])
+            .fold(0.0f32, f32::max)
+    };
+    let (mut sum, mut count) = (0.0f32, 0u32);
+    let mut pos = theta;
+    while pos + hops / 2.0 < n {
+        sum += sample(pos + offset);
+        count += 1;
+        pos += hops;
+    }
+    (count > 0).then(|| sum / count as f32)
 }
 
 /// One period the grid is tried at: where its beats fall (hops into the curve), how far the beat
@@ -458,17 +549,27 @@ mod tests {
     /// Feeds hops of `secs` seconds where `flux(t)` gives the flux at stream time `t`; returns the
     /// estimates with the time (s) of the hop they came with.
     fn run(secs: f32, mut flux: impl FnMut(f32) -> f32) -> Vec<(f32, Estimate)> {
+        run_bands(secs, |t| (flux(t), flux(t))).0
+    }
+
+    /// The same with the low band apart: `bands(t)` gives the flux over all bands and the low
+    /// band's. Returns the estimates and the estimator with the gate of the last one.
+    fn run_bands(
+        secs: f32,
+        mut bands: impl FnMut(f32) -> (f32, f32),
+    ) -> (Vec<(f32, Estimate)>, Tempo) {
         let mut tempo = Tempo::new();
         let mut out = Vec::new();
         let hops = (secs * RATE / HOP as f32) as u64;
         for k in 0..hops {
             let centre = (k + 2) * HOP;
             let t = centre as f32 / RATE;
-            if let Some(e) = tempo.push(centre, flux(t)) {
+            let (flux, low) = bands(t);
+            if let Some(e) = tempo.push(centre, flux, low) {
                 out.push((t, e));
             }
         }
-        out
+        (out, tempo)
     }
 
     /// A pulse train: a short decaying bump at every `period` seconds starting at `first`.
@@ -531,6 +632,60 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_a_little_louder_than_the_half_beat_points_locks_weakly_at_half_size() {
+        if !unit_binary() {
+            return;
+        }
+        // The one-drop shape: the half-beat points are nearly as loud as the beats.
+        let flux = |t: f32| bumps(t, 0.83, 0.1, 30.0) + bumps(t, 0.83, 0.1 + 0.415, 24.0);
+        let (estimates, tempo) = run_bands(40.0, |t| (flux(t), flux(t)));
+        let gate = tempo.gate().expect("a gate");
+        assert!(
+            gate.contrast >= 1.10 && gate.contrast < CONTRAST_LOCK,
+            "{gate:?}"
+        );
+        assert!(gate.locked && !gate.offbeat, "{gate:?}");
+        assert!((gate.period - 0.83).abs() < 0.02, "{gate:?}");
+        let (_, last) = estimates.last().unwrap();
+        // Half size at the weakest contrast, full size from 1.6 on.
+        assert!(last.confidence > 0.3 && last.confidence < 0.6, "{last:?}");
+        // The same grid with as much on the half-beat points is no pulse.
+        let flat = |t: f32| bumps(t, 0.83, 0.1, 30.0) + bumps(t, 0.83, 0.1 + 0.415, 30.0);
+        let (_, tempo) = run_bands(40.0, |t| (flat(t), flat(t)));
+        assert!(
+            !tempo.gate().is_some_and(|g| g.locked),
+            "{:?}",
+            tempo.gate()
+        );
+    }
+
+    #[test]
+    fn a_kick_on_the_beat_under_a_louder_skank_moves_the_phase_to_the_kick() {
+        if !unit_binary() {
+            return;
+        }
+        let kick = |t: f32| bumps(t, 0.83, 0.1, 30.0);
+        let skank = |t: f32| bumps(t, 0.83, 0.1 + 0.415, 34.0);
+        let (estimates, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), kick(t)));
+        let gate = tempo.gate().expect("a gate");
+        assert!(gate.locked && gate.offbeat, "{gate:?}");
+        assert!(gate.contrast < CONTRAST_LOCK, "{gate:?}");
+        let (_, last) = estimates.last().unwrap();
+        assert!(phase_error_ms(last, 0.83, 0.1).abs() < 30.0, "{last:?}");
+        // A low band that is silent has no opinion: the phase stays.
+        let (_, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), 0.0));
+        assert!(!tempo.gate().is_some_and(|g| g.offbeat));
+        // Without a low band that tells them apart the phase stays on the louder points.
+        let (estimates, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), kick(t) + skank(t)));
+        assert!(!tempo.gate().unwrap().offbeat);
+        let (_, last) = estimates.last().unwrap();
+        assert!(
+            phase_error_ms(last, 0.83, 0.1 + 0.415).abs() < 30.0,
+            "{last:?}"
+        );
+    }
+
+    #[test]
     fn a_drum_pattern_with_kick_snare_and_hats_locks_on_the_beat() {
         if !unit_binary() {
             return;
@@ -577,7 +732,8 @@ mod tests {
         let mut tempo = Tempo::new();
         for k in 0..(secs * RATE / HOP as f32) as u64 {
             let centre = (k + 2) * HOP;
-            tempo.push(centre, flux(centre as f32 / RATE));
+            let flux = flux(centre as f32 / RATE);
+            tempo.push(centre, flux, flux);
         }
         tempo.estimate();
         tempo
@@ -585,7 +741,7 @@ mod tests {
 
     #[test]
     fn a_grid_as_loud_between_the_beats_as_on_them_has_no_contrast() {
-        let flux = |t: f32| bumps(t, 0.6, 0.1, 30.0) + bumps(t, 0.6, 0.4, 29.0);
+        let flux = |t: f32| bumps(t, 0.6, 0.1, 30.0) + bumps(t, 0.6, 0.4, 30.0);
         let tempo = fed(30.0, flux);
         let c = tempo.candidate(0.6, 1.0);
         assert!(c.contrast < CONTRAST_UNLOCK, "contrast {}", c.contrast);
