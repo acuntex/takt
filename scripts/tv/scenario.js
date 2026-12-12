@@ -10,7 +10,7 @@
 //     node scripts/tv/scenario.js restart-app "play <uri>,<uri>" "until-title <title> 240" \
 //       previous "wait 10" report
 //
-// Steps: restart-app | play <uri>[,<uri>...] | next | previous | stop | wait <s> |
+// Steps: layers [names] | restart-app | play <uri>[,<uri>...] | next | previous | stop | wait <s> |
 //        until-title <title> [timeout s] | report
 // The TV is shared: set TAKT_TV_OK=1 only with the person at the TV agreeing to the app being
 // closed and the music replaced. The volume is never touched; the report prints it as it was.
@@ -73,6 +73,12 @@ const stamp = () => ((Date.now() - t0) / 1000).toFixed(0).padStart(4) + " s";
 let appLogFrom = 0;
 
 const steps = {
+  // Leaves layers out at the next app start (docs/viz-harness.md); "layers" alone puts them all back.
+  layers: async (arg) => {
+    ssh(
+      arg ? `echo '${arg.replace(/[^a-z, ]/g, "")}' > /tmp/takt-layers` : "rm -f /tmp/takt-layers"
+    );
+  },
   "restart-app": async () => {
     appLogFrom = Number(ssh("wc -l < /tmp/takt-app.log").trim()) || 0;
     const id = '{"id":"com.github.acuntex.takt"}';

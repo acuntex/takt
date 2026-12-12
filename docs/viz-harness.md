@@ -194,3 +194,13 @@ is never touched), `TV_HOST`, `MA_WS_URL`, `MA_TOKEN_FILE` and `MA_QUEUE`; the s
 the script's header. The app's trace lines (`beat N since the clear`, `clear after N`,
 `title changed`, `artwork`) are in `/tmp/takt-app.log`. Beats due `-2.6 s` right after an app start
 are the backlog of a stream the app joined; after a clear they are on time.
+
+## What a layer costs in frames
+
+The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers of the playing
+screen to leave out at the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`,
+`ring`, `sheen`, `texts`, `figure`, `caption`, `progress`, `brand`. Without it every layer is drawn.
+`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
+environment is that of `scenario.js`) and prints the last frame lines of each. `draw` in the frame
+line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits
+for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.

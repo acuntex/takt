@@ -22,6 +22,7 @@ mod http;
 mod idle;
 mod intro;
 mod label;
+mod layers;
 mod motion;
 mod onsets;
 mod palette;

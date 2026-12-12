@@ -232,6 +232,8 @@ pub struct Renderer {
     tilt: TiltProgram,
     /// How the room's noise is laid, read once at start.
     dither: crate::dither::Mode,
+    /// The layers left out by the start-up switch, read once at start.
+    layers: crate::layers::Layers,
     white: Texture,
     block: std::cell::Cell<Option<Block>>,
 }
@@ -301,6 +303,7 @@ impl Renderer {
             room,
             tilt,
             dither: crate::dither::Mode::read(),
+            layers: crate::layers::Layers::read(),
             white,
             block: std::cell::Cell::new(None),
         })
@@ -486,6 +489,11 @@ impl Renderer {
             }
             (self.gl.glUseProgram)(self.program);
         }
+    }
+
+    /// Whether the layer is drawn (see `layers`).
+    pub fn layer(&self, layer: crate::layers::Layer) -> bool {
+        self.layers.on(layer)
     }
 
     /// The 1 x 1 white picture, for a room that is only a colour.
