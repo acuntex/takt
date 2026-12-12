@@ -125,7 +125,11 @@ impl Screen {
         Self {
             online: false,
             viz: crate::viz::Queue::default(),
-            react: crate::react::Engine::new(crate::react::Intensity::Subtle, Instant::now()),
+            react: {
+                let now = Instant::now();
+                crate::react::Engine::new(crate::react::Intensity::Subtle, now)
+                    .with_availability(now)
+            },
             status_seq: 0,
             status: None,
             at: Instant::now(),
@@ -148,10 +152,18 @@ impl Screen {
     pub fn apply(&mut self, event: Event, now: Instant) {
         match event {
             Event::Online => self.online = true,
-            Event::Viz(batch) => self.viz.apply(*batch),
+            Event::Viz(batch) => {
+                // A clear from a moment on voids only what is still to come; the effects of what
+                // is playing now keep going.
+                if batch.clear == Some(crate::viz::Clear::All) {
+                    self.react.clear(now);
+                }
+                self.viz.apply(*batch);
+            }
             Event::Offline => {
                 self.online = false;
                 self.viz.reset();
+                self.react.clear(now);
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
             }
@@ -215,6 +227,7 @@ impl Screen {
         });
         if changed {
             self.track += 1;
+            self.react.clear(now);
             // Music Assistant may send the new cover just before the new title: a cover that came
             // a moment ago is the new track's and stays. Otherwise whatever revision is known so
             // far belongs to the previous track: its cover must not stay under the new title, and
@@ -1004,36 +1017,79 @@ mod tests {
         assert_ne!(screen.view(now).palette, brand);
     }
 
+    /// A viz event announcing a steady beat every 500 ms from 400 ms on, `count` beats.
+    fn steady_beats(now: Instant, count: u64) -> Event {
+        let beats: Vec<String> = (0..count)
+            .map(|k| format!(r#"{{"in_ms":{},"downbeat":false}}"#, 400 + 500 * k))
+            .collect();
+        let json = format!(r#"{{"beats":[{}]}}"#, beats.join(","));
+        Event::Viz(Box::new(crate::viz::Batch::parse(&json, now).expect("viz")))
+    }
+
     #[test]
     fn announced_beats_reach_the_cover_and_a_lost_link_forgets_them() {
         let now = Instant::now();
         let after = |ms: u64| now + Duration::from_millis(ms);
-        let beat_at = |ms: u64| {
-            let json = format!(r#"{{"beats":[{{"in_ms":{ms},"downbeat":false}}]}}"#);
-            Event::Viz(Box::new(crate::viz::Batch::parse(&json, now).expect("viz")))
-        };
         let mut screen = Screen::new();
-        screen.apply(beat_at(400), now);
-        assert!(
-            screen.react(after(0), true, false).nod.abs() < 0.01,
-            "not yet"
-        );
-        assert!(
-            screen.react(after(360), true, false).nod < 0.0,
-            "the dip before it"
-        );
-        assert!(
-            screen.react(after(435), true, false).nod > 0.3,
-            "the pop after it"
-        );
+        screen.apply(steady_beats(now, 6), now);
+        let (mut early, mut dip, mut pop) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for ms in (0..=3_000).step_by(20) {
+            let nod = screen.react(after(ms), true, false).nod;
+            if ms <= 300 {
+                early = early.max(nod.abs());
+            }
+            // The sixth beat is the second that counts (the fifth is the first, the fourth
+            // enters): it nods at half strength.
+            if (2_800..=2_870).contains(&ms) {
+                dip = dip.min(nod);
+            }
+            if (2_900..=2_960).contains(&ms) {
+                pop = pop.max(nod);
+            }
+        }
+        assert!(early < 0.01, "not yet: {early}");
+        assert!(dip < 0.0, "the dip before it: {dip}");
+        assert!(pop > 0.15, "the pop after it: {pop}");
 
         let mut screen = Screen::new();
-        screen.apply(beat_at(400), now);
+        screen.apply(steady_beats(now, 6), now);
         screen.apply(Event::Offline, now);
-        assert!(
-            screen.react(after(435), true, false).nod.abs() < 0.01,
-            "forgotten"
-        );
+        let mut seen = 0.0_f32;
+        for ms in (0..=3_000).step_by(20) {
+            seen = seen.max(screen.react(after(ms), true, false).nod.abs());
+        }
+        assert!(seen < 0.01, "forgotten: {seen}");
+    }
+
+    #[test]
+    fn a_clear_from_a_moment_on_leaves_the_running_effects_alone() {
+        let now = Instant::now();
+        let after = |ms: u64| now + Duration::from_millis(ms);
+        let mut screen = Screen::new();
+        let loud = r#"{"loudness":[{"in_ms":0,"level":50000}]}"#;
+        let mut level = 0.0;
+        for ms in (0..=4_000).step_by(30) {
+            let batch = crate::viz::Batch::parse(loud, after(ms)).unwrap();
+            screen.apply(Event::Viz(Box::new(batch)), after(ms));
+            level = screen.react(after(ms), true, false).loudness;
+        }
+        assert!(level > 0.3, "{level}");
+        let from =
+            crate::viz::Batch::parse(r#"{"clear":{"from_in_ms":600}}"#, after(4_000)).unwrap();
+        screen.apply(Event::Viz(Box::new(from)), after(4_000));
+        // The data keeps coming: 1.5 s on, the effects are still where they were. A cleared
+        // engine would be falling over 1.8 s, and have to qualify again.
+        let mut kept = 0.0;
+        for ms in (4_030..=5_500).step_by(30) {
+            let batch = crate::viz::Batch::parse(loud, after(ms)).unwrap();
+            screen.apply(Event::Viz(Box::new(batch)), after(ms));
+            kept = screen.react(after(ms), true, false).loudness;
+        }
+        assert!(kept > 0.9 * level, "kept {kept} of {level}");
+        let all = crate::viz::Batch::parse(r#"{"clear":"all"}"#, after(5_600)).unwrap();
+        screen.apply(Event::Viz(Box::new(all)), after(5_600));
+        let gone = screen.react(after(9_000), true, false).loudness;
+        assert!(gone < 0.1, "{gone}");
     }
 
     #[test]
@@ -1045,14 +1101,10 @@ mod tests {
             let mut screen = Screen::new();
             let json = format!(r#"{{"state":"playing","beat_reaction":"{level}"}}"#);
             screen.apply(Event::Status(Box::new(Status::parse(&json).unwrap())), now);
-            let batch = r#"{"beats":[{"in_ms":400,"downbeat":false}]}"#;
-            screen.apply(
-                Event::Viz(Box::new(crate::viz::Batch::parse(batch, now).unwrap())),
-                now,
-            );
-            // Walk to the beat so the followers and the gain glide get their time.
+            screen.apply(steady_beats(now, 9), now);
+            // Walk through the beats so the followers and the gain glide get their time.
             let mut nod = 0.0;
-            for ms in (0..=900).step_by(20) {
+            for ms in (0..=4_800).step_by(20) {
                 nod = screen.react(after(ms), true, false).nod.max(nod);
             }
             (nod, screen.view(now).beat_reaction)

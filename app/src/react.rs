@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use crate::anim::{Curve, Tween};
+use crate::avail::{Availability, Gains, Kind};
 use crate::viz::{Data, Frame};
 
 /// How far ahead of `now` the caller takes frames from the queue: the nod starts its dip 120 ms
@@ -137,6 +138,8 @@ const MAX_DT: f32 = 0.1;
 const RING_APART: Duration = Duration::from_millis(250);
 /// A beat that has not been seen for this long no longer counts as "beats arrive".
 const BEATLESS: Duration = Duration::from_millis(1500);
+/// The beat effects glide down this long when the beats left or were cleared.
+const BEAT_RELEASE_MS: f32 = 600.0;
 /// A beat's nod is over by then.
 const NOD_OVER_MS: f32 = 700.0;
 
@@ -163,6 +166,10 @@ pub struct Engine {
     gain: Tween,
     settle: Tween,
     intensity: Intensity,
+    gates: Option<Availability>,
+    /// The beat effects' strength: the gates' ramp, smoothed so that a clear in the middle of a
+    /// pop lets the nod go softly instead of cutting it.
+    beat_ramp: Tween,
 }
 
 impl Engine {
@@ -189,6 +196,26 @@ impl Engine {
             gain: Tween::new(intensity.gain(), 1.0, now),
             settle: Tween::new(1.0, 1.0, now),
             intensity,
+            gates: None,
+            beat_ramp: Tween::new(1.0, 1.0, now),
+        }
+    }
+
+    /// Lets the effects of each data type enter and leave by its availability (motion guide
+    /// 7.4a), as the screen does. Without it every type counts as there, which is what the tests
+    /// of the followers want.
+    pub fn with_availability(mut self, now: Instant) -> Self {
+        self.gates = Some(Availability::new(now));
+        self.beat_ramp = Tween::new(0.0, 1.0, now);
+        self
+    }
+
+    /// A track change or a clear from the server: what was pending is void and every effect lets
+    /// go with its own release, never at once.
+    pub fn clear(&mut self, now: Instant) {
+        self.rest(now);
+        if let Some(gates) = &mut self.gates {
+            gates.clear(now);
         }
     }
 
@@ -228,6 +255,9 @@ impl Engine {
         self.last = now;
         if !playing {
             self.rest(now);
+            if let Some(gates) = &mut self.gates {
+                gates.clear(now);
+            }
         }
         self.apply_due(now);
         self.let_stale_go(now);
@@ -271,6 +301,25 @@ impl Engine {
             Curve::InOut,
         );
         let gain = self.gain.value(now);
+        let gains = self
+            .gates
+            .as_mut()
+            .map_or(Gains::ALL, |gates| gates.step(now));
+        // Loudness alone moves the glow a little (80 % of it); the real bass takes over as the
+        // spectrum comes in.
+        // The build over four beats lands with each beat; only the way down is glided.
+        if gains.beat_ramp < self.beat_ramp.value(now) {
+            self.beat_ramp
+                .set(now, gains.beat_ramp, BEAT_RELEASE_MS, Curve::InOut);
+        } else {
+            self.beat_ramp = Tween::new(gains.beat_ramp, 1.0, now);
+        }
+        let beat_ramp = self.beat_ramp.value(now);
+        let loudness = loudness * gains.loudness;
+        let glow = glow * gains.spectrum + loudness * 0.8 * (1.0 - gains.spectrum);
+        let (mids, treble) = (mids * gains.spectrum, treble * gains.spectrum);
+        let bands = bands.map(|band| band * gains.spectrum);
+        let light_level = light_level * gains.f_peak;
         let nod: f32 = self
             .beats
             .iter()
@@ -282,8 +331,8 @@ impl Engine {
             peak * (t / 0.030).min(1.0) * (-t / 0.330).exp()
         });
         Reaction {
-            nod: nod * gain * self.settle.value(now),
-            ring: ring * gain,
+            nod: nod * beat_ramp * gain * self.settle.value(now),
+            ring: ring * beat_ramp * gain,
             glow: glow * gain,
             mids: mids * gain,
             treble: treble * gain,
@@ -314,9 +363,15 @@ impl Engine {
                 Data::Loudness(level) => {
                     self.loud_to = f32::from(level) / 65535.0;
                     self.heard[0] = Some(frame.at);
+                    if let Some(gates) = &mut self.gates {
+                        gates.heard(Kind::Loudness, frame.at);
+                    }
                 }
                 Data::Spectrum(bins) => {
                     self.heard[1] = Some(frame.at);
+                    if let Some(gates) = &mut self.gates {
+                        gates.heard(Kind::Spectrum, frame.at);
+                    }
                     for (i, to) in self.bins_to.iter_mut().enumerate() {
                         *to = bins
                             .get(i * bins.len() / BANDS)
@@ -325,6 +380,9 @@ impl Engine {
                 }
                 Data::FPeak { hz, amp } => {
                     self.heard[2] = Some(frame.at);
+                    if let Some(gates) = &mut self.gates {
+                        gates.heard(Kind::FPeak, frame.at);
+                    }
                     if hz > 0 {
                         self.light_to.0 = log_position(hz);
                     }
@@ -362,6 +420,9 @@ impl Engine {
         for beat in self.beats.iter_mut().filter(|b| !b.fired && b.at <= now) {
             beat.fired = true;
             self.last_beat_seen = Some(beat.at);
+            if let Some(gates) = &mut self.gates {
+                gates.beat(beat.at);
+            }
             let apart = self
                 .ring
                 .is_none_or(|(since, _)| beat.at.saturating_duration_since(since) >= RING_APART);
@@ -455,6 +516,162 @@ mod tests {
 
     fn lively(t0: Instant) -> Engine {
         held(Engine::new(Intensity::Lively, t0))
+    }
+
+    /// Runs `engine` from `from_ms` to `to_ms` in 30 ms frames, feeding `loudness` (and, when
+    /// `with_spectrum`, a spectrum) at each; returns the last reaction.
+    fn play(
+        engine: &mut Engine,
+        t0: Instant,
+        (from_ms, to_ms): (u64, u64),
+        with_spectrum: bool,
+    ) -> Reaction {
+        let mut last = Reaction::REST;
+        let mut ms = from_ms;
+        while ms <= to_ms {
+            let mut frames = vec![frame(t0, ms, Data::Loudness(40_000))];
+            if with_spectrum {
+                frames.push(frame(t0, ms, Data::Spectrum(vec![50_000; 16])));
+            }
+            engine.push(frames);
+            last = engine.step(at(t0, ms), true, false);
+            ms += 30;
+        }
+        last
+    }
+
+    #[test]
+    fn on_a_first_play_loudness_comes_in_alone_and_the_rest_stays_at_rest() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        let early = play(&mut engine, t0, (0, 900), false);
+        assert_eq!(early.loudness, 0.0, "not there before a second");
+        let later = play(&mut engine, t0, (930, 4_000), false);
+        assert!(
+            later.loudness > 0.3,
+            "loudness drives the screen: {}",
+            later.loudness
+        );
+        assert_eq!(later.bands, [0.0; BANDS], "no spectrum, no faked bands");
+        assert!(
+            later.glow > 0.0 && later.glow < later.loudness,
+            "the glow follows loudness a little: {}",
+            later.glow
+        );
+        assert_eq!(later.light_level, 0.0);
+        assert_eq!(later.nod, 0.0, "no beats, no nod");
+        assert_eq!(later.ring, 0.0);
+    }
+
+    #[test]
+    fn the_spectrum_adds_the_bands_once_it_has_been_there_a_second() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        let r = play(&mut engine, t0, (0, 5_000), true);
+        assert!(r.bands.iter().all(|&b| b > 0.3), "{:?}", r.bands);
+        assert!(r.glow > 0.3);
+    }
+
+    #[test]
+    fn the_spectrum_effects_are_off_before_it_is_there_and_the_glow_is_the_real_one_after() {
+        let t0 = Instant::now();
+        let mut gated = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        let early = play(&mut gated, t0, (0, 900), true);
+        assert_eq!((early.mids, early.treble), (0.0, 0.0));
+        let late = play(&mut gated, t0, (930, 5_000), true);
+        let mut plain = Engine::new(Intensity::Lively, t0);
+        let reference = play(&mut plain, t0, (0, 5_000), true);
+        assert!(
+            near(late.glow, reference.glow),
+            "{} vs {}",
+            late.glow,
+            reference.glow
+        );
+        assert!(late.mids > 0.0 && near(late.mids, reference.mids));
+        assert!(late.treble > 0.0 && near(late.treble, reference.treble));
+    }
+
+    #[test]
+    fn with_the_spectrum_there_the_glow_is_its_own_not_a_share_of_loudness() {
+        let t0 = Instant::now();
+        let run = |loudness: u16| {
+            let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+            let mut last = Reaction::REST;
+            for ms in (0..=5_000).step_by(30) {
+                engine.push(vec![
+                    frame(t0, ms, Data::Loudness(loudness)),
+                    frame(t0, ms, Data::Spectrum(vec![9_000; 16])),
+                ]);
+                last = engine.step(at(t0, ms), true, false);
+            }
+            last
+        };
+        let (with, without) = (run(12_000), run(0));
+        assert!(without.glow > 0.0 && without.glow < 0.9, "{}", without.glow);
+        assert!(
+            near(with.glow, without.glow),
+            "{} vs {}",
+            with.glow,
+            without.glow
+        );
+    }
+
+    #[test]
+    fn beats_arriving_mid_song_start_on_the_next_beat_and_the_nod_builds_over_four() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        // Beats every 500 ms from 4.0 s; the schedule is announced ahead like the server does.
+        let beats: Vec<Frame> = (0..9).map(|k| beat(t0, 4_000 + 500 * k, false)).collect();
+        engine.push(beats);
+        // The nod's peak sits 35 ms after each beat.
+        let mut peaks = Vec::new();
+        for k in 0..9u64 {
+            let r = engine.step(at(t0, 4_000 + 500 * k + 35), true, false);
+            peaks.push(r.nod);
+        }
+        for (k, nod) in peaks.iter().take(4).enumerate() {
+            assert!(nod.abs() < 0.01, "beat {k} (entering) shows nothing: {nod}");
+        }
+        assert!(
+            peaks[4] > 0.15 && peaks[4] < 0.35,
+            "first counted beat: {}",
+            peaks[4]
+        );
+        assert!(peaks[8] > 0.9, "after four counted beats: {}", peaks[8]);
+        assert!(peaks[5] > peaks[4] && peaks[6] > peaks[5]);
+    }
+
+    #[test]
+    fn a_clear_in_the_middle_of_a_pop_lets_the_nod_go_softly() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        let beats: Vec<Frame> = (0..12).map(|k| beat(t0, 4_000 + 500 * k, false)).collect();
+        engine.push(beats);
+        // Walk to the 35 ms after the tenth beat: a full pop.
+        let mut ms = 4_000;
+        let mut pop = 0.0;
+        while ms <= 4_000 + 500 * 9 + 35 {
+            pop = engine.step(at(t0, ms), true, false).nod;
+            ms += 5;
+        }
+        assert!(pop > 0.9, "{pop}");
+        engine.clear(at(t0, ms));
+        let after = engine.step(at(t0, ms + 16), true, false).nod;
+        assert!(after > 0.6 * pop, "the nod does not snap: {after} of {pop}");
+    }
+
+    #[test]
+    fn a_clear_lets_the_effects_go_softly() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        let before = play(&mut engine, t0, (0, 5_000), true);
+        engine.clear(at(t0, 5_000));
+        let soon = engine.step(at(t0, 5_100), true, false);
+        assert!(soon.bands[0] > 0.5 * before.bands[0], "no jump");
+        let later = engine.step(at(t0, 8_000), true, false);
+        assert!(later.bands[0] < 0.1 && later.loudness < 0.1);
     }
 
     #[test]
