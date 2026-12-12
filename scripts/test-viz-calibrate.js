@@ -19,7 +19,7 @@ const c = currentConstants();
 // The constants come from app/src/calib.rs, not from a copy.
 assert.strictEqual(c.loStart, 0.46);
 assert.strictEqual(c.hiStart, 0.8);
-assert.strictEqual(c.quietHold, 0.3);
+assert.strictEqual(c.quietEnter, 1);
 assert.ok(
   Math.abs(bandTarget(6) - 0.33) < 1e-9 &&
     bandTarget(12) === 0.22 &&

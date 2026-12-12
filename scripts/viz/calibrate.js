@@ -33,7 +33,7 @@ function currentConstants(file = CALIB_RS) {
     silence: num("SILENCE"),
     tail: num("TAIL"),
     quietBelow: num("QUIET_BELOW"),
-    quietHold: num("QUIET_HOLD"),
+    quietEnter: num("QUIET_ENTER"),
     bandFloor: num("BAND_FLOOR"),
   };
 }
@@ -69,13 +69,13 @@ function simulate(frames, c, state = start(c)) {
       hi = Math.max(hi, lo + c.minSpan);
     }
     const raw = x < lo - c.quietBelow * (hi - lo) || x < c.silence;
-    if (raw === quiet) against = 0;
-    else {
+    // Quiet is entered after a second below the limit and left on the first frame above it.
+    if (raw) {
       against += dt;
-      if (against >= c.quietHold) {
-        quiet = raw;
-        against = 0;
-      }
+      if (against >= c.quietEnter) quiet = true;
+    } else {
+      against = 0;
+      quiet = false;
     }
     // The dance energy is the calibrated loudness itself (before its follower).
     const e = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
