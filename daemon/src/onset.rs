@@ -9,6 +9,8 @@ const HOP: usize = 512;
 const SAMPLE_RATE: f32 = 48_000.0;
 /// The flux history the threshold's median is taken over: 0.5 s of hops.
 const HISTORY: usize = 47;
+/// No onset is reported before this many windows (0.1 s) of flux have been seen.
+const MIN_HISTORY: usize = 10;
 /// The threshold is this many times the median plus `FLOOR`.
 const RATIO: f32 = 1.5;
 /// Keeps a silent or steady stream from firing on rounding noise (magnitudes of a Hann-windowed
@@ -164,7 +166,9 @@ impl Detector {
     /// the refractory period has passed.
     fn pick(&mut self) -> Option<Onset> {
         let n = self.fluxes.len();
-        if n < 3 {
+        // Until the history holds some real flux the threshold means nothing: a stream or seek
+        // that starts loud would otherwise fire at once.
+        if n < MIN_HISTORY {
             return None;
         }
         let (centre, total, bands) = self.fluxes[n - 2];
@@ -317,6 +321,18 @@ mod tests {
             assert!(off <= HOP as i64 + 64, "off by {off} samples");
             assert!(onset.strength > 0.9, "{}", onset.strength);
         }
+    }
+
+    #[test]
+    fn a_stream_that_starts_loud_gives_no_onset_from_its_first_windows() {
+        let mut seed = 11u32;
+        let noise: Vec<f32> = (0..RATE / 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                0.4 * ((seed >> 8) as f32 / 8_388_608.0 - 1.0)
+            })
+            .collect();
+        assert!(run(&noise).is_empty(), "the history is still empty");
     }
 
     #[test]

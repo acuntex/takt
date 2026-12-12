@@ -572,6 +572,7 @@ async fn pump_bridge_to_player(
     let mut analyzer = AudioAnalyzer::default();
     let viz = visual.as_ref().and_then(|visual| visual.read().ok()?.viz());
     let mut tap = Tap::new();
+    let mut last_level = 0.0f32;
     let mut buf = vec![0u8; PLAYER_WRITE_BUF];
     // Underrun bookkeeping: `delivered` says audio reached the player since the bridge last
     // went empty, so a single idle period counts once instead of once per loop iteration.
@@ -632,7 +633,10 @@ async fn pump_bridge_to_player(
                 visual.update(levels);
             }
             if let Some(viz) = &viz {
-                let found = tap.feed(&buf[..n], levels.level, Instant::now());
+                // An onset is reported a hop after its peak, maybe in the next chunk: the louder of the
+                // two decides the loudness floor.
+                let found = tap.feed(&buf[..n], levels.level.max(last_level), Instant::now());
+                last_level = levels.level;
                 if !found.is_empty() {
                     if let Ok(mut queue) = viz.write() {
                         for onset in found {
