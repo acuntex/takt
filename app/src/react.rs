@@ -95,6 +95,10 @@ pub struct Reaction {
     pub gate: f32,
     pub lively: bool,
     pub on: f32,
+    /// The last ring: how long ago it started (ms) and its strength before the intensity (1 on
+    /// a downbeat, 0.7 on another beat); 0 when there is none.
+    pub ring_ms: f32,
+    pub ring_peak: f32,
 }
 
 impl Reaction {
@@ -114,6 +118,8 @@ impl Reaction {
         gate: 0.0,
         lively: false,
         on: 0.0,
+        ring_ms: 0.0,
+        ring_peak: 0.0,
     };
 }
 
@@ -371,6 +377,8 @@ impl Engine {
             gate: crate::stage::gate(loudness),
             lively,
             on: (gain * 4.0).min(1.0),
+            ring_ms: self.ring.map_or(0.0, |(since, _)| ms_since(now, since)),
+            ring_peak: self.ring.map_or(0.0, |(_, peak)| peak * beat_ramp),
         }
     }
 
@@ -700,10 +708,20 @@ mod tests {
         engine.push(beats);
         // The nod's peak sits 35 ms after each beat.
         let mut peaks = Vec::new();
+        let mut rings = Vec::new();
         for k in 0..9u64 {
             let r = engine.step(at(t0, 4_000 + 500 * k + 35), true, false);
             peaks.push(r.nod);
+            rings.push(r.ring_peak);
         }
+        // The ring's strength builds with the nod: 0.7 of a plain beat times the ramp.
+        assert!(rings[3] < 0.01, "an entering beat: {}", rings[3]);
+        assert!(
+            rings[4] > 0.05 && rings[4] < 0.3,
+            "the first counted beat: {}",
+            rings[4]
+        );
+        assert!(rings[8] > rings[4] && rings[8] <= 0.7 + 1e-4);
         for (k, nod) in peaks.iter().take(4).enumerate() {
             assert!(nod.abs() < 0.01, "beat {k} (entering) shows nothing: {nod}");
         }
@@ -906,10 +924,24 @@ mod tests {
             near(early, fade(30.0)),
             "a downbeat is 1 at its start: {early}"
         );
-        let later = engine.step(at(t0, 430), true, false).ring;
+        let later = engine.step(at(t0, 430), true, false);
         assert!(
-            near(later, 0.7 * fade(30.0)),
-            "100 ms after was too close, 300 ms was not: {later}"
+            near(later.ring, 0.7 * fade(30.0)),
+            "100 ms after was too close, 300 ms was not: {}",
+            later.ring
+        );
+        assert!(near(later.ring_ms, 30.0), "its age: {}", later.ring_ms);
+        assert!(
+            near(later.ring_peak, 0.7),
+            "its strength: {}",
+            later.ring_peak
+        );
+        assert_eq!(
+            Engine::new(Intensity::Lively, t0)
+                .step(at(t0, 10), true, false)
+                .ring_peak,
+            0.0,
+            "no ring before a beat"
         );
         let tail = engine.step(at(t0, 760), true, false).ring;
         let mut quick = lively(t0);
