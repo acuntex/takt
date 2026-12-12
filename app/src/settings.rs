@@ -22,8 +22,9 @@ pub enum Row {
     More,
     /// The beat reaction's row, a focus target.
     Reaction,
-    /// One of its three buttons: a pointer target that acts on the Reaction row.
-    Level(Intensity),
+    /// The reaction stepper's arrows: pointer targets that act on the Reaction row.
+    ReactLess,
+    ReactMore,
     /// The About row's Open button.
     About,
     /// The About card's only control, Close.
@@ -155,7 +156,7 @@ impl Settings {
             }
             let row = match row {
                 Row::Less | Row::More => Row::Delay,
-                Row::Level(_) => Row::Reaction,
+                Row::ReactLess | Row::ReactMore => Row::Reaction,
                 row => row,
             };
             if let Some(at) = FOCUS_ORDER.iter().position(|r| *r == row) {
@@ -191,7 +192,8 @@ impl Settings {
         match over {
             Some(Row::Less) => self.step(-1, now),
             Some(Row::More) => self.step(1, now),
-            Some(Row::Level(level)) => return self.choose(level, now),
+            Some(Row::ReactLess) => return self.shift_reaction(-1, now),
+            Some(Row::ReactMore) => return self.shift_reaction(1, now),
             Some(Row::Close) => self.show_about(false, now),
             _ => return self.activate(now),
         }
@@ -316,6 +318,13 @@ impl Settings {
             self.reaction_sent = None;
         }
         self.reaction = reported;
+    }
+
+    /// One level left or right of the current one; the ends do not wrap.
+    fn shift_reaction(&mut self, direction: i32, now: Instant) -> Act {
+        let at = LEVELS.iter().position(|l| *l == self.reaction).unwrap_or(1) as i32;
+        let next = (at + direction).clamp(0, LEVELS.len() as i32 - 1) as usize;
+        self.choose(LEVELS[next], now)
     }
 
     /// Picks a beat reaction; the daemon is asked once, and only when it is a change.
@@ -498,13 +507,7 @@ impl Settings {
                 Act::Nothing
             }
             Key::Left | Key::Right if self.focus() == Row::Reaction => {
-                let at = LEVELS.iter().position(|l| *l == self.reaction).unwrap_or(1);
-                let next = if key == Key::Right {
-                    (at + 1).min(LEVELS.len() - 1)
-                } else {
-                    at.saturating_sub(1)
-                };
-                self.choose(LEVELS[next], now)
+                self.shift_reaction(if key == Key::Right { 1 } else { -1 }, now)
             }
             _ => Act::Nothing,
         }
@@ -529,9 +532,13 @@ impl Settings {
                 Act::Nothing
             }
             Row::Name => self.start_edit(),
-            Row::Delay | Row::Less | Row::More | Row::Cancel | Row::Reaction | Row::Level(_) => {
-                Act::Nothing
-            }
+            Row::Delay
+            | Row::Less
+            | Row::More
+            | Row::Cancel
+            | Row::Reaction
+            | Row::ReactLess
+            | Row::ReactMore => Act::Nothing,
             Row::Pin => {
                 self.revealed = !self.revealed;
                 if self.revealed && self.pin.is_none() {
@@ -1075,28 +1082,33 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_reaction_button_chooses_it_focuses_the_row_and_asks_once() {
+    fn a_click_on_a_reaction_arrow_steps_it_focuses_the_row_and_asks_once() {
         let now = Instant::now();
         let mut s = open();
-        s.pointer_pressed(Some(Row::Level(Intensity::Lively)));
+        s.pointer_pressed(Some(Row::ReactMore));
         assert_eq!(s.focus(), Row::Reaction);
         assert_eq!(
-            s.pointer_released_at(Some(Row::Level(Intensity::Lively)), now),
+            s.pointer_released_at(Some(Row::ReactMore), now),
             Act::SetReaction(Intensity::Lively)
         );
-        s.pointer_pressed(Some(Row::Level(Intensity::Lively)));
+        s.pointer_pressed(Some(Row::ReactMore));
         assert_eq!(
-            s.pointer_released_at(Some(Row::Level(Intensity::Lively)), now),
+            s.pointer_released_at(Some(Row::ReactMore), now),
             Act::Nothing,
-            "the chosen one again is no change"
+            "no step past the last level"
         );
-        // Down on one button and up on another chooses nothing.
-        s.pointer_pressed(Some(Row::Level(Intensity::Off)));
+        // Down on one arrow and up on the other steps nothing.
+        s.pointer_pressed(Some(Row::ReactLess));
         assert_eq!(
-            s.pointer_released_at(Some(Row::Level(Intensity::Subtle)), now),
+            s.pointer_released_at(Some(Row::ReactMore), now),
             Act::Nothing
         );
         assert_eq!(s.reaction(), Intensity::Lively);
+        s.pointer_pressed(Some(Row::ReactLess));
+        assert_eq!(
+            s.pointer_released_at(Some(Row::ReactLess), now),
+            Act::SetReaction(Intensity::Subtle)
+        );
     }
 
     #[test]

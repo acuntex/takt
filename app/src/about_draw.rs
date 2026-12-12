@@ -16,18 +16,19 @@ pub const CARD: Rect = Rect {
     w: 1240.0,
     h: 960.0,
 };
-const SYMBOL: f32 = 125.0;
+/// The drawn figure fills 85.6 % of its square, so this square gives a figure 125 px high.
+const SYMBOL: f32 = 146.0;
 const CLOSE_W: f32 = 260.0;
 const CLOSE_H: f32 = 72.0;
 /// Where each block starts, from the card's top (the spec's gaps, with the card's padding).
-const SYMBOL_Y: f32 = 76.0;
-const TITLE_Y: f32 = 196.0;
-const TAGLINE_Y: f32 = 375.0;
-const BUILT_Y: f32 = 429.0;
-const SHIPS_Y: f32 = 473.0;
-const RULE_Y: f32 = 527.0;
-const SLOGAN_Y: f32 = 573.0;
-const CREDITS_Y: f32 = 687.0;
+const SYMBOL_Y: f32 = 66.0;
+const TITLE_Y: f32 = 214.0;
+const TAGLINE_Y: f32 = 393.0;
+const BUILT_Y: f32 = 447.0;
+const SHIPS_Y: f32 = 491.0;
+const RULE_Y: f32 = 545.0;
+const SLOGAN_Y: f32 = 561.0;
+const CREDITS_Y: f32 = 675.0;
 const CREDIT_STEP: f32 = 34.0;
 const CLOSE_Y: f32 = 827.0;
 

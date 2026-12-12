@@ -85,6 +85,58 @@ impl Fonts {
         }
     }
 
+    /// Like [`Fonts::line`] with `track` extra pixels after every character (letter spacing).
+    /// Each character is set alone, so kerning pairs are not applied.
+    pub fn line_tracked(
+        &self,
+        face: Face,
+        size: i32,
+        text: &str,
+        color: [u8; 4],
+        track: i32,
+    ) -> Result<Option<Rgba>, String> {
+        if track == 0 {
+            return self.line(face, size, text, color);
+        }
+        let mut glyphs = Vec::new();
+        let mut x = 0;
+        for c in text.chars() {
+            let one = c.to_string();
+            let advance = self.width(face, size, &one);
+            if let Some(image) = self.line(face, size, &one, color)? {
+                glyphs.push((x, image));
+            }
+            x += advance + track;
+        }
+        let height = glyphs.iter().map(|(_, g)| g.height).max().unwrap_or(0);
+        let width = glyphs
+            .iter()
+            .map(|(x, g)| *x as u32 + g.width)
+            .max()
+            .unwrap_or(0);
+        if width == 0 || height == 0 {
+            return Ok(None);
+        }
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        for (x, g) in &glyphs {
+            for row in 0..g.height {
+                for col in 0..g.width {
+                    let from = ((row * g.width + col) * 4) as usize;
+                    let to = ((row * width + *x as u32 + col) * 4) as usize;
+                    // The stronger of the two pixels wins; glyph boxes only touch at their edges.
+                    if g.data[from + 3] > data[to + 3] {
+                        data[to..to + 4].copy_from_slice(&g.data[from..from + 4]);
+                    }
+                }
+            }
+        }
+        Ok(Some(Rgba {
+            width,
+            height,
+            data,
+        }))
+    }
+
     /// The width in pixels of `text` set in `face` at `size`; 0 for nothing or on failure.
     pub fn width(&self, face: Face, size: i32, text: &str) -> i32 {
         let (Some(text), Ok(font)) = (clean(text), self.font(face, size)) else {
