@@ -89,6 +89,7 @@ api!(Gl, "libGLESv2.so.2",
     glUseProgram(u32);
     glGetUniformLocation(u32, *const c_char) -> c_int;
     glUniform1f(c_int, f32);
+    glUniform1fv(c_int, c_int, *const f32);
     glUniform2f(c_int, f32, f32);
     glUniform3f(c_int, f32, f32, f32);
     glUniform4f(c_int, f32, f32, f32, f32);
