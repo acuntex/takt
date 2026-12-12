@@ -226,14 +226,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
-    draw_intro(&renderer, &figure, 0.0);
+    draw_intro(&renderer, &figure, (0.0, 1.0, &[]));
     if let Some(path) = &shot {
         // TAKT_SHOT_INTRO_MS shows the intro at that time on a fixed clock, without waiting.
         if let Some(ms) = std::env::var("TAKT_SHOT_INTRO_MS")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
         {
-            draw_intro(&renderer, &figure, ms);
+            draw_intro(
+                &renderer,
+                &figure,
+                (intro::phase(ms), intro::dot_pop(ms), &intro::trail(ms)),
+            );
             return pixels::save_png(&renderer.read_frame(), path);
         }
     }
@@ -264,6 +268,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut dock_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut last_track = 0;
     let mut stage = Stage::default();
+    // The intro plays on the first frame's picture; real screens wait for it. A screenshot or the
+    // test pattern shows its own picture at once.
+    if shot.is_none() && !gradient && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
+        return Ok(());
+    }
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut first = true;
     let began = Instant::now();
@@ -720,12 +729,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
 }
 
-/// The start intro at `ms` after launch: the room's colour with the figure and its dot, nothing
-/// else (no room pass and no dither, so the first frame equals the OS splash).
-fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, ms: f32) {
+/// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
+/// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).
+fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f32, f32, &[f32])) {
     renderer.clear(intro::BACKGROUND);
     let (left, top, side) = intro::BOX;
     let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
+    let (phase, pop, trail) = dot;
     figure.draw(
         renderer,
         draw::Rect {
@@ -734,11 +744,57 @@ fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, ms: f32) {
             w: side,
             h: side,
         },
-        intro::phase(ms),
-        intro::dot_pop(ms),
+        phase,
+        pop,
         (colour(intro::STROKE), colour(intro::DOT)),
-        &intro::trail(ms),
+        trail,
     );
+}
+
+/// Plays the start intro on the first frame's picture until it lands or a key or click ends it
+/// (that input is consumed). Returns whether the user asked to quit meanwhile. The daemon's
+/// events wait in their channel: the screen applies them once the intro is over.
+fn play_intro(
+    sdl: &ffi::Sdl,
+    window: *mut c_void,
+    renderer: &Renderer,
+    figure: &figure_draw::FigureArt,
+    began: Instant,
+) -> bool {
+    let mut raw = [0_u64; event::EVENT_SIZE / 8];
+    let mut skip: Option<intro::Skip> = None;
+    loop {
+        let frame = Instant::now();
+        let ms = intro::clock(began.elapsed().as_secs_f32() * 1000.0);
+        // SAFETY: the buffer is as large as an SDL_Event and aligned for it.
+        unsafe {
+            while (sdl.SDL_PollEvent)(raw.as_mut_ptr().cast()) != 0 {
+                let bytes: &[u8; event::EVENT_SIZE] = &*raw.as_ptr().cast();
+                match event::decode(bytes, event::SCANCODE_AT) {
+                    Some(input) if event::quits(input) => return true,
+                    Some(event::Input::Key(_) | event::Input::Press { .. }) => {
+                        skip.get_or_insert(intro::Skip::at(ms));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if intro::finished(ms, skip) {
+            return false;
+        }
+        draw_intro(
+            renderer,
+            figure,
+            (
+                intro::phase_with(ms, skip),
+                intro::pop_with(ms, skip),
+                &intro::trail_with(ms, skip),
+            ),
+        );
+        // SAFETY: the window and its context are alive.
+        unsafe { (sdl.SDL_GL_SwapWindow)(window) };
+        std::thread::sleep(FRAME.saturating_sub(frame.elapsed()));
+    }
 }
 
 /// The scene with the idle look: the cover and text block shrunk and hopping, the progress line
