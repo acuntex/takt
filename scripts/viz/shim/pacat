@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Stand-in for `pacat` for the visualizer measurement on a host without PulseAudio.
+
+It reads the PCM the daemon would play at real time (48 kHz, s16le, stereo, like a real player
+that applies backpressure), appends it to $VIZ_OUT/pcm.raw and logs, per 100 ms chunk, the
+monotonic time in ms and the byte count so far to $VIZ_OUT/chunks.jsonl. The same clock as
+`record.js` (CLOCK_MONOTONIC), so the analysis can put audio and beats on one timeline.
+"""
+import json
+import os
+import sys
+import time
+
+BYTES_PER_SECOND = 48000 * 4
+CHUNK = BYTES_PER_SECOND // 10
+
+out = os.environ["VIZ_OUT"]
+os.makedirs(out, exist_ok=True)
+source = sys.stdin.buffer
+pcm_path = os.path.join(out, "pcm.raw")
+# The daemon starts a new `pacat` for every stream, seek and clear: `bytes` in the log counts over
+# all of them, like the file does, and `played` paces this process alone.
+total = os.path.getsize(pcm_path) if os.path.exists(pcm_path) else 0
+played = 0
+started = None
+with open(pcm_path, "ab") as pcm, open(os.path.join(out, "chunks.jsonl"), "a") as log:
+    while True:
+        data = source.read(CHUNK)
+        if not data:
+            break
+        if started is None:
+            started = time.monotonic()
+        total += len(data)
+        played += len(data)
+        pcm.write(data)
+        pcm.flush()
+        # Do not run ahead of real time, so the daemon sees the backpressure of a real player. After
+        # a stall (a pause, a blocked read) the schedule starts again instead of racing to catch up.
+        wait = started + played / BYTES_PER_SECOND - time.monotonic()
+        if wait < -0.2:
+            started = time.monotonic() - played / BYTES_PER_SECOND
+        elif wait > 0:
+            time.sleep(wait)
+        # The stamp is the end of this chunk's playback, which is what the analysis assumes.
+        log.write(json.dumps({"t": time.monotonic() * 1000.0, "bytes": total}) + "\n")
+        log.flush()
