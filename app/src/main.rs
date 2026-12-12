@@ -25,6 +25,8 @@ mod motion;
 mod palette;
 mod pixels;
 mod react;
+#[cfg(test)]
+mod replay;
 mod scene;
 mod screen;
 mod settings;
