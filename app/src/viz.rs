@@ -208,8 +208,7 @@ pub struct Queue {
 }
 
 impl Queue {
-    // Read by the reaction engine of the next piece.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn stream(&self) -> Option<Stream> {
         self.stream
     }
@@ -243,7 +242,6 @@ impl Queue {
     }
 
     /// The frames due at `now`, oldest first, removed from the queue.
-    #[allow(dead_code)]
     pub fn take_due(&mut self, now: Instant) -> Vec<Frame> {
         let mut due: Vec<Frame> = Vec::new();
         let mut keep = VecDeque::with_capacity(self.frames.len());
