@@ -553,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dance_energy_is_the_smoothstep_of_the_calibrated_loudness() {
+    fn the_dance_energy_is_the_calibrated_loudness_itself() {
         let t0 = Instant::now();
         let run = |loud: f32| {
             let mut idle = Idle::new(t0);
@@ -565,13 +565,16 @@ mod tests {
             }
             idle.look(s(t0, at), Kind::Paused)
         };
-        // Under 0.15 the energy is 0, whatever the loudness: the same path, the same place.
+        // No dead zones: a quiet 0.12 and a silent 0.0 dance differently, and so do 0.85 and 1.0.
         let (a, b) = (run(0.0), run(0.12));
-        assert_eq!((a.dx, a.dy), (b.dx, b.dy));
+        assert_ne!((a.dx, a.dy), (b.dx, b.dy));
         let (c, d) = (run(0.85), run(1.0));
-        assert_eq!((c.dx, c.dy), (d.dx, d.dy), "from 0.85 up it is 1");
-        let e = run(0.5);
-        assert_ne!((a.dx, a.dy), (e.dx, e.dy));
+        assert_ne!((c.dx, c.dy), (d.dx, d.dy));
+        // Beyond the range it is clamped.
+        let (e, f) = (run(1.0), run(1.7));
+        assert_eq!((e.dx, e.dy), (f.dx, f.dy));
+        let (g, h) = (run(0.0), run(-0.3));
+        assert_eq!((g.dx, g.dy), (h.dx, h.dy));
     }
 
     #[test]
