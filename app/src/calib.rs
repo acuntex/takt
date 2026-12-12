@@ -398,4 +398,94 @@ mod tests {
         assert_eq!(energy(1.0), 1.0);
         assert!(energy(0.3) < 0.2 && energy(0.7) > 0.8);
     }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_frame_in_the_range_nudges_both_bounds_inward_by_rate_times_dt() {
+        // x = 0.6 is neither below lo nor above hi; dt = 2 s: lo += 0.02 * 2 * 0.05, hi -= the same.
+        let mut cal = Loudness::new();
+        cal.step(0.6, 2.0);
+        let (lo, hi) = cal.bounds();
+        assert!(close(lo, 0.502), "lo {lo}");
+        assert!(close(hi, 0.758), "hi {hi}");
+    }
+
+    #[test]
+    fn a_frame_exactly_on_a_bound_is_not_outside_it() {
+        let mut cal = Loudness::new();
+        cal.step(0.50, 1.0); // exactly lo: not below
+        assert!(close(cal.bounds().0, 0.501), "lo {}", cal.bounds().0);
+        let mut cal = Loudness::new();
+        cal.step(0.76, 1.0); // exactly hi: not above
+        assert!(close(cal.bounds().1, 0.759), "hi {}", cal.bounds().1);
+    }
+
+    #[test]
+    fn the_bounds_are_held_a_span_apart_by_moving_the_one_that_gave_way() {
+        let mut cal = Loudness { lo: 0.6, hi: 0.7 };
+        cal.step(0.65, 1.0);
+        let (lo, hi) = cal.bounds();
+        assert!(close(lo, 0.55), "lo {lo}");
+        assert!(close(hi, 0.70), "hi {hi}");
+    }
+
+    #[test]
+    fn a_reading_exactly_on_the_quiet_limit_is_not_quiet() {
+        // The limit is 0.5 - 0.25 * 0.25 = 0.4375, exact in binary.
+        let mut q = Quiet::default();
+        for _ in 0..100 {
+            q.step(0.4375, (0.5, 0.75), 0.01);
+        }
+        assert!(!q.is_quiet());
+    }
+
+    #[test]
+    fn a_reading_exactly_on_the_silence_floor_is_not_quiet() {
+        // The relative limit is below zero here, so only the floor can call it quiet.
+        let mut q = Quiet::default();
+        for _ in 0..100 {
+            q.step(SILENCE, (0.05, 0.30), 0.01);
+        }
+        assert!(!q.is_quiet());
+    }
+
+    #[test]
+    fn a_reset_clears_the_quiet_state() {
+        let mut q = Quiet::default();
+        quiet_run(&mut q, 0.30, 1.0);
+        assert!(q.is_quiet());
+        q.reset();
+        assert_eq!(q, Quiet::default());
+        assert!(!q.is_quiet());
+    }
+
+    #[test]
+    fn a_reset_gives_the_bands_their_targets_back() {
+        let mut bands = Bands::new();
+        bands.step(&[1.0; BANDS], 100.0);
+        assert_ne!(bands, Bands::new());
+        bands.reset();
+        assert_eq!(bands, Bands::new());
+    }
+
+    #[test]
+    fn one_time_constant_moves_the_band_average_by_63_percent() {
+        // k = 1 - e^-1 = 0.63212: the mean of band 0 goes from 0.44 to 0.44 + 0.06 * k = 0.47793.
+        let mut bands = Bands::new();
+        let mut frame = [0.44; BANDS];
+        frame[0] = 0.5;
+        bands.step(&frame, BAND_TAU);
+        let gain = bands.gain(0);
+        assert!((gain - 0.92064).abs() < 1e-4, "gain {gain}");
+    }
+
+    #[test]
+    fn a_band_average_exactly_on_the_floor_is_still_amplified() {
+        let mut bands = Bands::new();
+        bands.mean[0] = BAND_FLOOR;
+        assert_eq!(bands.gain(0), GAIN.1);
+    }
 }
