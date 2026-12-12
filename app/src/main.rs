@@ -549,8 +549,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok())
             {
-                idle = idle::Idle::new(at - Duration::from_secs_f32(secs));
+                let began = at - Duration::from_secs_f32(secs);
+                idle = idle::Idle::new(began);
                 idle.update(at, idle::Kind::of(&view));
+                // A still frame has no history: the block drifts for those seconds in 20 ms steps.
+                let mut ms = 0.0;
+                while ms + 20.0 < secs * 1000.0 {
+                    ms += 20.0;
+                    idle.dance(began + Duration::from_secs_f32(ms / 1000.0), 0.0, 0.5);
+                }
+                idle.dance(at, 0.0, 0.5);
             }
             // A still frame has no history: draw the dock once earlier, so its focus and press
             // tweens have run their course by the frame that is saved (the scene redraws over it).

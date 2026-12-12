@@ -184,6 +184,12 @@ impl Block {
     }
 }
 
+/// Whether `rect` has an edge between two pixels (more than float noise off the grid).
+fn between_pixels(rect: Rect) -> bool {
+    let off = |v: f32| (v - v.round()).abs() > 0.001;
+    off(rect.x) || off(rect.y) || off(rect.w) || off(rect.h)
+}
+
 /// How the room is composed; see [`ROOM`].
 #[derive(Debug, Clone, Copy)]
 pub struct RoomLook {
@@ -303,7 +309,16 @@ impl Renderer {
     }
 
     /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1).
-    pub fn draw(&self, texture: &Texture, rect: Rect, [r, g, b, a]: [f32; 4]) {
+    pub fn draw(&self, texture: &Texture, rect: Rect, tint: [f32; 4]) {
+        // A rectangle off the pixel grid (the drifting idle block) is drawn with its edge faded
+        // over a pixel: a hard edge moves in whole-pixel jumps, which at 14 to 48 px/s on a 50 Hz
+        // screen is a stutter. On the grid nothing changes.
+        if let Some(block) = self.block.get() {
+            if between_pixels(block.apply(rect)) {
+                return self.draw_tilted(texture, rect, ((0.0, 0.0), 0.0), tint);
+            }
+        }
+        let [r, g, b, a] = tint;
         let keep = 1.0 - self.veil.get();
         let (r, g, b) = (r * keep, g * keep, b * keep);
         let (rect, a) = match self.block.get() {
@@ -653,6 +668,27 @@ mod tests {
             h: 100.0,
         });
         assert_eq!((edge.x, edge.y), (480.0 + 100.0, 270.0 - 50.0));
+    }
+
+    #[test]
+    fn a_rect_between_pixels_needs_soft_edges_and_one_on_the_grid_does_not() {
+        let on = Rect {
+            x: 150.0,
+            y: 190.0,
+            w: 600.0,
+            h: 600.0,
+        };
+        assert!(!between_pixels(on));
+        // A drift of a third of a pixel: a hard edge would stay put, then jump.
+        assert!(between_pixels(Rect { x: 150.33, ..on }));
+        assert!(between_pixels(Rect { y: 189.7, ..on }));
+        // The scaled block has a fractional size even where its corner sits on the grid.
+        assert!(between_pixels(Rect {
+            w: 372.0 + 0.4,
+            ..on
+        }));
+        assert!(between_pixels(Rect { h: 372.4, ..on }));
+        assert!(!between_pixels(Rect { x: 150.0004, ..on }), "float noise");
     }
 
     #[test]
