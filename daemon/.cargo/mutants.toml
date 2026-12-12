@@ -52,4 +52,7 @@ exclude_re = [
   # Everything around them is tested with the fake worker and the unset library handle.
   '^src/luna/mod\.rs:\d+:\d+: replace (init|set_muted) (->|with) ',
   '^src/luna/mod\.rs:\d+:\d+: (replace|delete) .* in (init|schedule_\w+)$',
+  # `next > previous` against `>=`: at equality both branches give the same value
+  # (`previous * 0.82 + previous * 0.18` equals `previous` up to rounding).
+  '^src/visual\.rs:\d+:\d+: replace > with >= in smooth',
 ]
