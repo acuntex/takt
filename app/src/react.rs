@@ -1688,7 +1688,8 @@ mod stale_tests {
         let t0 = Instant::now();
         let now = at(t0, 5_000);
         let mut engine = Engine::new(Intensity::Lively, t0);
-        engine.last_level = Some(0.0);
+        engine.quiet.step(0.0, (0.5, 0.75), 2.0);
+        assert!(engine.silent());
         engine.beats = vec![
             held_beat(at(t0, 4_900), false), // due, not yet fired: dropped
             held_beat(now, false),           // due exactly now: dropped
@@ -1699,17 +1700,5 @@ mod stale_tests {
         let mut kept: Vec<_> = engine.beats.iter().map(|b| (b.at, b.fired)).collect();
         kept.sort();
         assert_eq!(kept, vec![(at(t0, 4_800), true), (at(t0, 6_000), false)]);
-    }
-
-    #[test]
-    fn a_loudness_exactly_on_the_floor_is_not_silence() {
-        let t0 = Instant::now();
-        let mut engine = Engine::new(Intensity::Lively, t0);
-        engine.last_level = Some(BEAT_FLOOR);
-        assert!(!engine.silent());
-        engine.last_level = Some(BEAT_FLOOR - 0.001);
-        assert!(engine.silent());
-        engine.last_level = None;
-        assert!(!engine.silent());
     }
 }
