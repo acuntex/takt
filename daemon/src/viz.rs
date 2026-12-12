@@ -240,7 +240,7 @@ impl VizQueue {
         let Some(started) = tally.started else {
             return;
         };
-        let names = ["beat", "loudness", "f_peak", "spectrum", "peak"];
+        let names = ["beat", "loudness", "f_peak", "spectrum", "peak", "onset"];
         let rel = |at: Option<Instant>| {
             at.map_or("-".to_string(), |at| {
                 format!("{:+}", signed_ms(at, started))
