@@ -206,6 +206,13 @@ pub struct Timed {
     pub band: Band,
 }
 
+/// One S16LE stereo frame as the mean of its channels, on the scale of one.
+fn mono_sample(frame: &[u8; 4]) -> f32 {
+    let left = i16::from_le_bytes([frame[0], frame[1]]) as f32;
+    let right = i16::from_le_bytes([frame[2], frame[3]]) as f32;
+    (left + right) / 65_536.0
+}
+
 /// The detector on the player's byte stream: S16LE stereo at 48 kHz in chunks, dated by when the
 /// chunk was handed over.
 pub struct Tap {
@@ -232,16 +239,7 @@ impl Tap {
     /// it; returns the onsets that became certain, dated. A chunk below the loudness floor still
     /// feeds the detector (its history stays true) but reports nothing.
     pub fn feed(&mut self, pcm: &[u8], level: f32, now: Instant) -> Vec<Timed> {
-        let mono: Vec<f32> = pcm
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|f| {
-                let left = i16::from_le_bytes([f[0], f[1]]) as f32;
-                let right = i16::from_le_bytes([f[2], f[3]]) as f32;
-                (left + right) / 65_536.0
-            })
-            .collect();
+        let mono: Vec<f32> = pcm.as_chunks::<4>().0.iter().map(mono_sample).collect();
         self.fed += mono.len() as u64;
         let found = self.detector.push(&mono);
         if level < LEVEL_FLOOR {
@@ -579,6 +577,17 @@ mod tests {
         };
         assert_eq!(run(0.05), 0);
         assert_eq!(run(0.5), 1);
+        assert_eq!(run(LEVEL_FLOOR), 1, "the floor itself still counts");
+    }
+
+    #[test]
+    fn a_frame_is_the_mean_of_its_two_channels_on_the_scale_of_one() {
+        let frame = |l: i16, r: i16| [l.to_le_bytes(), r.to_le_bytes()].concat();
+        let mono = |l: i16, r: i16| mono_sample(frame(l, r).as_slice().try_into().unwrap());
+        assert_eq!(mono(16_384, 16_384), 0.5);
+        assert_eq!(mono(16_384, -16_384), 0.0, "opposite channels cancel");
+        assert_eq!(mono(-32_768, 0), -0.5);
+        assert_eq!(mono(32_767, 32_767), 65_534.0 / 65_536.0);
     }
 
     #[test]
