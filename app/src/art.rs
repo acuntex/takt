@@ -138,8 +138,8 @@ fn dither(x: u32, y: u32) -> f32 {
     (52.982_92 * t).fract() - 0.5
 }
 
-/// `small` stretched to `width` x `height` with a cubic (Catmull-Rom) fit instead of the GPU's
-/// bilinear one. A blurred 24 px picture spread over the whole screen then has no slope change
+/// `small` stretched to `width` x `height` with a cubic B-spline instead of the GPU's bilinear
+/// one (it also softens the picture a little, which a blurred room welcomes). A blurred 24 px picture spread over the whole screen then has no slope change
 /// every 80 px, which the eye reads as rings.
 pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
     // Four taps and weights for output position `o` of `size` outputs over `count` samples.
@@ -147,11 +147,12 @@ pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
         let s = (o as f32 + 0.5) * count as f32 / size as f32 - 0.5;
         let (f, t) = (s.floor(), s - s.floor());
         let (t2, t3) = (t * t, t * t * t);
+        // Cubic B-spline: smooth in the slope and the curvature, so no knot shows.
         let w = [
-            0.5 * (-t3 + 2.0 * t2 - t),
-            0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
-            0.5 * (-3.0 * t3 + 4.0 * t2 + t),
-            0.5 * (t3 - t2),
+            (1.0 - t) * (1.0 - t) * (1.0 - t) / 6.0,
+            (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
+            (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
+            t3 / 6.0,
         ];
         let at = |k: i64| (f as i64 + k - 1).clamp(0, i64::from(count) - 1) as usize;
         [0, 1, 2, 3].map(|k| (at(k), w[k as usize]))
@@ -365,8 +366,8 @@ mod tests {
             (big.width, big.height, big.data.len()),
             (40, 20, 40 * 20 * 4)
         );
-        assert!(pixel(&big, 0, 0)[0] <= 12);
-        assert!(pixel(&big, 39, 10)[0] >= 198);
+        assert!(pixel(&big, 0, 0)[0] <= 40);
+        assert!(pixel(&big, 39, 10)[0] >= 170);
         let flat = Rgba {
             width: 3,
             height: 3,
