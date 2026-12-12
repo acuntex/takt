@@ -85,6 +85,8 @@ struct Key {
 
 pub struct Screen {
     online: bool,
+    /// The beats and levels the daemon announced, waiting for their moment (step 7b reads them).
+    viz: crate::viz::Queue,
     status_seq: u64,
     status: Option<Status>,
     /// When `status` arrived, for the position between two statuses.
@@ -111,6 +113,7 @@ impl Screen {
     pub fn new() -> Self {
         Self {
             online: false,
+            viz: crate::viz::Queue::default(),
             status_seq: 0,
             status: None,
             at: Instant::now(),
@@ -131,8 +134,10 @@ impl Screen {
     pub fn apply(&mut self, event: Event, now: Instant) {
         match event {
             Event::Online => self.online = true,
+            Event::Viz(batch) => self.viz.apply(*batch),
             Event::Offline => {
                 self.online = false;
+                self.viz.reset();
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
             }
