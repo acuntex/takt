@@ -14,6 +14,8 @@ mod http;
 #[path = "../src/state.rs"]
 mod state;
 
+#[path = "../src/onset.rs"]
+mod onset;
 #[path = "../src/visual.rs"]
 mod visual;
 #[path = "../src/viz.rs"]
