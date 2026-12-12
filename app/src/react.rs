@@ -769,12 +769,12 @@ mod tests {
     #[test]
     fn loudness_is_placed_in_the_streams_range() {
         let t0 = Instant::now();
-        // The start range is 0.50 to 0.76: 0.63 sits in the middle, 0.50 at the bottom.
+        // The start range is 0.46 to 0.80: 0.63 sits in the middle, 0.46 at the bottom.
         let mut mid = lively(t0);
         let r = feed(&mut mid, t0, (0, 8_000), (0.63 * 65535.0) as u16, None);
         assert!(near(r.loudness, 0.5), "{}", r.loudness);
         let mut low = lively(t0);
-        let r = feed(&mut low, t0, (0, 8_000), (0.50 * 65535.0) as u16, None);
+        let r = feed(&mut low, t0, (0, 8_000), (0.46 * 65535.0) as u16, None);
         assert!(r.loudness < 0.05, "{}", r.loudness);
     }
 
@@ -789,12 +789,12 @@ mod tests {
             &mut engine,
             t0,
             (121_000, 129_000),
-            (0.76 * 65535.0) as u16,
+            (0.80 * 65535.0) as u16,
             None,
         );
         assert!(
             r.loudness < 0.9,
-            "the range stayed: 0.76 is not the top any more: {}",
+            "the range stayed: 0.80 is not the top any more: {}",
             r.loudness
         );
         engine.reset_calibration();
@@ -802,7 +802,7 @@ mod tests {
             &mut engine,
             t0,
             (130_000, 138_000),
-            (0.76 * 65535.0) as u16,
+            (0.80 * 65535.0) as u16,
             None,
         );
         assert!(r.loudness > 0.95, "back at the start range: {}", r.loudness);
@@ -813,20 +813,20 @@ mod tests {
         let t0 = Instant::now();
         let mut engine = lively(t0);
         feed(&mut engine, t0, (0, 2_000), (0.63 * 65535.0) as u16, None);
-        // 0.40 is under 0.50 - 0.25 * 0.26 = 0.435: the music has fallen away, with no zero frame.
+        // 0.35 is under 0.46 - 0.25 * 0.34 = 0.375: the music has fallen away, with no zero frame.
         engine.push(vec![beat(t0, 2_600, false), beat(t0, 3_400, false)]);
         feed(
             &mut engine,
             t0,
             (2_010, 3_000),
-            (0.40 * 65535.0) as u16,
+            (0.35 * 65535.0) as u16,
             None,
         );
         let r = feed(
             &mut engine,
             t0,
             (3_010, 3_600),
-            (0.40 * 65535.0) as u16,
+            (0.35 * 65535.0) as u16,
             None,
         );
         assert!(
@@ -863,7 +863,8 @@ mod tests {
                     let target = match b {
                         0..=2 => 0.44,
                         3..=9 => 0.44 - (b as f32 - 2.0) / 8.0 * 0.22,
-                        _ => 0.22,
+                        10..=12 => 0.22,
+                        _ => 0.17,
                     };
                     (target * scale * 65535.0) as u16
                 })

@@ -38,11 +38,11 @@ function currentConstants(file = CALIB_RS) {
   };
 }
 
-// The bands' target shape of calib.rs: 0.44 for bins 0 to 2, falling to 0.22 at bin 10.
+// The bands' target shape of calib.rs: 0.44 for bins 0 to 2, falling to 0.22 at bin 10, and 0.17 for the top three.
 function bandTarget(band) {
   if (band <= 2) return 0.44;
   if (band <= 9) return 0.44 - ((band - 2) / 8) * 0.22;
-  return 0.22;
+  return band <= 12 ? 0.22 : 0.17;
 }
 
 function smoothstep(level) {
