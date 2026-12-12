@@ -264,12 +264,12 @@ impl Screen {
             let same_image = status.artwork_url.is_some()
                 && self.status.as_ref().and_then(|s| s.artwork_url.as_ref())
                     == status.artwork_url.as_ref();
-            eprintln!(
+            crate::log_line(&format!(
                 "title changed: early {early} same_image {same_image} cover {} latest {} boundary {}",
                 self.image.is_some(),
                 self.latest,
                 self.boundary
-            );
+            ));
             if !early && !same_image {
                 // The bound image itself still counts when it comes (or comes again).
                 self.boundary = match status.artwork_bound_revision {
@@ -317,22 +317,22 @@ impl Screen {
             self.image_rev = revision;
         }
         if revision <= self.boundary || bytes == self.bytes {
-            eprintln!(
+            crate::log_line(&format!(
                 "artwork {revision} dropped: boundary {} same bytes {}",
                 self.boundary,
                 bytes == self.bytes
-            );
+            ));
             return;
         }
         let image = bytes
             .as_deref()
             .and_then(|b| pixels::decode(b).ok())
             .map(Rc::new);
-        eprintln!(
+        crate::log_line(&format!(
             "artwork {revision}: {} bytes, decoded {}",
             bytes.as_ref().map_or(0, Vec::len),
             image.is_some()
-        );
+        ));
         self.image_at = image.as_ref().map(|_| now);
         self.image_rev = revision;
         self.set_image(bytes, image);

@@ -326,7 +326,7 @@ impl Engine {
     /// A track change or a clear from the server: what was pending is void and every effect lets
     /// go with its own release, never at once.
     pub fn clear(&mut self, now: Instant) {
-        eprintln!("takt-app: clear after {} beats", self.beats_seen);
+        crate::log_line(&format!("clear after {} beats", self.beats_seen));
         self.beats_seen = 0;
         self.rest(now);
         if let Some(gates) = &mut self.gates {
@@ -373,11 +373,11 @@ impl Engine {
                     // The trace of the beats' arrival: the first, the fourth (the ramp starts
                     // there) and every 32nd since the last clear.
                     if matches!(self.beats_seen, 1 | 4) || self.beats_seen.is_multiple_of(32) {
-                        eprintln!(
-                            "takt-app: beat {} since the clear, due in {:.0} ms",
+                        crate::log_line(&format!(
+                            "beat {} since the clear, due in {:.0} ms",
                             self.beats_seen,
                             signed_ms(frame.at, Instant::now())
-                        );
+                        ));
                     }
                     self.beats.push(Beat {
                         at: led(frame.at, BEAT_LEAD_MS),
