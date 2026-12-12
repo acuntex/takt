@@ -207,6 +207,8 @@ pub struct Engine {
     last_beat_seen: Option<Instant>,
     /// The beats counted so far and the gap between the last two: the sway swings once per beat.
     swing: (u32, Duration, Option<Instant>),
+    /// The daemon's pulse, for the sway while the server's beats are not there.
+    tempo: crate::tempo::Tempo,
     loud_to: f32,
     /// The last loudness that was heard (not zeroed by staleness): what judges a beat.
     last_level: Option<f32>,
@@ -254,6 +256,7 @@ impl Engine {
             kick: None,
             last_beat_seen: None,
             swing: (0, SWING_GAP, None),
+            tempo: crate::tempo::Tempo::new(),
             loud_to: 0.0,
             last_level: None,
             range: calib::Loudness::new(),
@@ -344,6 +347,14 @@ impl Engine {
                         self.onsets.push((frame.at, strength, band));
                     }
                 }
+                Data::Pulse {
+                    beat,
+                    period_ms,
+                    confidence,
+                    locked,
+                } => self
+                    .tempo
+                    .push(frame.at, beat, period_ms, confidence, locked),
                 _ => self.pending.push(frame),
             }
         }
@@ -436,6 +447,12 @@ impl Engine {
         // What is left over when the beats are there, times how much the onsets look like a pulse.
         let o_gain = crate::onsets::gain(beat_ramp, self.pulse.step(now));
         let o_set = onset_setting(gain);
+        // The daemon's pulse carries the swing where the server's beats do not; it keeps the
+        // sway to the beats once those are there. While it is locked, the accents give way.
+        let pulse_sway = self.tempo.step(now, beat_ramp).map_or(0.0, |(phase, g)| {
+            -self.intensity.sway_deg() * g * (std::f32::consts::PI * phase).cos()
+        });
+        let o_set = o_set * (1.0 - 0.5 * self.tempo.locked_gain() * (1.0 - beat_ramp));
         let onset_nod: f32 = self
             .fired_onsets
             .iter()
@@ -470,7 +487,7 @@ impl Engine {
             light_pos,
             light_level: light_level * gain,
             lamp: lamp * gain,
-            sway: self.sway(now) * beat_ramp * self.settle.value(now),
+            sway: (self.sway(now) * beat_ramp + pulse_sway) * self.settle.value(now),
             gate: crate::stage::gate(loudness),
             lively,
             on,
@@ -563,6 +580,7 @@ impl Engine {
         self.light_to.1 = 0.0;
         self.last_beat_seen = None;
         self.last_level = None;
+        self.tempo.clear();
         self.quiet.reset();
     }
 
@@ -612,7 +630,7 @@ impl Engine {
                 }
                 // The server's peaks are not used; the beats carry the hits. The daemon's own
                 // onsets are used from a later layer.
-                Data::Peak(_) | Data::Beat { .. } | Data::Onset { .. } => {}
+                Data::Peak(_) | Data::Beat { .. } | Data::Onset { .. } | Data::Pulse { .. } => {}
             }
         }
     }
@@ -1239,6 +1257,54 @@ mod tests {
             out.push(sway);
         }
         out
+    }
+
+    /// A locked 500 ms pulse (beats on 4.0 s + k x 0.5 s) announced every 250 ms from 4.0 s on an
+    /// engine that has been playing and gets no beats from the server; the sway at `times_ms`.
+    fn pulse_sway_at(intensity: Intensity, locked: bool, times_ms: &[u64]) -> Vec<f32> {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(intensity, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        let mut out = Vec::new();
+        let mut ms = 4_000;
+        for &want in times_ms {
+            let mut sway = 0.0;
+            while ms <= want {
+                if ms % 250 == 0 {
+                    let beat = at(t0, 4_000 + (ms - 4_000).div_ceil(500) * 500 + 500);
+                    engine.push(vec![frame(
+                        t0,
+                        ms,
+                        Data::Pulse {
+                            beat,
+                            period_ms: 500,
+                            confidence: 0.9,
+                            locked,
+                        },
+                    )]);
+                }
+                sway = engine.step(at(t0, ms), true, false).sway;
+                ms += 5;
+            }
+            out.push(sway);
+        }
+        out
+    }
+
+    #[test]
+    fn a_locked_pulse_rocks_the_cover_without_the_servers_beats_and_an_unlocked_one_does_not() {
+        let locked = pulse_sway_at(Intensity::Lively, true, &[8_000, 8_250, 8_500]);
+        // Twice per beat pair: an extreme on a beat, the other side on the next, level between.
+        assert!(
+            locked[0].abs() > 0.5 && locked[0].abs() < 0.76,
+            "{locked:?}"
+        );
+        assert!(locked[1].abs() < 0.15, "{locked:?}");
+        assert!(locked[0] * locked[2] < 0.0, "{locked:?}");
+        let unlocked = pulse_sway_at(Intensity::Lively, false, &[8_000, 8_250, 8_500]);
+        assert!(unlocked.iter().all(|s| s.abs() < 0.01), "{unlocked:?}");
+        let off = pulse_sway_at(Intensity::Off, true, &[8_000]);
+        assert_eq!(off, vec![0.0]);
     }
 
     #[test]
