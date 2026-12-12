@@ -321,8 +321,17 @@ mod tests {
         d * 1000.0
     }
 
+    /// The integration test binaries compile this file in through `onset.rs` too; the estimator's
+    /// tests run once, in the crate's own unit-test binary, which keeps the whole suite fast.
+    fn unit_binary() -> bool {
+        module_path!().starts_with("takt::")
+    }
+
     #[test]
     fn a_click_track_at_120_bpm_locks_within_10_s_with_the_right_tempo_and_phase() {
+        if !unit_binary() {
+            return;
+        }
         let first = 0.31;
         let estimates = run(30.0, |t| bumps(t, 0.5, first, 40.0));
         let locked: Vec<_> = estimates.iter().filter(|(_, e)| e.locked).collect();
@@ -336,6 +345,9 @@ mod tests {
 
     #[test]
     fn a_drum_pattern_with_kick_snare_and_hats_locks_on_the_beat() {
+        if !unit_binary() {
+            return;
+        }
         // Kick on 1 and 3 (strong), snare on 2 and 4, hats on the eighths, 100 BPM folded: 0.6 s.
         let beat = 0.6;
         let first = 0.2;
@@ -354,6 +366,9 @@ mod tests {
 
     #[test]
     fn noise_never_locks() {
+        if !unit_binary() {
+            return;
+        }
         let mut state = 7;
         let estimates = run(60.0, |_| noise(&mut state) * 10.0);
         assert!(estimates.len() > 100);
@@ -368,6 +383,9 @@ mod tests {
 
     #[test]
     fn silence_gives_no_lock_and_no_confidence() {
+        if !unit_binary() {
+            return;
+        }
         let estimates = run(20.0, |_| 0.0);
         assert!(estimates.len() > 50);
         assert!(estimates
@@ -377,6 +395,9 @@ mod tests {
 
     #[test]
     fn two_competing_periods_in_a_four_to_three_ratio_are_not_trusted() {
+        if !unit_binary() {
+            return;
+        }
         // 0.6 s and 0.45 s with equal autocorrelation (the denser train is a little weaker): the 100 BPM
         // against 134 BPM case of the corpus.
         let estimates = run(60.0, |t| {
@@ -394,6 +415,9 @@ mod tests {
 
     #[test]
     fn it_coasts_nothing_by_itself_a_new_estimate_follows_a_changed_tempo() {
+        if !unit_binary() {
+            return;
+        }
         // 120 BPM for 30 s, then 100 BPM (0.6 s) for 40 s.
         let flux = |t: f32| {
             if t < 30.0 {
@@ -409,6 +433,9 @@ mod tests {
 
     #[test]
     fn the_estimate_comes_every_quarter_second_after_four_seconds() {
+        if !unit_binary() {
+            return;
+        }
         let estimates = run(10.0, |t| bumps(t, 0.5, 0.0, 40.0));
         let first = estimates[0].0;
         assert!((4.0..5.0).contains(&first), "first at {first}");
