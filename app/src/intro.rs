@@ -8,6 +8,7 @@
 // Nothing runs the intro yet: the screen that plays it comes with the next piece.
 #![allow(dead_code)]
 
+use crate::anim::Curve;
 use crate::figure::pop;
 
 /// The room's colour before any light: the screen of the OS splash and of the first frame.
@@ -146,6 +147,38 @@ pub fn trail(ms: f32) -> Vec<f32> {
 /// How far the hand-over has gone, 0 at the landing to 1 600 ms later.
 pub fn hand_over(ms: f32) -> f32 {
     ((ms - LAND_MS) / HAND_OVER_MS).clamp(0.0, 1.0)
+}
+
+/// The big figure's flight into the status-line figure takes this long after the landing.
+pub const FLIGHT_MS: f32 = 700.0;
+
+/// How far the flight has gone, 0 at the landing to 1 after 700 ms, on the `EXPO` curve.
+pub fn flight(ms_since_landing: f32) -> f32 {
+    Curve::Expo.at((ms_since_landing / FLIGHT_MS).clamp(0.0, 1.0))
+}
+
+/// The figure's box (left, top, side) on its way from the landing box to `target`.
+pub fn flight_box(progress: f32, target: (f32, f32, f32)) -> (f32, f32, f32) {
+    let mix = |from: f32, to: f32| from + (to - from) * progress;
+    (
+        mix(BOX.0, target.0),
+        mix(BOX.1, target.1),
+        mix(BOX.2, target.2),
+    )
+}
+
+/// The stroke and the dot (RGBA, 0 to 1) on the way from the intro's colours to the status
+/// line's: the stroke to the text colour at 0.35, the dot to the accent.
+pub fn flight_colours(progress: f32, text: [u8; 3], acc: [u8; 3]) -> ([f32; 4], [f32; 4]) {
+    let unit = |c: u8| f32::from(c) / 255.0;
+    let mix = |from: [u8; 3], to: [u8; 3], alpha: f32| {
+        let channel = |i: usize| unit(from[i]) + (unit(to[i]) - unit(from[i])) * progress;
+        [channel(0), channel(1), channel(2), alpha]
+    };
+    (
+        mix(STROKE, text, 1.0 + (0.35 - 1.0) * progress),
+        mix(DOT, acc, 1.0),
+    )
 }
 
 #[cfg(test)]
@@ -315,5 +348,56 @@ mod tests {
         }
         assert!(figure > 5_000, "the figure is there: {figure} pixels");
         assert!(stroke_seen && dot_seen, "both colours at full strength");
+    }
+
+    #[test]
+    fn the_flight_runs_over_700_ms_on_the_expo_curve() {
+        assert_eq!(flight(-10.0), 0.0);
+        assert_eq!(flight(0.0), 0.0);
+        assert_eq!(flight(700.0), 1.0);
+        assert_eq!(flight(5_000.0), 1.0);
+        let early = flight(100.0);
+        assert!(
+            early > 100.0 / 700.0,
+            "expo: most of the way early: {early}"
+        );
+        // Progress is the time over 700 ms: halfway through the time is Expo's value at 0.5, short of
+        // the end (a product instead of the quotient would be at 1.0 from the first millisecond).
+        assert_eq!(flight(350.0), Curve::Expo.at(0.5));
+        assert!(flight(350.0) < 0.99, "{}", flight(350.0));
+        assert_eq!(flight(100.0), Curve::Expo.at(100.0 / 700.0));
+        let mut last = 0.0;
+        for ms in 0..=700 {
+            let p = flight(ms as f32);
+            assert!(p >= last, "{ms} ms");
+            last = p;
+        }
+    }
+
+    #[test]
+    fn the_flight_box_goes_from_the_landing_box_to_the_status_figure() {
+        let target = (1200.0, 410.0, 32.0);
+        assert_eq!(flight_box(0.0, target), BOX);
+        assert_eq!(flight_box(1.0, target), target);
+        let half = flight_box(0.5, target);
+        assert_eq!(half, (1005.0, 385.0, 166.0));
+    }
+
+    #[test]
+    fn the_flight_glides_the_stroke_to_the_text_at_035_and_the_dot_to_the_accent() {
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        let text = [200, 100, 0];
+        let acc = [0, 255, 51];
+        let (stroke, dot) = flight_colours(0.0, text, acc);
+        assert!(near(
+            stroke,
+            [253.0 / 255.0, 240.0 / 255.0, 185.0 / 255.0, 1.0]
+        ));
+        assert!(near(dot, [184.0 / 255.0, 53.0 / 255.0, 192.0 / 255.0, 1.0]));
+        let (stroke, dot) = flight_colours(1.0, text, acc);
+        assert!(near(stroke, [200.0 / 255.0, 100.0 / 255.0, 0.0, 0.35]));
+        assert!(near(dot, [0.0, 1.0, 51.0 / 255.0, 1.0]));
+        let (stroke, _) = flight_colours(0.5, text, acc);
+        assert!((stroke[3] - 0.675).abs() < 1e-6);
     }
 }

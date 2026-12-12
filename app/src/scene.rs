@@ -48,6 +48,10 @@ const WORD_FADE_MS: f32 = 200.0;
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
 const DANGER: [u8; 3] = [232, 84, 75];
+/// Where the status figure is (left, top, side) and the colours it settles into (the text
+/// colour, the accent).
+pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3]);
+
 /// The status figure's side, and the gap between the state word and it.
 const FIGURE: u32 = 32;
 const FIGURE_GAP: f32 = 20.0;
@@ -713,6 +717,13 @@ impl Scene {
         }
     }
 
+    /// Where the status figure is (left, top, side) and the colours it settles into (the text
+    /// colour, the accent): the intro's big figure flies there.
+    pub fn status_figure_target(&self) -> Option<FigureTarget> {
+        let (_, area) = self.figure.as_ref()?;
+        Some(((area.x, area.y, area.w), self.text_colour, self.acc))
+    }
+
     /// The status figure: the stroke quiet in the text colour, the dot in the accent walking the
     /// path with the beats (`react.conduct`) and popping on each (`react.pop`); it rests on beat 1
     /// without beats.
@@ -809,6 +820,8 @@ pub struct Stage {
     /// The previous scene's state word and glyph while they fade out over the new ones, and how far
     /// the new ones have faded in.
     word: Option<(Scene, Tween)>,
+    /// The status figure is not drawn while the intro's big figure flies to its place.
+    hold_figure: bool,
 }
 
 impl Default for Stage {
@@ -818,6 +831,7 @@ impl Default for Stage {
             shown: None,
             leaving: Vec::new(),
             word: None,
+            hold_figure: false,
             cover: Tween::new(1.0, COVER_SPAN, now),
             dim: Tween::new(0.0, DIM_SPAN, now),
         }
@@ -968,6 +982,15 @@ impl Stage {
 
     pub fn in_transition(&self) -> bool {
         !self.leaving.is_empty()
+    }
+
+    /// Hides or shows the status figure, and where it is (see `Scene::status_figure_target`).
+    pub fn hold_figure(&mut self, hold: bool) {
+        self.hold_figure = hold;
+    }
+
+    pub fn status_figure_target(&self) -> Option<FigureTarget> {
+        self.shown.as_ref()?.scene.status_figure_target()
     }
 
     /// When the running transition started.
@@ -1131,7 +1154,9 @@ impl Stage {
                     }
                     None => scene.texts(renderer, &rest),
                 }
-                scene.status_figure(renderer, react);
+                if !self.hold_figure {
+                    scene.status_figure(renderer, react);
+                }
             }
         }
         renderer.set_block(None);
