@@ -236,3 +236,39 @@ async fn next_event(
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod next_event_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_pushed_answer_is_handed_on_as_it_came_and_a_closed_channel_ends_the_wait() {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut events = Some(receiver);
+        sender.send(Some("com.example.app".to_owned())).unwrap();
+        sender.send(None).unwrap();
+        assert_eq!(
+            next_event(&mut events).await,
+            Some(Some("com.example.app".to_owned()))
+        );
+        assert_eq!(
+            next_event(&mut events).await,
+            Some(None),
+            "the TV named no app"
+        );
+        drop(sender);
+        assert_eq!(
+            next_event(&mut events).await,
+            None,
+            "no more answers will come"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_subscription_the_wait_never_ends() {
+        let mut events = None;
+        let waited =
+            tokio::time::timeout(Duration::from_millis(100), next_event(&mut events)).await;
+        assert!(waited.is_err(), "the fallback tick owns every wake-up");
+    }
+}

@@ -84,4 +84,14 @@ exclude_re = [
   # With no parent directory in the PIN path, `Path::new("").join(name)` names the same file as
   # `Path::new(".").join(name)`, so the guard answering `true` changes nothing.
   '^src/http/mod\.rs:\d+:\d+: replace match guard !parent\.as_os_str\(\)\.is_empty\(\) with true in persist_pin',
+  # `main.rs` is the wiring of the real process: it needs the TV's LS2 worker, binds ports and runs
+  # until killed, so no hermetic test starts it. The two fallback/forwarding TV controls only forward
+  # to the Luna worker (the struct cannot be built without the running worker) or print and return
+  # `Ok(())` (for the logging one the mutant is the same function); the decisions they forward to are
+  # tested where they live (`luna/audio.rs`, `pulse.rs`, `app.rs`).
+  '^src/main\.rs:\d+:\d+: replace <impl TvControl for (LoggingTvControl|LunaTvControl)>::\w+ -> Result<\(\)> with Ok\(\(\)\)',
+  '^src/main\.rs:\d+:\d+: replace (spawn_foreground_subscription with \(\)|main -> Result<\(\)> with Ok\(\(\)\))',
+  # The sibling-config fallback of `main` (`path != config_path`) runs only when the primary config
+  # cannot be read and the executable's directory holds one: a jail the host does not have.
+  '^src/main\.rs:\d+:\d+: replace (match guard path != config_path with (true|false)|!= with == in main)',
 ]
