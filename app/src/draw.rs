@@ -31,6 +31,25 @@ const GL_LINK_STATUS: u32 = 0x8B82;
 
 const VERTEX: &CStr = c"attribute vec2 position; attribute vec2 uv; varying vec2 v;
 void main() { v = uv; gl_Position = vec4(position, 0.0, 1.0); }";
+/// The room's vertex shader: the spectrum's weights depend on the row only, and are linear between
+/// the bands' rows, so they are worked out at the strips' corners and interpolated.
+const ROOM_VERTEX: &CStr =
+    c"attribute vec2 position; attribute vec2 uv; varying vec2 v; varying vec2 bw; varying float vig;
+uniform float bands[16];
+void main() {
+  v = uv;
+  vec2 d = vec2((uv.x - 0.4) / 0.8, (uv.y - 0.45) / 0.75);
+  vig = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
+  float row = clamp((1.0 - uv.y) * 16.0 - 0.5, 0.0, 15.0);
+  vec2 acc = vec2(0.0);
+  for (int i = 0; i < 16; i++) {
+    float w = max(0.0, 1.0 - abs(row - float(i))) * bands[i];
+    float along = float(i) / 15.0;
+    acc += vec2(w * (1.0 - along), w * along);
+  }
+  bw = acc;
+  gl_Position = vec4(position, 0.0, 1.0);
+}";
 const FRAGMENT: &CStr = c"precision mediump float; varying vec2 v;
 uniform sampler2D image; uniform vec4 tint;
 void main() { gl_FragColor = texture2D(image, v) * tint; }";
@@ -58,20 +77,22 @@ precision highp float;
 #else
 precision mediump float;
 #endif
-varying vec2 v;
+varying vec2 v; varying vec2 bw; varying float vig;
 uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
 uniform vec4 box; uniform float depth;
 uniform vec4 glow; uniform vec3 glow_c; uniform vec4 light; uniform vec3 light_c; uniform float lift;
+uniform vec3 band_hi; uniform float band_k;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
-  vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
-  float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
-  c *= (1.0 - a * shade.x) * (1.0 - shade.y);
+  c *= (1.0 - vig * shade.x) * (1.0 - shade.y);
   vec2 px = v * vec2(1920.0, 1080.0);
-  float g = glow.w * clamp(1.0 - length(px - glow.xy) / max(glow.z, 1.0), 0.0, 1.0);
-  float l = light.w * clamp(1.0 - length(px - light.xy) / max(light.z, 1.0), 0.0, 1.0);
-  c = 1.0 - (1.0 - c) * (1.0 - glow_c * g) * (1.0 - light_c * l);
+  if (glow.w + light.w > 0.0) {
+    float g = glow.w * clamp(1.0 - length(px - glow.xy) / max(glow.z, 1.0), 0.0, 1.0);
+    float l = light.w * clamp(1.0 - length(px - light.xy) / max(light.z, 1.0), 0.0, 1.0);
+    c = 1.0 - (1.0 - c) * (1.0 - glow_c * g) * (1.0 - light_c * l);
+  }
   c *= 1.0 + lift;
+  c = c * (1.0 - (bw.x + bw.y) * band_k) + (glow_c * bw.x + band_hi * bw.y) * band_k;
   vec2 s = (v - box.xy) / box.zw;
   vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
   c *= 1.0 - depth * e.x * e.y;
@@ -100,6 +121,30 @@ pub fn vertices(r: Rect) -> [f32; 16] {
         x0, y1, 0.0, 1.0,   x1, y1, 1.0, 1.0,
     ];
     corners
+}
+
+/// The room is drawn as this many rows of strips: the bands' rows lie on every second edge.
+const ROWS: usize = 32;
+/// ... each cut into this many columns.
+const COLUMNS: usize = 24;
+/// The corners of one row's strip: a pair (this edge, the next) per column edge.
+const ROW_VERTICES: usize = (COLUMNS + 1) * 2;
+
+/// `vertices` as a mesh of `ROWS` triangle strips of `ROW_VERTICES` corners each, one after the
+/// other. The spectrum and the vignette are worked out at the corners and interpolated.
+fn mesh(r: Rect) -> Vec<f32> {
+    let [x0, y0, _, _, x1, _, _, _, _, y1, _, _, _, _, _, _] = vertices(r);
+    let mut out = Vec::with_capacity(ROWS * ROW_VERTICES * 4);
+    for row in 0..ROWS {
+        for column in 0..=COLUMNS {
+            let u = column as f32 / COLUMNS as f32;
+            for edge in [row, row + 1] {
+                let v = edge as f32 / ROWS as f32;
+                out.extend_from_slice(&[x0 + (x1 - x0) * u, y0 + (y1 - y0) * v, u, v]);
+            }
+        }
+    }
+    out
 }
 
 /// A texture on the GPU, deleted when dropped. It must not outlive the GL context.
@@ -184,7 +229,7 @@ impl Renderer {
                 tint: (gl.glGetUniformLocation)(tilt_program, c"tint".as_ptr()),
                 half: (gl.glGetUniformLocation)(tilt_program, c"extent".as_ptr()),
             };
-            let room_program = link(&gl, ROOM)?;
+            let room_program = link_with(&gl, ROOM_VERTEX, ROOM)?;
             let room = RoomProgram {
                 id: room_program,
                 mixc: (gl.glGetUniformLocation)(room_program, c"mixc".as_ptr()),
@@ -196,6 +241,9 @@ impl Renderer {
                 light: (gl.glGetUniformLocation)(room_program, c"light".as_ptr()),
                 light_colour: (gl.glGetUniformLocation)(room_program, c"light_c".as_ptr()),
                 lift: (gl.glGetUniformLocation)(room_program, c"lift".as_ptr()),
+                bands: (gl.glGetUniformLocation)(room_program, c"bands".as_ptr()),
+                band_high: (gl.glGetUniformLocation)(room_program, c"band_hi".as_ptr()),
+                band_alpha: (gl.glGetUniformLocation)(room_program, c"band_k".as_ptr()),
             };
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
@@ -344,7 +392,7 @@ impl Renderer {
                 look.alpha,
             ),
         };
-        let corners = vertices(rect);
+        let corners = mesh(rect);
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
         let [r, g, b] = look.tint;
         // SAFETY: `corners` lives until glDrawArrays has read it; the other program is put back.
@@ -367,11 +415,25 @@ impl Renderer {
             let [r, g, b] = lights.light_colour;
             (self.gl.glUniform3f)(self.room.light_colour, r, g, b);
             (self.gl.glUniform1f)(self.room.lift, lights.lift);
+            (self.gl.glUniform1fv)(
+                self.room.bands,
+                lights.bands.len() as c_int,
+                lights.bands.as_ptr(),
+            );
+            let [r, g, b] = lights.bands_high;
+            (self.gl.glUniform3f)(self.room.band_high, r, g, b);
+            (self.gl.glUniform1f)(self.room.band_alpha, lights.bands_alpha);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
             (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
-            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            for row in 0..ROWS {
+                (self.gl.glDrawArrays)(
+                    GL_TRIANGLE_STRIP,
+                    (row * ROW_VERTICES) as c_int,
+                    ROW_VERTICES as c_int,
+                );
+            }
             (self.gl.glUseProgram)(self.program);
         }
     }
@@ -436,6 +498,9 @@ struct RoomProgram {
     light: c_int,
     light_colour: c_int,
     lift: c_int,
+    bands: c_int,
+    band_high: c_int,
+    band_alpha: c_int,
 }
 
 /// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.
@@ -443,8 +508,14 @@ struct RoomProgram {
 /// # Safety
 /// Needs a current GL context.
 unsafe fn link(gl: &Gl, fragment: &CStr) -> Result<u32, String> {
+    link_with(gl, VERTEX, fragment)
+}
+
+/// # Safety
+/// Needs a current GL context.
+unsafe fn link_with(gl: &Gl, vertex: &CStr, fragment: &CStr) -> Result<u32, String> {
     let program = (gl.glCreateProgram)();
-    (gl.glAttachShader)(program, shader(gl, GL_VERTEX_SHADER, VERTEX)?);
+    (gl.glAttachShader)(program, shader(gl, GL_VERTEX_SHADER, vertex)?);
     (gl.glAttachShader)(program, shader(gl, GL_FRAGMENT_SHADER, fragment)?);
     (gl.glBindAttribLocation)(program, 0, c"position".as_ptr());
     (gl.glBindAttribLocation)(program, 1, c"uv".as_ptr());
@@ -519,6 +590,32 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_room_mesh_covers_the_rect_with_a_row_edge_on_every_band_row() {
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let mesh = mesh(rect);
+        assert_eq!(mesh.len(), ROWS * ROW_VERTICES * 4);
+        // First row, first column: the top left corner, then the edge below it.
+        assert_eq!(
+            &mesh[..8],
+            &[-1.0, 1.0, 0.0, 0.0, -1.0, 1.0 - 2.0 / 32.0, 0.0, 1.0 / 32.0]
+        );
+        // The last row's last corner is the bottom right.
+        assert_eq!(&mesh[mesh.len() - 4..], &[1.0, -1.0, 1.0, 1.0]);
+        // The rows are evenly spaced, so every odd edge is a band's row (v = (15.5 - k) / 16).
+        let v_of_edge = |edge: usize| {
+            mesh[(edge.min(ROWS - 1) * ROW_VERTICES + usize::from(edge == ROWS)) * 4 + 3]
+        };
+        assert!((v_of_edge(1) - 0.5 / 16.0).abs() < 1e-6);
+        assert!((v_of_edge(31) - 15.5 / 16.0).abs() < 1e-6);
+        assert!((v_of_edge(16) - 0.5).abs() < 1e-6);
+    }
+
     use super::*;
 
     #[test]
