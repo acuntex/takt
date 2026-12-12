@@ -333,4 +333,131 @@ mod tests {
             took / 60.0 * 100.0
         );
     }
+
+    /// 1024 samples of a sine exactly on bin `k`.
+    fn tone(k: usize) -> Vec<f32> {
+        (0..WINDOW)
+            .map(|i| (2.0 * std::f32::consts::PI * (k * i) as f32 / WINDOW as f32).sin())
+            .collect()
+    }
+
+    #[test]
+    fn the_spectrum_of_a_tone_peaks_on_its_bin_at_a_quarter_of_the_window() {
+        for k in [3, 21, 100, 300] {
+            let mut detector = Detector::new();
+            detector.pending = tone(k);
+            let magnitudes = detector.magnitudes();
+            assert_eq!(magnitudes.len(), WINDOW / 2 + 1);
+            // A sine of 1 through a Hann window of 1024 reads 256 on its own bin.
+            assert!(
+                (magnitudes[k] - 256.0).abs() < 2.0,
+                "{k}: {}",
+                magnitudes[k]
+            );
+            for (other, m) in magnitudes.iter().enumerate() {
+                if other.abs_diff(k) > 2 {
+                    assert!(*m < 2.0, "{k} leaks into {other}: {m}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_flux_sums_the_rises_per_band_and_ignores_the_falls() {
+        let mut detector = Detector::new();
+        assert_eq!(detector.flux(&[1.0; 513]), [0.0; 3], "nothing before it");
+        detector.previous = Some(vec![0.0; 513]);
+        let mut now = vec![0.0; 513];
+        now[2] = 1.0; // 94 Hz: low
+        now[21] = 2.0; // 984 Hz: mid
+        now[22] = 3.0; // 1031 Hz: mid
+        now[100] = 4.0; // 4.7 kHz: high
+        assert_eq!(detector.flux(&now), [1.0, 5.0, 4.0]);
+        // Where it was louder before, the fall counts for nothing.
+        detector.previous = Some(vec![9.0; 513]);
+        assert_eq!(detector.flux(&now), [0.0; 3]);
+    }
+
+    /// A detector whose last windows are `totals` (the middle band carries all of each).
+    fn with_fluxes(totals: &[f32]) -> Detector {
+        let mut detector = Detector::new();
+        detector.fluxes = totals
+            .iter()
+            .enumerate()
+            .map(|(i, total)| (100_000 + 512 * i as u64, *total, [0.0, *total, 0.0]))
+            .collect();
+        detector
+    }
+
+    #[test]
+    fn a_peak_needs_three_windows_and_to_stand_above_both_neighbours() {
+        assert!(with_fluxes(&[1.0, 100.0]).pick().is_none());
+        assert!(
+            with_fluxes(&[1.0, 100.0, 1.0]).pick().is_some(),
+            "three are enough"
+        );
+        assert!(
+            with_fluxes(&[1.0, 100.0, 100.0]).pick().is_none(),
+            "not above the next"
+        );
+        assert!(
+            with_fluxes(&[100.0, 100.0, 1.0]).pick().is_none(),
+            "not above the one before"
+        );
+        assert!(
+            with_fluxes(&[1.0, 1.0, 100.0]).pick().is_none(),
+            "rising still"
+        );
+    }
+
+    #[test]
+    fn the_threshold_is_the_median_of_the_history_times_1_5_plus_the_floor() {
+        // The history is 10 10 10 40 40 40 with the median 40, so the threshold is 62; the peak's
+        // neighbours are 40 before and 10 after.
+        let history = [10.0, 10.0, 10.0, 40.0, 40.0, 40.0];
+        let mut weak = history.to_vec();
+        weak.extend([50.0, 10.0]);
+        assert!(with_fluxes(&weak).pick().is_none(), "50 is under 62");
+        let mut strong = history.to_vec();
+        strong.extend([93.0, 10.0]);
+        let onset = with_fluxes(&strong).pick().expect("93 is over 62");
+        assert_eq!(onset.at, 100_000 + 512 * 6);
+        assert!((onset.strength - 0.5).abs() < 1e-4, "{}", onset.strength);
+        let mut huge = history.to_vec();
+        huge.extend([5_000.0, 10.0]);
+        assert_eq!(with_fluxes(&huge).pick().unwrap().strength, 1.0);
+    }
+
+    #[test]
+    fn the_refractory_period_is_over_exactly_after_12_000_samples() {
+        let totals = [1.0, 1.0, 1.0, 1.0, 100.0, 1.0];
+        let centre = 100_000 + 512 * 4;
+        let mut inside = with_fluxes(&totals);
+        inside.last_fired = Some(centre - REFRACTORY + 1);
+        assert!(inside.pick().is_none());
+        let mut over = with_fluxes(&totals);
+        over.last_fired = Some(centre - REFRACTORY);
+        assert!(over.pick().is_some());
+    }
+
+    #[test]
+    fn the_band_is_the_one_with_most_of_the_flux() {
+        let at = |bands: [f32; 3]| {
+            let mut detector = with_fluxes(&[1.0, 1.0, 1.0, 1.0, 100.0, 1.0]);
+            detector.fluxes[4].2 = bands;
+            detector.pick().unwrap().band
+        };
+        assert_eq!(at([10.0, 5.0, 1.0]), Band::Low);
+        assert_eq!(at([5.0, 10.0, 1.0]), Band::Mid);
+        assert_eq!(at([1.0, 5.0, 10.0]), Band::High);
+        assert_eq!(at([5.0, 1.0, 10.0]), Band::High);
+        assert_eq!(at([5.0, 5.0, 5.0]), Band::Low, "a tie goes to the lowest");
+    }
+
+    #[test]
+    fn only_the_last_50_windows_are_kept() {
+        let mut detector = Detector::new();
+        detector.push(&vec![0.1; WINDOW + HOP * 200]);
+        assert_eq!(detector.fluxes.len(), HISTORY + 3);
+    }
 }
