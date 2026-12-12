@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn a_recording_is_replayed_and_its_largest_steps_are_printed() {
         // TAKT_VIZ_RECORDING names an events.jsonl of record.js; nothing is asserted: the numbers
-        // are for the reader (scripts/viz/steps.js runs this and reads them).
+        // are for the reader (docs/viz-harness.md, "Jumps in the figure and the cover").
         let Ok(path) = std::env::var("TAKT_VIZ_RECORDING") else {
             return;
         };
