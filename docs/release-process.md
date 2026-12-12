@@ -61,8 +61,8 @@ Then:
    Sanity check of the floating point: both ARMv7 binaries must use the CPU's hardware float. Unpack
    the IPK on the host (`ar x`, then `tar -xzf data.tar.gz`) and run
    `llvm-objdump -d <binary> | grep -c -E '\bv(mul|add|sub|mla)\.f32'` on `takt` and `takt-app`: a
-   count of 0 means emulated float (the build lost its `.cargo/config.toml`), which cost the daemon
-   35 % of a core on the TV.
+   count of 0 means emulated float (the build lost its crate's `.cargo/config.toml`), which cost the
+   daemon 35 % of a core on the TV.
 
 3. Install, then gate on the API:
 
