@@ -564,6 +564,62 @@ mod tests {
         assert_eq!(detector.fluxes.len(), HISTORY + 3);
     }
 
+    /// Dates the detector's onsets of a recorded click track against the clicks themselves (the
+    /// samples above half the peak, at least 0.25 s apart). `TAKT_CLICK_PCM` is the recording's
+    /// `pcm.raw` (48 kHz S16LE stereo), `TAKT_CLICK_FROM` and `TAKT_CLICK_SECS` pick the part of
+    /// it that is the click track (seconds). Prints the median and spread of the detector's date
+    /// minus the click's, which is what a lead for the sink's `at` would have to take out.
+    #[test]
+    #[ignore]
+    fn click_track_dating() {
+        let path = std::env::var("TAKT_CLICK_PCM").expect("TAKT_CLICK_PCM");
+        let from: usize = std::env::var("TAKT_CLICK_FROM").unwrap().parse().unwrap();
+        let secs: usize = std::env::var("TAKT_CLICK_SECS").unwrap().parse().unwrap();
+        let raw = std::fs::read(path).unwrap();
+        let bytes = &raw[from * RATE * 4..((from + secs) * RATE * 4).min(raw.len())];
+        let mono: Vec<f32> = bytes
+            .chunks_exact(4)
+            .map(|f| {
+                (i16::from_le_bytes([f[0], f[1]]) as f32 + i16::from_le_bytes([f[2], f[3]]) as f32)
+                    / 65_536.0
+            })
+            .collect();
+        let peak = mono.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let mut clicks: Vec<u64> = Vec::new();
+        for (i, s) in mono.iter().enumerate() {
+            if s.abs() > 0.5 * peak
+                && clicks
+                    .last()
+                    .is_none_or(|&c| i as u64 - c >= RATE as u64 / 4)
+            {
+                clicks.push(i as u64);
+            }
+        }
+        let mut detector = Detector::new();
+        let found: Vec<Onset> = mono.chunks(4096).flat_map(|c| detector.push(c)).collect();
+        let mut diffs: Vec<f32> = clicks
+            .iter()
+            .filter_map(|&c| {
+                found
+                    .iter()
+                    .map(|o| (o.at as f32 - c as f32) / RATE as f32 * 1000.0)
+                    .filter(|d| d.abs() < 120.0)
+                    .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+            })
+            .collect();
+        diffs.sort_by(f32::total_cmp);
+        let at = |q: f32| diffs[((diffs.len() - 1) as f32 * q) as usize];
+        println!(
+            "{} clicks, {} onsets, {} matched: detector minus click, ms: p10 {:.1} median {:.1} p90 {:.1}",
+            clicks.len(),
+            found.len(),
+            diffs.len(),
+            at(0.1),
+            at(0.5),
+            at(0.9)
+        );
+    }
+
     fn stereo(mono: &[f32]) -> Vec<u8> {
         mono.iter()
             .flat_map(|s| {
