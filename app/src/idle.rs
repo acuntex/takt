@@ -968,6 +968,25 @@ mod tests {
     }
 
     #[test]
+    fn the_lean_eases_in_with_the_block_instead_of_arriving_at_once() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        let (mut seen, mut eased) = (false, false);
+        for k in 0..36 {
+            let at = 15.0 + (k + 1) as f32 / 30.0;
+            idle.dance(s(t0, at), 1.0, 0.5);
+            let (lean, full) = (idle.look(s(t0, at), Kind::Paused).lean, idle.dancer.lean());
+            assert!(lean.abs() <= full.abs() + 1e-6, "{at}: {lean} of {full}");
+            if full.abs() > 0.01 {
+                seen = true;
+                eased |= lean.abs() < full.abs() * 0.99;
+            }
+        }
+        assert!(seen && eased, "a lean to ease (seen {seen}, eased {eased})");
+    }
+
+    #[test]
     fn the_cover_sways_by_the_beat_plus_the_lean_within_one_and_a_half_degrees() {
         assert_eq!(cover_sway(0.0, 0.8, 1.0), 0.8, "no beats: the lean alone");
         assert!((cover_sway(0.35, 0.5, 1.0) - 0.85).abs() < 1e-6, "they add");
