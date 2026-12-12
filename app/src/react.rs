@@ -1442,7 +1442,7 @@ mod tests {
         assert!(walk > 1.0, "the dot is on its way: {walk}");
         engine.clear(at(t0, ms));
         let mut worst = 0.0f32;
-        for _ in 0..30 {
+        for _ in 0..400 {
             ms += 16;
             let now = engine.step(at(t0, ms), true, false).conduct;
             worst = worst.max((now - walk).abs().min(4.0 - (now - walk).abs()));
