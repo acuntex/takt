@@ -155,3 +155,17 @@ fn clamp(value: f32) -> f32 {
         0.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_that_is_not_a_number_or_not_finite_reads_as_silence() {
+        assert_eq!(db_level(f32::NAN), 0.0);
+        assert_eq!(db_level(f32::INFINITY), 0.0);
+        assert_eq!(db_level(f32::NEG_INFINITY), 0.0);
+        assert_eq!(db_level(1e-7), 0.0);
+        assert!((db_level(0.5) - 0.9).abs() < 0.001);
+    }
+}
