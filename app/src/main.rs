@@ -14,6 +14,7 @@ mod event;
 mod ffi;
 mod figure;
 mod figure_draw;
+mod frames;
 mod http;
 mod idle;
 mod intro;
@@ -244,7 +245,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // SAFETY: the window and its context are alive.
     unsafe { (sdl.SDL_GL_SwapWindow)(window) };
     let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
-    eprintln!("takt-app: first frame at {launched} ms");
+    log_line(&format!("first frame at {launched} ms"));
     // A flat test pattern instead of the screen, to judge the display chain: the env var, or on
     // the TV (where an app gets no environment) the existence of this file.
     let gradient = std::env::var_os("TAKT_GRADIENT_TEST").is_some()
@@ -274,6 +275,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return Ok(());
     }
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
+    let mut frames = frames::Frames::new(Instant::now());
     let mut first = true;
     let began = Instant::now();
     let shot_at: Option<u64> = std::env::var("TAKT_SHOT_AT_MS")
@@ -724,6 +726,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
             eprintln!("takt-app: first screen");
+        }
+        if let Some(line) = frames.swapped(Instant::now(), started.elapsed()) {
+            log_line(&line);
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
