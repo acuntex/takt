@@ -161,6 +161,9 @@ mod tests {
         assert_eq!(pop(-10.0, 1.3), 1.0);
         assert!((pop(35.0, 1.3) - 1.3).abs() < 1e-6);
         assert!(pop(17.5, 1.3) > 1.0 && pop(17.5, 1.3) < 1.3);
+        // The rise is linear: halfway through its 35 ms it is halfway up (peak - 1 = 0.3).
+        assert!((pop(17.5, 1.3) - 1.15).abs() < 1e-6, "{}", pop(17.5, 1.3));
+        assert!((pop(7.0, 1.5) - 1.1).abs() < 1e-6, "{}", pop(7.0, 1.5));
         assert!((pop(285.0, 1.3) - (1.0 + 0.3 * (-1.0_f32).exp())).abs() < 1e-5);
         assert!(pop(2_000.0, 1.3) < 1.001);
     }
