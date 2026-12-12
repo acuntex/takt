@@ -3,7 +3,7 @@
 //! The shapes are built once per palette; the two time labels and the state line are rebuilt when
 //! their text changes. Positions follow the mockup on the 1920x1080 canvas.
 
-use crate::dock::Focus;
+use crate::dock::{Focus, Hit};
 use crate::draw::{Rect, Renderer, Texture};
 use crate::palette::Palette;
 use crate::pixels::Rgba;
@@ -59,11 +59,42 @@ pub fn layout() -> Layout {
     }
 }
 
+/// The control under a point, with how far along the seek bar it is. The bar's hit area is taller
+/// than the bar itself, the buttons' are their circles' squares.
+pub fn hit(x: f32, y: f32) -> Option<Hit> {
+    let l = layout();
+    let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    for (rect, focus) in [
+        (l.prev, Focus::Prev),
+        (l.play, Focus::Play),
+        (l.next, Focus::Next),
+    ] {
+        if inside(rect) {
+            return Some(Hit { focus, ratio: 0.0 });
+        }
+    }
+    let bar = Rect {
+        y: SEEK_Y - 20.0,
+        h: 40.0,
+        ..l.track
+    };
+    if inside(bar) {
+        let ratio = ((x - l.track.x) / l.track.w).clamp(0.0, 1.0);
+        return Some(Hit {
+            focus: Focus::Seek,
+            ratio,
+        });
+    }
+    None
+}
+
 /// What the drawing needs from the app each frame.
 pub struct Show<'a> {
     /// 0 hidden, 1 fully shown; the slide and the fade follow it.
     pub amount: f32,
     pub focus: Focus,
+    /// The control the button is held down on.
+    pub pressed: Option<Focus>,
     pub playing: bool,
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
@@ -266,11 +297,17 @@ impl DockArt {
                 (&self.small, &self.small_ring)
             };
             if focused {
+                // Focus grows the button; the button held down shrinks it a little instead.
+                let scale = if show.pressed == Some(focus) {
+                    0.96
+                } else {
+                    1.08
+                };
                 let grown = Rect {
-                    x: rect.x - rect.w * 0.04,
-                    y: rect.y - rect.h * 0.04,
-                    w: rect.w * 1.08,
-                    h: rect.h * 1.08,
+                    x: rect.x - rect.w * (scale - 1.0) / 2.0,
+                    y: rect.y - rect.h * (scale - 1.0) / 2.0,
+                    w: rect.w * scale,
+                    h: rect.h * scale,
                 };
                 renderer.draw(disc, grown, tint(p.lt, 1.0));
             } else {
@@ -338,6 +375,45 @@ mod tests {
             l.track.y + l.track.h < l.prev.y,
             "seek row above the buttons"
         );
+    }
+
+    fn centre(r: Rect) -> (f32, f32) {
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+
+    #[test]
+    fn a_point_maps_to_the_control_under_it() {
+        let l = layout();
+        for (rect, focus) in [
+            (l.prev, Focus::Prev),
+            (l.play, Focus::Play),
+            (l.next, Focus::Next),
+        ] {
+            let (x, y) = centre(rect);
+            assert_eq!(hit(x, y).map(|h| h.focus), Some(focus));
+        }
+        let (_, y) = centre(l.track);
+        let mid = hit(l.track.x + l.track.w / 2.0, y).expect("the bar");
+        assert_eq!(mid.focus, Focus::Seek);
+        assert!((mid.ratio - 0.5).abs() < 0.001);
+        assert_eq!(
+            hit(l.track.x - 1.0, y).map(|h| h.focus),
+            None,
+            "outside the bar"
+        );
+        assert_eq!(
+            hit(l.track.x + l.track.w - 0.1, y + 15.0).map(|h| h.ratio.round()),
+            Some(1.0)
+        );
+    }
+
+    #[test]
+    fn the_gaps_the_panel_and_what_is_above_it_hit_nothing() {
+        let l = layout();
+        assert!(hit(l.prev.x + l.prev.w + 3.0, centre(l.prev).1).is_none());
+        assert!(hit(PANEL.x + 5.0, PANEL.y + PANEL.h - 5.0).is_none());
+        assert!(hit(900.0, PANEL.y - 30.0).is_none());
+        assert!(hit(-5.0, -5.0).is_none());
     }
 
     #[test]

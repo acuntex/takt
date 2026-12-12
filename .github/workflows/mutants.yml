@@ -17,6 +17,8 @@ on:
 
 permissions:
   contents: read
+  # The diff job reads the pull request's current base (see below).
+  pull-requests: read
 
 concurrency:
   group: mutants-${{ github.ref }}
@@ -49,12 +51,23 @@ jobs:
         # passes. `--timeout` is set by hand, as cargo-mutants' guidance says when the baseline
         # is not what sets it, and the address-space limit kills a mutant that allocates without end.
         env:
-          BASE: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BASE: ${{ github.base_ref }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           ulimit -v 8000000
+          # The event payload names the base the pull request had when the event was created. A
+          # stacked pull request is retargeted afterwards, and then the diff against the old base
+          # (the trunk) holds the whole stack below it: thousands of mutants and a timeout. Ask for
+          # the base the pull request has now; fall back to the payload if the call fails.
+          BASE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .base.ref 2>/dev/null) || BASE=""
+          BASE="${BASE:-$EVENT_BASE}"
+          echo "diff base: $BASE (event payload: $EVENT_BASE)"
+          git fetch --no-tags origin "$BASE:refs/remotes/origin/$BASE" || true
           status=0
           for crate in daemon app; do
             git diff --relative="$crate" "origin/$BASE...HEAD" > "$RUNNER_TEMP/$crate.diff"
+            echo "$crate: $(grep -c '^+++ ' "$RUNNER_TEMP/$crate.diff" || true) changed files in the diff"
             # Both crates run even when the first one has a survivor: the author sees every gap at once.
             (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --timeout 30 --no-shuffle) || status=1
           done
