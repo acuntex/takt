@@ -1,7 +1,7 @@
 //! Raw SDL event bytes to the little the app reacts to.
 //!
 //! webOS' SDL puts one extra 4-byte field before the payload of key events, so the offset of the
-//! scancode follows the target and not the upstream headers.
+//! scancode follows the target and not the upstream headers. Mouse events keep the upstream layout.
 
 /// Size of the `SDL_Event` union.
 pub const EVENT_SIZE: usize = 56;
@@ -22,6 +22,11 @@ const TEXT_LEN: usize = 32;
 const MOUSE_MOTION: u32 = 0x400;
 const MOUSE_DOWN: u32 = 0x401;
 const MOUSE_UP: u32 = 0x402;
+/// Where a mouse button event names the button, and where the position follows. Measured on the
+/// TV: the same as upstream, unlike the scancode of a key event.
+const MOUSE_BUTTON_AT: usize = 16;
+const MOUSE_X_AT: usize = 20;
+const MOUSE_Y_AT: usize = 24;
 const LEFT_BUTTON: u8 = 1;
 const ESCAPE: i32 = 41;
 
@@ -90,19 +95,19 @@ pub fn decode(raw: &[u8; EVENT_SIZE], scancode_at: usize) -> Option<Input> {
             Some(Input::Text(text))
         }
         WINDOW => window(raw[WINDOW_EVENT_AT]).map(Input::Window),
-        // A mouse event has the same extra field as a key event: where the key's scancode sits, the
-        // button byte sits, and x and y follow after it.
+        // Mouse events keep the upstream layout on the TV (measured): button at 16, then x and y,
+        // whatever the key events do; only the key's scancode sits further out.
         MOUSE_MOTION => Some(Input::Motion {
-            x: i32::from_ne_bytes(word(scancode_at + 4)),
-            y: i32::from_ne_bytes(word(scancode_at + 8)),
+            x: i32::from_ne_bytes(word(MOUSE_X_AT)),
+            y: i32::from_ne_bytes(word(MOUSE_Y_AT)),
         }),
-        MOUSE_DOWN if raw[scancode_at] == LEFT_BUTTON => Some(Input::Press {
-            x: i32::from_ne_bytes(word(scancode_at + 4)),
-            y: i32::from_ne_bytes(word(scancode_at + 8)),
+        MOUSE_DOWN if raw[MOUSE_BUTTON_AT] == LEFT_BUTTON => Some(Input::Press {
+            x: i32::from_ne_bytes(word(MOUSE_X_AT)),
+            y: i32::from_ne_bytes(word(MOUSE_Y_AT)),
         }),
-        MOUSE_UP if raw[scancode_at] == LEFT_BUTTON => Some(Input::Release {
-            x: i32::from_ne_bytes(word(scancode_at + 4)),
-            y: i32::from_ne_bytes(word(scancode_at + 8)),
+        MOUSE_UP if raw[MOUSE_BUTTON_AT] == LEFT_BUTTON => Some(Input::Release {
+            x: i32::from_ne_bytes(word(MOUSE_X_AT)),
+            y: i32::from_ne_bytes(word(MOUSE_Y_AT)),
         }),
         _ => None,
     }
@@ -170,6 +175,9 @@ pub fn quits(input: Input) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the TV's SDL puts a key event's scancode.
+    const SCANCODE_AT_TV: usize = 20;
 
     #[test]
     fn the_proof_scancodes_map_to_keys() {
@@ -261,41 +269,70 @@ mod tests {
         assert_eq!(decode(&raw(0x403, None), 20), None, "the wheel");
     }
 
-    fn pointer(kind: u32, at: usize, x: i32, y: i32, button: u8) -> [u8; EVENT_SIZE] {
-        let mut raw = raw(kind, Some((at + 4, x)));
-        raw[at + 8..at + 12].copy_from_slice(&y.to_ne_bytes());
-        raw[at] = button;
+    /// A mouse event in the layout the TV sends (measured): button at 16, x at 20, y at 24.
+    fn pointer(kind: u32, x: i32, y: i32, button: u8) -> [u8; EVENT_SIZE] {
+        let mut raw = raw(kind, Some((20, x)));
+        raw[24..28].copy_from_slice(&y.to_ne_bytes());
+        raw[16] = button;
+        raw
+    }
+
+    /// The first 40 bytes of an event as the TV delivered it, hex.
+    fn from_tv(hex: &str) -> [u8; EVENT_SIZE] {
+        let mut raw = [0; EVENT_SIZE];
+        for (at, byte) in raw.iter_mut().enumerate().take(hex.len() / 2) {
+            *byte = u8::from_str_radix(&hex[at * 2..at * 2 + 2], 16).expect("hex");
+        }
         raw
     }
 
     #[test]
-    fn motion_and_a_left_press_carry_their_position_at_the_target_offsets() {
-        // webOS: the scancode is at 20, so a mouse event's x is at 24 and y at 28.
-        assert_eq!(
-            decode(&pointer(0x400, 20, 960, 540, 0), 20),
-            Some(Input::Motion { x: 960, y: 540 })
+    fn events_captured_on_the_tv_decode_to_the_pointer_position() {
+        // Motion, press and release of the Magic Remote, as logged on the TV (ARM, scancode at 20).
+        let motion = from_tv(
+            "00040000aee0000001000000020000000000000\
+            0ab000000ec030000ab000000ec03000038040000",
         );
         assert_eq!(
-            decode(&pointer(0x401, 20, 100, 200, 1), 20),
-            Some(Input::Press { x: 100, y: 200 })
+            decode(&motion, SCANCODE_AT_TV),
+            Some(Input::Motion { x: 171, y: 1004 })
         );
-        // Upstream SDL: scancode at 16, x at 20, y at 24.
+        let press = from_tv("010400009e0e0100010000000200000001010100b403000043030000");
         assert_eq!(
-            decode(&pointer(0x401, 16, 7, 8, 1), 16),
-            Some(Input::Press { x: 7, y: 8 })
+            decode(&press, SCANCODE_AT_TV),
+            Some(Input::Press { x: 948, y: 835 })
         );
+        let release = from_tv("02040000180f0100010000000200000001000100b403000043030000");
+        assert_eq!(
+            decode(&release, SCANCODE_AT_TV),
+            Some(Input::Release { x: 948, y: 835 })
+        );
+    }
+
+    #[test]
+    fn the_pointer_layout_does_not_depend_on_where_the_scancode_is() {
+        for scancode_at in [16, 20] {
+            assert_eq!(
+                decode(&pointer(0x400, 960, 540, 0), scancode_at),
+                Some(Input::Motion { x: 960, y: 540 })
+            );
+            assert_eq!(
+                decode(&pointer(0x401, 100, 200, 1), scancode_at),
+                Some(Input::Press { x: 100, y: 200 })
+            );
+        }
     }
 
     #[test]
     fn other_buttons_are_not_presses() {
         for button in [2, 3] {
-            assert_eq!(decode(&pointer(0x401, 20, 1, 1, button), 20), None);
+            assert_eq!(decode(&pointer(0x401, 1, 1, button), 20), None);
         }
         assert_eq!(
-            decode(&pointer(0x402, 20, 3, 4, 1), 20),
+            decode(&pointer(0x402, 3, 4, 1), 20),
             Some(Input::Release { x: 3, y: 4 })
         );
-        assert_eq!(decode(&pointer(0x402, 20, 1, 1, 3), 20), None);
+        assert_eq!(decode(&pointer(0x402, 1, 1, 3), 20), None);
     }
 
     #[test]

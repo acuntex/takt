@@ -100,6 +100,17 @@ api!(Gl, "libGLESv2.so.2",
     glReadPixels(c_int, c_int, c_int, c_int, u32, u32, *mut c_void);
 );
 
+/// The webOS SDL's `SDL_webOSCursorVisibility(visible)`: shows or hides the Magic Remote's
+/// cursor. `None` on an SDL without it (a desktop), where there is no such cursor.
+pub fn webos_cursor() -> Option<unsafe extern "C" fn(c_int) -> c_int> {
+    // SAFETY: the signature is the webOS SDL's (SDL_bool in, SDL_bool out); the library is already
+    // loaded by `Sdl::load`, and leaked so the pointer stays valid.
+    unsafe {
+        let library = Box::leak(Box::new(libloading::Library::new("libSDL2-2.0.so.0").ok()?));
+        Some(*library.get(b"SDL_webOSCursorVisibility").ok()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // The instance exists only to fail loading.

@@ -96,6 +96,8 @@ fn run() -> Result<(), String> {
             c"SDL_WEBOS_ACCESS_POLICY_KEYS_BACK".as_ptr(),
             c"true".as_ptr(),
         );
+        // The Magic Remote's cursor goes away by itself after this many ms without a move.
+        (sdl.SDL_SetHint)(c"SDL_WEBOS_CURSOR_SLEEP_TIME".as_ptr(), c"3000".as_ptr());
         if (sdl.SDL_Init)(SDL_INIT_VIDEO) != 0 {
             return Err(failed("SDL_Init"));
         }
@@ -162,6 +164,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         Duration::ZERO
     };
     let mut heard = false;
+    let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
@@ -264,6 +267,19 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         }
                     }
                     _ => {}
+                }
+                // The remote's cursor belongs to the pointer: a key (an arrow, OK, Back) puts the
+                // cursor away, a move brings it back.
+                if let Some(set) = cursor {
+                    match input {
+                        Some(event::Input::Key(code)) if event::key(code).is_some() => {
+                            let _ = set(0);
+                        }
+                        Some(event::Input::Motion { .. }) => {
+                            let _ = set(1);
+                        }
+                        _ => {}
+                    }
                 }
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
