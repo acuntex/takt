@@ -4,6 +4,13 @@
     "superpowers@claude-plugins-official": true
   },
   "permissions": {
+    "allow": [
+      "mcp__ccd_pr__get_status",
+      "mcp__ccd_session_mgmt__list_events",
+      "mcp__terminal__read_terminal",
+      "Bash(gh stack view)",
+      "mcp__music-assistant__call_tool"
+    ],
     "ask": [
       "Edit(/.claude/**)",
       "Edit(/.github/workflows/**)",
@@ -14,7 +21,6 @@
       "Bash(*tv-ssh.sh*)",
       "Bash(*scripts/tv/smoke*)",
       "Bash(*scripts/ma/ma.mjs*)",
-      "mcp__music-assistant__call_tool",
       "Bash(sudo *)",
       "Bash(apt *)",
       "Bash(apt-get *)",
