@@ -33,4 +33,15 @@ exclude_re = [
   # `smooth` clamps below zero, so `<` against `<=` or `==` gives the same value everywhere.
   '^src/react\.rs:\d+:11: replace < with (<=|==) in nod_at',
   '^src/react\.rs:\d+:18: replace < with <= in nod_at',
+  # The bisection of the Bezier curve compares `axis(mid) < x`; at equality both branches move one
+  # bound onto the same midpoint, so the result differs by at most 2^-24 in `t`, below what an f32
+  # eased value or a pixel can show.
+  '^src/motion\.rs:\d+:\d+: replace < with <= in Bezier::at',
+  # The binary search in `ellipsize` ends only if `low` and `high` close in: with `<` turned into `<=`,
+  # or its midpoint or step changed, the loop never ends (the run reports a timeout), so no test can
+  # pin it.
+  '^src/wrap\.rs:\d+:\d+: replace (< with <=|\+ with \*|- with [+/]) in ellipsize',
+  # `lines.len() > keep` against `>=`: with exactly `keep` lines the last one is re-ellipsized, and it
+  # already fits, so `ellipsize` returns it unchanged.
+  '^src/wrap\.rs:\d+:\d+: replace > with >= in fit',
 ]

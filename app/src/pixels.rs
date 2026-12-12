@@ -109,4 +109,24 @@ mod tests {
         flip(&mut image);
         assert_eq!(image.data, [2, 2, 2, 2, 1, 1, 1, 1]);
     }
+
+    #[test]
+    fn a_saved_png_decodes_to_the_same_pixels_and_a_bad_path_is_an_error() {
+        let image = Rgba {
+            width: 2,
+            height: 1,
+            data: vec![255, 0, 0, 255, 0, 0, 255, 128],
+        };
+        let dir = std::env::temp_dir().join(format!("takt-png-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("shot.png");
+        save_png(&image, &path).expect("save");
+        let back = image::open(&path).expect("decode").to_rgba8();
+        assert_eq!((back.width(), back.height()), (2, 1));
+        assert_eq!(back.into_raw(), image.data);
+        let missing = dir.join("no-such-dir").join("shot.png");
+        let error = save_png(&image, &missing).expect_err("no such directory");
+        assert!(error.contains("no-such-dir"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -182,14 +182,15 @@ mod tests {
         std::thread::sleep(Duration::from_secs(3));
     }
 
-    /// Collects events until `done` says enough, or fails after five seconds.
+    /// Collects events until `done` says enough, or fails after ten seconds in all (a client that
+    /// reconnects forever would otherwise keep a wrong run alive).
     fn collect(rx: &Receiver<Event>, done: impl Fn(&[Event]) -> bool) -> Vec<Event> {
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut seen = Vec::new();
         while !done(&seen) {
-            seen.push(
-                rx.recv_timeout(Duration::from_secs(5))
-                    .expect("event in time"),
-            );
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "events in time, saw {} so far", seen.len());
+            seen.push(rx.recv_timeout(left).expect("event in time"));
         }
         seen
     }
