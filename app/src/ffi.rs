@@ -73,6 +73,7 @@ api!(Ttf, "libSDL2_ttf-2.0.so.0",
 api!(Gl, "libGLESv2.so.2",
     glClearColor(f32, f32, f32, f32);
     glClear(u32);
+    glGetIntegerv(u32, *mut c_int);
     glCreateShader(u32) -> u32;
     glShaderSource(u32, c_int, *const *const c_char, *const c_int);
     glCompileShader(u32);
