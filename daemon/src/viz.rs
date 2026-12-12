@@ -6,7 +6,7 @@
 //! the client. Everything is bounded: a reader that never reads costs nothing.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
@@ -86,9 +86,38 @@ struct Frame {
     data: Data,
 }
 
+/// What the pulse's gate looked at in one estimate: for the log only, it is not sent to clients.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GateSample {
+    pub ratio: f32,
+    pub contrast: f32,
+    pub dominance: f32,
+    /// Infinite until the estimator has eight jumps to take it over.
+    pub jitter_ms: f32,
+    pub period_ms: u32,
+    pub locked: bool,
+}
+
+/// How often a gate sample is logged while a track plays, and how many one track keeps for its
+/// closing line (about 35 minutes of estimates).
+const GATE_LOG: Duration = Duration::from_secs(5);
+const GATE_KEPT: usize = 8_192;
+
+/// `min/median/max` of the values with `places` decimals, or `-` for none.
+fn spread(mut values: Vec<f32>, places: usize) -> String {
+    values.sort_by(f32::total_cmp);
+    match (values.first(), values.get(values.len() / 2), values.last()) {
+        (Some(low), Some(middle), Some(high)) => {
+            format!("{low:.places$}/{middle:.places$}/{high:.places$}")
+        }
+        _ => "-".to_string(),
+    }
+}
+
 /// What one stream delivered, for the one log line per track.
 #[derive(Default)]
 struct Tally {
+    gates: Vec<GateSample>,
     started: Option<Instant>,
     asked: Option<StreamInfo>,
     count: [u32; 7],
@@ -102,6 +131,8 @@ struct Tally {
 pub struct VizQueue {
     tally: Tally,
     report: Option<String>,
+    /// When a gate sample was last logged.
+    gate_logged: Option<Instant>,
     capacity: usize,
     frames: VecDeque<Frame>,
     next_seq: u64,
@@ -154,6 +185,7 @@ impl VizQueue {
         Self {
             tally: Tally::default(),
             report: None,
+            gate_logged: None,
             capacity,
             frames: VecDeque::new(),
             next_seq: 0,
@@ -226,6 +258,30 @@ impl VizQueue {
         self.set_stream(Some(stream));
     }
 
+    /// The pulse's gate as of its newest estimate: kept for the track's closing line, and returned as
+    /// a line to log at most once in `GATE_LOG`.
+    pub fn note_gate(&mut self, now: Instant, gate: GateSample) -> Option<String> {
+        if self.tally.gates.len() < GATE_KEPT {
+            self.tally.gates.push(gate);
+        }
+        if self
+            .gate_logged
+            .is_some_and(|logged| now.saturating_duration_since(logged) < GATE_LOG)
+        {
+            return None;
+        }
+        self.gate_logged = Some(now);
+        let jitter = if gate.jitter_ms.is_finite() {
+            format!("{:.0} ms", gate.jitter_ms)
+        } else {
+            "unknown".to_string()
+        };
+        Some(format!(
+            "viz gate: ratio {:.2} contrast {:.2} dominance {:.2} jitter {jitter} period {} ms locked {}",
+            gate.ratio, gate.contrast, gate.dominance, gate.period_ms, gate.locked
+        ))
+    }
+
     /// A frame that could not be dated because the server's clock is not known yet.
     pub fn note_unclocked(&mut self) {
         self.tally.unclocked += 1;
@@ -278,8 +334,27 @@ impl VizQueue {
                 s.beat, s.loudness, s.f_peak, s.peak, s.spectrum
             )
         });
+        let gate = if tally.gates.is_empty() {
+            String::new()
+        } else {
+            let of = |f: fn(&GateSample) -> f32| tally.gates.iter().map(f).collect::<Vec<_>>();
+            let known: Vec<f32> = of(|g| g.jitter_ms)
+                .into_iter()
+                .filter(|j| j.is_finite())
+                .collect();
+            let known_count = known.len();
+            format!(
+                "; gate {} updates, {} locked: ratio {}, contrast {}, dominance {}, jitter {} ms ({known_count} known)",
+                tally.gates.len(),
+                tally.gates.iter().filter(|g| g.locked).count(),
+                spread(of(|g| g.ratio), 2),
+                spread(of(|g| g.contrast), 2),
+                spread(of(|g| g.dominance), 2),
+                spread(known, 0),
+            )
+        };
         self.report = Some(format!(
-            "viz track: {asked}{}; unclocked {}; clears {}; subscribers {}",
+            "viz track: {asked}{}; unclocked {}; clears {}; subscribers {}{gate}",
             types.join(", "),
             tally.unclocked,
             tally.clears,
@@ -1076,6 +1151,59 @@ mod tests {
             "{line}"
         );
         assert!(queue.take_report().is_none(), "reported once");
+    }
+
+    fn gate(ratio: f32, contrast: f32, locked: bool) -> GateSample {
+        GateSample {
+            ratio,
+            contrast,
+            dominance: 1.0 + ratio,
+            jitter_ms: 20.0 * contrast,
+            period_ms: 724,
+            locked,
+        }
+    }
+
+    #[test]
+    fn the_gate_is_logged_once_in_five_seconds() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        let line = queue
+            .note_gate(t0, gate(0.25, 1.5, false))
+            .expect("the first");
+        assert_eq!(
+            line,
+            "viz gate: ratio 0.25 contrast 1.50 dominance 1.25 jitter 30 ms period 724 ms locked false"
+        );
+        let at = |ms| t0 + Duration::from_millis(ms);
+        assert!(queue.note_gate(at(4_999), gate(0.3, 1.5, false)).is_none());
+        assert!(queue.note_gate(at(5_000), gate(0.3, 1.5, true)).is_some());
+        assert!(queue.note_gate(at(9_999), gate(0.3, 1.5, true)).is_none());
+        assert!(queue.note_gate(at(10_000), gate(0.3, 1.5, true)).is_some());
+    }
+
+    #[test]
+    fn a_finished_track_reports_how_its_gate_looked_from_the_lowest_to_the_highest() {
+        let t0 = Instant::now();
+        let mut queue = VizQueue::new(CAPACITY);
+        queue.begin(StreamInfo::default(), t0);
+        // Ratios 0.1 / 0.5 / 0.9, contrasts 1.0 / 1.2 / 2.0, one of three updates locked, and a
+        // jitter that is still unknown (infinite) at the first.
+        let mut first = gate(0.1, 1.0, false);
+        first.jitter_ms = f32::INFINITY;
+        queue.note_gate(t0, first);
+        queue.note_gate(t0 + Duration::from_millis(256), gate(0.5, 1.2, false));
+        queue.note_gate(t0 + Duration::from_millis(512), gate(0.9, 2.0, true));
+        queue.set_stream(None);
+        let line = queue.take_report().expect("a line at the end");
+        assert!(
+            line.contains("; gate 3 updates, 1 locked: ratio 0.10/0.50/0.90, contrast 1.00/1.20/2.00, dominance 1.10/1.50/1.90, jitter 24/40/40 ms (2 known)"),
+            "{line}"
+        );
+        // A track without a single estimate says nothing about a gate.
+        queue.begin(StreamInfo::default(), t0);
+        queue.set_stream(None);
+        assert!(!queue.take_report().unwrap().contains("gate"));
     }
 
     #[test]

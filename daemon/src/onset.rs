@@ -319,6 +319,11 @@ impl Tap {
             .collect()
     }
 
+    /// What the pulse's gate saw in the newest estimate (for the log).
+    pub fn gate(&self) -> Option<tempo::Gate> {
+        self.tempo.gate()
+    }
+
     /// The newest pulse estimate since the last call, dated like the onsets, or none when the
     /// stream is below the loudness floor or the estimator has nothing new.
     pub fn take_pulse(&mut self, level: f32, now: Instant) -> Option<TimedPulse> {

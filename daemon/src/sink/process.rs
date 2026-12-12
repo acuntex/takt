@@ -555,6 +555,18 @@ fn thousandths(strength: f32) -> u16 {
     (strength * 1000.0).round() as u16
 }
 
+/// What the pulse's gate saw in an estimate, as the queue logs it.
+fn gate_sample(gate: crate::onset::tempo::Gate, period_ms: u32) -> crate::viz::GateSample {
+    crate::viz::GateSample {
+        ratio: gate.ratio,
+        contrast: gate.contrast,
+        dominance: gate.dominance,
+        jitter_ms: gate.jitter_ms,
+        period_ms,
+        locked: gate.locked,
+    }
+}
+
 /// Pumps PCM from the bridge into the player's stdin.
 ///
 /// Waits for data outside the lock; under the `io` lock, waits if `flushing` is active,
@@ -646,6 +658,7 @@ async fn pump_bridge_to_player(
                 let pulse = tap.take_pulse(level, now);
                 last_level = levels.level;
                 if !found.is_empty() || pulse.is_some() {
+                    let mut gate_line = None;
                     if let Ok(mut queue) = viz.write() {
                         for onset in found {
                             queue.ingest(
@@ -666,7 +679,14 @@ async fn pump_bridge_to_player(
                                     locked: pulse.locked,
                                 },
                             );
+                            if let Some(gate) = tap.gate() {
+                                gate_line =
+                                    queue.note_gate(now, gate_sample(gate, pulse.period_ms));
+                            }
                         }
+                    }
+                    if let Some(line) = gate_line {
+                        eprintln!("[takt] {line}");
                     }
                 }
             }
@@ -748,5 +768,28 @@ mod tests {
         assert_eq!(thousandths(0.0), 0);
         assert_eq!(thousandths(0.4567), 457);
         assert_eq!(thousandths(1.0), 1_000);
+    }
+
+    #[test]
+    fn a_gate_reaches_the_log_with_every_value_in_its_place() {
+        let gate = crate::onset::tempo::Gate {
+            ratio: 0.1,
+            contrast: 1.2,
+            dominance: 1.3,
+            jitter_ms: 41.0,
+            period: 0.5,
+            locked: true,
+        };
+        let sample = gate_sample(gate, 543);
+        assert_eq!(
+            (
+                sample.ratio,
+                sample.contrast,
+                sample.dominance,
+                sample.jitter_ms
+            ),
+            (0.1, 1.2, 1.3, 41.0)
+        );
+        assert_eq!((sample.period_ms, sample.locked), (543, true));
     }
 }

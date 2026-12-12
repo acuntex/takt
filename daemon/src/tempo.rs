@@ -64,7 +64,23 @@ pub struct Estimate {
     pub locked: bool,
 }
 
+/// What the gate looked at in the last estimate, for the log: how far the autocorrelation's peak
+/// stands out, how far the beat grid stands out from the half-beat points, how far the chosen
+/// period leads the next one, the phase jitter in ms (infinite until it is known) and the lock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gate {
+    pub ratio: f32,
+    pub contrast: f32,
+    pub dominance: f32,
+    pub jitter_ms: f32,
+    /// The period of the estimate, seconds.
+    pub period: f32,
+    pub locked: bool,
+}
+
 pub struct Tempo {
+    /// The gate of the last estimate that had a period; none after one that had not.
+    gate: Option<Gate>,
     /// The flux of the newest hops, for the moving average.
     recent: VecDeque<f32>,
     recent_sum: f32,
@@ -99,6 +115,7 @@ fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
 impl Tempo {
     pub fn new() -> Self {
         Self {
+            gate: None,
             recent: VecDeque::with_capacity(AVERAGE + 1),
             recent_sum: 0.0,
             curve: VecDeque::with_capacity(HISTORY + 1),
@@ -296,8 +313,14 @@ impl Tempo {
         }
     }
 
+    /// The gate of the newest estimate, if it found a period.
+    pub fn gate(&self) -> Option<Gate> {
+        self.gate
+    }
+
     /// No usable period: nothing is locked and nothing believed.
     fn unlocked_estimate(&mut self) -> Estimate {
+        self.gate = None;
         self.lock_run = 0;
         self.unlock_run = 0;
         self.locked = false;
@@ -365,6 +388,14 @@ impl Tempo {
         } else {
             self.lock_run = 0;
         }
+        self.gate = Some(Gate {
+            ratio,
+            contrast,
+            dominance,
+            jitter_ms: jitter,
+            period: c.period,
+            locked: self.locked,
+        });
         Estimate {
             period: c.period,
             next_beat,
@@ -478,6 +509,25 @@ mod tests {
         assert!(last.locked && last.confidence > 0.8, "{last:?}");
         assert!((last.period - 0.5).abs() < 0.015, "period {}", last.period);
         assert!(phase_error_ms(last, 0.5, first).abs() < 30.0, "{last:?}");
+    }
+
+    #[test]
+    fn the_gate_of_the_last_estimate_is_kept_for_the_log_and_silence_has_none() {
+        if !unit_binary() {
+            return;
+        }
+        let clicks = fed(30.0, |t| bumps(t, 0.5, 0.31, 40.0));
+        let gate = clicks.gate().expect("a gate after an estimate");
+        assert!(gate.locked, "{gate:?}");
+        assert!((gate.period - 0.5).abs() < 0.015, "{gate:?}");
+        assert!(
+            gate.ratio >= 0.5 && gate.contrast >= CONTRAST_LOCK,
+            "{gate:?}"
+        );
+        assert!(gate.dominance >= DOMINANCE_LOCK, "{gate:?}");
+        assert!(gate.jitter_ms < 40.0, "{gate:?}");
+        // Nothing to estimate from: no period, so no gate to look at.
+        assert!(fed(10.0, |_| 0.0).gate().is_none());
     }
 
     #[test]
