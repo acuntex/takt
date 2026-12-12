@@ -1250,13 +1250,29 @@ impl Stage {
                     None => scene.room(renderer, room, false, level, block, lights),
                 }
                 renderer.set_block(block);
+                // While the screen idles the cover crossfades in place: no slide, no scale.
+                let calm = renderer.idle_figure() > 0.0;
+                let idle = motion::idle_fade(ms);
                 if !entry.held_cover {
                     for old in leaving {
-                        old.scene.cover(renderer, old.cover(now), level);
+                        let pose = if calm {
+                            Pose {
+                                alpha: 1.0 - idle,
+                                ..Pose::REST
+                            }
+                        } else {
+                            old.cover(now)
+                        };
+                        old.scene.cover(renderer, pose, level);
                     }
                 }
                 let pose = if entry.held_cover {
                     Pose::REST
+                } else if calm {
+                    Pose {
+                        alpha: idle,
+                        ..Pose::REST
+                    }
                 } else {
                     motion::cover_in(ms)
                 };
