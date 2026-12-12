@@ -114,21 +114,64 @@ pub fn brand_room(width: u32, height: u32) -> Rgba {
     }
 }
 
-/// Black with the alpha of the mockup's vignette: clear in the middle, 0.25 at 55 % of the way to
-/// the edge, 0.7 at the edge, around a centre at 40 % / 45 %.
-pub fn vignette(width: u32, height: u32) -> Rgba {
+/// The alpha of the mockup's black vignette at a point of the screen (`u`, `v` from 0 to 1, from
+/// the top left): clear in the middle, 0.25 at 55 % of the way out, 0.7 in the corners. The room
+/// shader computes the same curve per pixel (`draw::ROOM`); this is the reference the tests read.
+#[cfg(test)]
+fn vignette_alpha(u: f32, v: f32) -> f32 {
+    let dx = (u - 0.4) / 0.8;
+    let dy = (v - 0.45) / 0.75;
+    let r = (dx * dx + dy * dy).sqrt().min(1.0);
+    if r < 0.55 {
+        0.25 * r / 0.55
+    } else {
+        0.25 + 0.45 * (r - 0.55) / 0.45
+    }
+}
+
+/// `small` stretched to `width` x `height` with a cubic (Catmull-Rom) fit instead of the GPU's
+/// bilinear one. A blurred 24 px picture spread over the whole screen then has no slope change
+/// every 80 px, which the eye reads as rings.
+pub fn smooth_upscale(small: &Rgba, width: u32, height: u32) -> Rgba {
+    // Four taps and weights for output position `o` of `size` outputs over `count` samples.
+    let taps = |o: u32, size: u32, count: u32| {
+        let s = (o as f32 + 0.5) * count as f32 / size as f32 - 0.5;
+        let (f, t) = (s.floor(), s - s.floor());
+        let (t2, t3) = (t * t, t * t * t);
+        let w = [
+            0.5 * (-t3 + 2.0 * t2 - t),
+            0.5 * (3.0 * t3 - 5.0 * t2 + 2.0),
+            0.5 * (-3.0 * t3 + 4.0 * t2 + t),
+            0.5 * (t3 - t2),
+        ];
+        let at = |k: i64| (f as i64 + k - 1).clamp(0, i64::from(count) - 1) as usize;
+        [0, 1, 2, 3].map(|k| (at(k), w[k as usize]))
+    };
+    // Horizontal pass over the few source rows, then a vertical one: 4 + 4 taps instead of 16.
+    let (sw, sh) = (small.width as usize, small.height as usize);
+    let mut wide = vec![0.0_f32; width as usize * sh * 4];
+    for x in 0..width {
+        let xs = taps(x, width, small.width);
+        for y in 0..sh {
+            for c in 0..4 {
+                wide[(y * width as usize + x as usize) * 4 + c] = xs
+                    .iter()
+                    .map(|&(i, w)| w * f32::from(small.data[(y * sw + i) * 4 + c]))
+                    .sum();
+            }
+        }
+    }
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
-        for x in 0..width {
-            let dx = ((x as f32 + 0.5) / width as f32 - 0.4) / 0.8;
-            let dy = ((y as f32 + 0.5) / height as f32 - 0.45) / 0.75;
-            let r = (dx * dx + dy * dy).sqrt().min(1.0);
-            let alpha = if r < 0.55 {
-                0.25 * r / 0.55
-            } else {
-                0.25 + 0.45 * (r - 0.55) / 0.45
-            };
-            data.extend([0, 0, 0, (alpha * 255.0).round() as u8]);
+        let ys = taps(y, height, small.height);
+        for x in 0..width as usize {
+            for c in 0..4 {
+                let sum: f32 = ys
+                    .iter()
+                    .map(|&(j, w)| w * wide[(j * width as usize + x) * 4 + c])
+                    .sum();
+                data.push(sum.round().clamp(0.0, 255.0) as u8);
+            }
         }
     }
     Rgba {
@@ -260,9 +303,55 @@ mod tests {
 
     #[test]
     fn the_vignette_is_clear_inside_and_dark_at_the_corner() {
-        let v = vignette(96, 54);
-        assert!(pixel(&v, 38, 24)[3] < 8);
-        assert!(pixel(&v, 95, 53)[3] > 150);
+        assert!(vignette_alpha(0.4, 0.45) < 0.01);
+        assert!(vignette_alpha(1.0, 1.0) > 0.6);
+        assert!(vignette_alpha(0.9, 0.5) > vignette_alpha(0.7, 0.5));
+    }
+
+    #[test]
+    fn a_smooth_upscale_keeps_the_size_the_corners_and_a_flat_colour() {
+        let small = Rgba {
+            width: 2,
+            height: 2,
+            data: vec![
+                10, 20, 30, 255, 200, 20, 30, 255, //
+                10, 20, 30, 255, 200, 20, 30, 255,
+            ],
+        };
+        let big = smooth_upscale(&small, 40, 20);
+        assert_eq!(
+            (big.width, big.height, big.data.len()),
+            (40, 20, 40 * 20 * 4)
+        );
+        assert!(pixel(&big, 0, 0)[0] <= 12);
+        assert!(pixel(&big, 39, 10)[0] >= 198);
+        let flat = Rgba {
+            width: 3,
+            height: 3,
+            data: [7, 8, 9, 255].repeat(9),
+        };
+        let big = smooth_upscale(&flat, 30, 30);
+        assert!(big.data.chunks(4).all(|p| p == [7, 8, 9, 255]));
+    }
+
+    #[test]
+    fn a_smooth_upscale_has_no_steps_across_a_dark_ramp() {
+        // 24 samples rising 12 levels in all: at 480 px every level must last about 40 px at most.
+        let small = Rgba {
+            width: 24,
+            height: 1,
+            data: (0..24)
+                .flat_map(|x| [11 + (x / 2) as u8, 13, 18, 255])
+                .collect(),
+        };
+        let big = smooth_upscale(&small, 480, 2);
+        let row: Vec<u8> = (0..480).map(|x| pixel(&big, x, 0)[0]).collect();
+        let longest = row
+            .chunk_by(|a, b| a == b)
+            .map(<[u8]>::len)
+            .max()
+            .unwrap_or(0);
+        assert!(longest <= 45, "{longest}");
     }
 
     #[test]
