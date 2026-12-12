@@ -288,16 +288,6 @@ pub fn triangle(width: u32, height: u32, color: [u8; 3]) -> Rgba {
     }
 }
 
-/// Up to two capital letters: the first letter or digit of the first two words of `artist`.
-pub fn initials(artist: &str) -> String {
-    artist
-        .split(|c: char| c.is_whitespace() || c == ',' || c == '&')
-        .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,19 +459,6 @@ mod tests {
         assert_eq!(pixel(&t, 2, 16)[3], 255);
         assert_eq!(pixel(&t, 30, 1)[3], 0);
         assert_eq!(pixel(&t, 2, 16)[..3], [255, 0, 0]);
-    }
-
-    #[test]
-    fn initials_of_two_words() {
-        assert_eq!(initials("Mara Vell"), "MV");
-        assert_eq!(initials("Okonkwo & The Tides"), "OT");
-        assert_eq!(initials("juno"), "J");
-    }
-
-    #[test]
-    fn initials_of_nothing_are_empty() {
-        assert_eq!(initials(""), "");
-        assert_eq!(initials("!!! ???"), "");
     }
 
     #[test]

@@ -125,8 +125,16 @@ const STEP_MS = 4000;
 const TRACKS = {
   cycle: [SCENARIOS.playing, { ...SCENARIOS.paused, state: "playing" }],
 };
-if (!SCENARIOS[mode] && mode !== "cycle" && mode !== "late" && mode !== "dies") {
-  console.error("scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late", "dies"].join(", "));
+if (
+  !SCENARIOS[mode] &&
+  mode !== "cycle" &&
+  mode !== "late" &&
+  mode !== "lateart" &&
+  mode !== "dies"
+) {
+  console.error(
+    "scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late", "lateart", "dies"].join(", ")
+  );
   process.exit(2);
 }
 const port = Number(process.argv[3] || 3927);
@@ -138,10 +146,17 @@ function current() {
   const elapsed = Date.now() - started;
   let track = SCENARIOS[mode] || SCENARIOS.playing;
   let revision = track.art ? 1 : 0;
-  if (mode === "cycle") {
+  if (mode === "cycle" || mode === "lateart") {
     const step = Math.floor(elapsed / STEP_MS);
     track = TRACKS.cycle[step % 2];
     revision = step + 1;
+    // lateart: the new title comes first, its art ART_DELAY_MS (default 400) later; no art
+    // at all with ART_DELAY_MS=never.
+    if (mode === "lateart" && step > 0) {
+      const delay =
+        process.env.ART_DELAY_MS === "never" ? Infinity : Number(process.env.ART_DELAY_MS || 400);
+      if (elapsed - step * STEP_MS < delay) revision = step;
+    }
   } else if (mode === "late") {
     revision = elapsed >= STEP_MS ? 1 : 0;
   }
