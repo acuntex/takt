@@ -773,12 +773,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if let Some(strip) = &gradient_art {
             draw_gradient_test(&renderer, strip);
         }
+        let drawn = started.elapsed();
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
             eprintln!("takt-app: first screen");
         }
-        if let Some(line) = frames.swapped(Instant::now(), started.elapsed()) {
+        if let Some(line) = frames.swapped(Instant::now(), drawn, started.elapsed()) {
             log_line(&line);
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
