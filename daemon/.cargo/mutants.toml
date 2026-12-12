@@ -29,4 +29,15 @@ exclude_re = [
   '^src/app\.rs:\d+:\d+: replace App::(run|run_connection|send_transport|push_external_volume|report_player_state) ',
   # One log line per stream event.
   '^src/app\.rs:\d+:\d+: replace App::log_stream_event with \(\)',
+  # (The pattern also covers the `epoch + 1 < oldest` line next to it, whose mutants the tests kill
+  # today.) `self.clear_epoch + 1` is only read when no clear is remembered, but a cursor is behind the
+  # epoch only after a clear, and a clear is always remembered (the bound is 16): never reached.
+  '^src/viz\.rs:\d+:\d+: replace \+ with [-*] in VizQueue::clear_since',
+  # `while clears.len() > CLEARS` with `<` never ends (it pops from an empty queue forever): the run
+  # reports a timeout, which is the only way to see it, and no test can pin an endless loop.
+  '^src/viz\.rs:\d+:\d+: replace > with < in VizQueue::clear$',
+  # `request()` ends in `..VisualizerConfig::default()`, and the pinned client's default is already 30
+  # frames a second, so deleting the explicit field changes nothing today; it pins the rate against a
+  # later change of that default, and `the_daemon_asks_the_server_for_30_frames_a_second` guards it.
+  '^src/viz\.rs:\d+:\d+: delete field rate_max from struct syncspin_client::VisualizerConfig expression in request',
 ]
