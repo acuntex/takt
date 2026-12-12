@@ -28,6 +28,7 @@ mod motion;
 mod onsets;
 mod palette;
 mod pixels;
+mod progress;
 mod react;
 #[cfg(test)]
 mod replay;
@@ -306,6 +307,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
+    let mut smoother = progress::Smoother::default();
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
     loop {
@@ -315,7 +317,22 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             screen.apply(event, started);
         }
         screen.tick(started);
-        let view = screen.view(started);
+        let mut view = screen.view(started);
+        // The line between updates: by time, with drift and jumps reconciled (see `progress`).
+        let line = smoother.frame(
+            started,
+            progress::Input {
+                target_ms: view.position_ms.map(|p| p as f64),
+                speed: view.speed,
+                playing: view.playing,
+                track: view.track,
+            },
+        );
+        if let (Some(_), Some(duration)) = (view.position_ms, view.duration_ms) {
+            view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
+            view.position_ms = Some(line.position_ms.max(0.0) as u64);
+        }
+        view.fill = line.alpha;
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
         let mut playing = Playing {
@@ -947,7 +964,7 @@ fn draw_scene(
     stage.draw(
         renderer,
         view.progress,
-        line * look.chrome,
+        (line * look.chrome, view.fill),
         now,
         block,
         &leaning,
