@@ -149,8 +149,11 @@ grid (minus the output delay) is 1.41, the estimator's 1.15 and the estimator's 
 period 0.82, so the estimator sits on the wrong strong point and Music Assistant's dating is not the
 cause. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as extra candidates (scored comb
 times contrast) made a 120 BPM track worse (locked 24 %, 46 % more than 100 ms off, on 4:3 and 3:2
-grids), so only the raw peak is used. Tempi above 140 BPM are folded and not claimed: the corpus has
-no long clip of 150 to 180 BPM.
+grids), so only the raw peak is used. Choosing among the four phases a quarter period apart by the
+contrast of the low band (the kick) was tried as well: it moved the 100 BPM track from 81 % to 74 %
+false lock but made a 120 BPM track much worse (false lock 10 % to 79 %, phase median 8 to 130 ms),
+so it was not adopted and the 100 BPM track stays a known false lock. Tempi above 140 BPM are folded
+and not claimed: the corpus has no long clip of 150 to 180 BPM.
 
 In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
 the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
