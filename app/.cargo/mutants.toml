@@ -56,4 +56,9 @@ exclude_re = [
   # `ms < RISE_MS` and `ms < LAND_MS` against `<=` in `phase`: the pieces meet at their borders (3.0 at
   # 375 ms and 8.0 at 1500 ms, exactly, in f32), so both sides give the same value there.
   '^src/intro\.rs:\d+:18: replace < with <= in phase',
+  # `(count - 1) as f32 + share` in `Engine::sway`: with `-` turned into `+`, or the `+` into `-`, the
+  # angle moves by a whole turn (2 pi) or is mirrored around a multiple of pi, and `cos` gives the same
+  # value for both; only f32 rounding (about 1e-7 degrees) differs.
+  '^src/react\.rs:\d+:28: replace - with \+ in Engine::sway',
+  '^src/react\.rs:\d+:40: replace \+ with - in Engine::sway',
 ]

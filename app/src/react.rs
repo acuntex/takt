@@ -51,6 +51,15 @@ impl Intensity {
             .find(|i| i.name() == name)
     }
 
+    /// How far the cover tilts at most, in degrees.
+    fn sway_deg(self) -> f32 {
+        match self {
+            Intensity::Off => 0.0,
+            Intensity::Subtle => 0.35,
+            Intensity::Lively => 0.75,
+        }
+    }
+
     fn gain(self) -> f32 {
         match self {
             Intensity::Off => 0.0,
@@ -79,6 +88,8 @@ pub struct Reaction {
     pub light_level: f32,
     /// How sure the engine is that beats arrive; the lamp shows it.
     pub lamp: f32,
+    /// The cover's tilt in degrees, positive clockwise: it rocks on the beats, side to side.
+    pub sway: f32,
 }
 
 impl Reaction {
@@ -94,6 +105,7 @@ impl Reaction {
         light_pos: 0.0,
         light_level: 0.0,
         lamp: 0.0,
+        sway: 0.0,
     };
 }
 
@@ -140,6 +152,9 @@ const RING_APART: Duration = Duration::from_millis(250);
 const BEATLESS: Duration = Duration::from_millis(1500);
 /// The beat effects glide down this long when the beats left or were cleared.
 const BEAT_RELEASE_MS: f32 = 600.0;
+/// The gap the sway assumes before it has seen two beats, and the longest one it believes.
+const SWING_GAP: Duration = Duration::from_millis(500);
+const SWING_GAP_MAX: Duration = Duration::from_millis(1500);
 /// A beat's nod is over by then.
 const NOD_OVER_MS: f32 = 700.0;
 
@@ -149,6 +164,8 @@ pub struct Engine {
     beats: Vec<Beat>,
     ring: Option<(Instant, f32)>,
     last_beat_seen: Option<Instant>,
+    /// The beats counted so far and the gap between the last two: the sway swings once per beat.
+    swing: (u32, Duration, Option<Instant>),
     loud_to: f32,
     bins_to: [f32; BANDS],
     light_to: (f32, f32),
@@ -180,6 +197,7 @@ impl Engine {
             beats: Vec::new(),
             ring: None,
             last_beat_seen: None,
+            swing: (0, SWING_GAP, None),
             loud_to: 0.0,
             bins_to: [0.0; BANDS],
             light_to: (0.0, 0.0),
@@ -341,7 +359,20 @@ impl Engine {
             light_pos,
             light_level: light_level * gain,
             lamp: lamp * gain,
+            sway: self.sway(now) * beat_ramp * self.settle.value(now),
         }
+    }
+
+    /// The cover's tilt in degrees before the availability ramp and the settle: -cos(pi x
+    /// (beats + the share of the way to the next one)), times the mode's amplitude. It is at an
+    /// extreme on every beat, the other side on the next, and level between them.
+    fn sway(&self, now: Instant) -> f32 {
+        let (count, gap, Some(last)) = self.swing else {
+            return 0.0;
+        };
+        let share = (ms_since(now, last) / (gap.as_secs_f32() * 1000.0)).min(1.0);
+        let swung = (count - 1) as f32 + share;
+        -self.intensity.sway_deg() * (std::f32::consts::PI * swung).cos()
     }
 
     /// Nothing plays: the targets go to zero (the followers release), beats that have not begun
@@ -427,6 +458,13 @@ impl Engine {
                 .ring
                 .is_none_or(|(since, _)| beat.at.saturating_duration_since(since) >= RING_APART);
             if apart {
+                if let Some(last) = self.swing.2 {
+                    let gap = beat.at.saturating_duration_since(last);
+                    if (RING_APART..=SWING_GAP_MAX).contains(&gap) {
+                        self.swing.1 = gap;
+                    }
+                }
+                self.swing = (self.swing.0 + 1, self.swing.1, Some(beat.at));
                 self.ring = Some((beat.at, if beat.downbeat { 1.0 } else { 0.7 }));
             }
         }
@@ -640,6 +678,111 @@ mod tests {
         );
         assert!(peaks[8] > 0.9, "after four counted beats: {}", peaks[8]);
         assert!(peaks[5] > peaks[4] && peaks[6] > peaks[5]);
+    }
+
+    /// Beats every 500 ms from 4.0 s on a lively engine that has been playing; the sway at each
+    /// of `times_ms`.
+    fn sway_at(intensity: Intensity, times_ms: &[u64]) -> Vec<f32> {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(intensity, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push((0..40).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut ms = 4_000;
+        let mut out = Vec::new();
+        for &want in times_ms {
+            let mut sway = 0.0;
+            while ms <= want {
+                sway = engine.step(at(t0, ms), true, false).sway;
+                ms += 5;
+            }
+            out.push(sway);
+        }
+        out
+    }
+
+    #[test]
+    fn the_cover_rocks_from_one_side_to_the_other_between_beats_once_the_beats_are_there() {
+        // The ramp reaches 1.0 on the 8th beat (at 7.5 s). From then on every beat is an
+        // extreme and the middle between two beats is level.
+        let s = sway_at(Intensity::Lively, &[8_000, 8_250, 8_500, 8_750, 9_000]);
+        assert!(
+            (s[0].abs() - 0.75).abs() < 0.02,
+            "an extreme on the beat: {}",
+            s[0]
+        );
+        assert!(s[1].abs() < 0.04, "level midway: {}", s[1]);
+        assert!(s[0] * s[2] < 0.0, "the next beat is the other side: {s:?}");
+        assert!((s[2].abs() - 0.75).abs() < 0.02);
+        assert!(
+            s[2] * s[4] < 0.0 && s[0] * s[4] > 0.0,
+            "and back again: {s:?}"
+        );
+    }
+
+    #[test]
+    fn the_sway_has_a_fixed_side_per_beat_and_the_share_moves_it_toward_the_next_one() {
+        // Beats every 500 ms from 4.0 s; at 8.0 s the ninth is counted (8 beats since the first), the
+        // ramp is full. The side is part of the look: the cover leans left on this beat.
+        let s = sway_at(Intensity::Lively, &[8_000, 8_125, 8_500, 8_625]);
+        let near = |got: f32, want: f32| (got - want).abs() < 0.01;
+        assert!(near(s[0], -0.75), "on the beat: {s:?}");
+        // A quarter of the way to the next beat: 0.75 cos(pi / 4), still on the same side.
+        assert!(near(s[1], -0.530_33), "a quarter on: {s:?}");
+        assert!(near(s[2], 0.75), "the next beat, the other side: {s:?}");
+        assert!(near(s[3], 0.530_33), "{s:?}");
+    }
+
+    #[test]
+    fn the_sway_is_half_as_wide_in_subtle_and_none_when_off() {
+        let lively = sway_at(Intensity::Lively, &[8_000])[0].abs();
+        let subtle = sway_at(Intensity::Subtle, &[8_000])[0].abs();
+        let off = sway_at(Intensity::Off, &[8_000])[0];
+        assert!((subtle - 0.35).abs() < 0.02, "{subtle}");
+        assert!((lively - 0.75).abs() < 0.02, "{lively}");
+        assert_eq!(off, 0.0);
+    }
+
+    #[test]
+    fn there_is_no_sway_before_the_beats_have_come_in_and_it_builds_over_four_beats() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        assert_eq!(
+            engine.step(at(t0, 4_010), true, false).sway,
+            0.0,
+            "no beats: no sway"
+        );
+        let s = sway_at(Intensity::Lively, &[5_500, 6_000, 6_500]);
+        // The 4th beat (5.5 s) is the one that enters: nothing yet; the 5th and on build 0.25 up.
+        assert!(s[0].abs() < 0.02, "{s:?}");
+        assert!(s[1].abs() > 0.1 && s[1].abs() < 0.25, "{s:?}");
+        assert!(s[2].abs() > s[1].abs(), "{s:?}");
+    }
+
+    #[test]
+    fn a_clear_lets_the_sway_go_softly_and_the_settle_takes_it_to_zero() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push((0..40).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut ms = 4_000;
+        while ms < 7_000 {
+            engine.step(at(t0, ms), true, false);
+            ms += 5;
+        }
+        let before = engine.step(at(t0, 7_000), true, false).sway;
+        engine.clear(at(t0, 7_000));
+        let after = engine.step(at(t0, 7_016), true, false).sway;
+        assert!(
+            after.abs() > 0.6 * before.abs(),
+            "no snap: {after} of {before}"
+        );
+        // A panel in front (moving = true) settles the cover.
+        let mut moving = 0.0;
+        for k in 0..200 {
+            moving = engine.step(at(t0, 7_016 + 10 * k), true, true).sway;
+        }
+        assert!(moving.abs() < 0.02, "{moving}");
     }
 
     #[test]
