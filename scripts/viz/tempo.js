@@ -16,6 +16,8 @@ const WINDOW_S = 8; // the onsets the estimate looks at
 const STEP_S = 0.25; // how often it is renewed
 const MIN_LAG = 0.3; // 200 BPM
 const MAX_LAG = 1.0; // 60 BPM
+const SIGMA = Number(process.env.TEMPO_SIGMA || 0.5); // the tempo prior's width, octaves
+const DEC = Number(process.env.TEMPO_DEC || 1); // hops averaged into one envelope value
 const RES = 0.01; // the grid of the autocorrelation, seconds
 
 // Where in the sink clock (ms) byte `b` of the PCM is handed to the player.
@@ -61,7 +63,7 @@ function estimate(onsets, now) {
   let sum = 0;
   let count = 0;
   for (let lag = Math.round(MIN_LAG / RES); lag <= Math.round(MAX_LAG / RES); lag++) {
-    const prior = Math.exp(-0.5 * (Math.log2((lag * RES) / 0.5) / 0.5) ** 2);
+    const prior = Math.exp(-0.5 * (Math.log2((lag * RES) / 0.5) / SIGMA) ** 2);
     const acc = (acf[lag] + 0.5 * acf[2 * lag]) * prior;
     sum += acc;
     count++;
@@ -229,13 +231,19 @@ function envelope(flux, bands, from, to) {
     if (q.length > 2 * half + 1) sum -= q.shift();
     out.push({ t: pts[k].t, s: Math.max(0, raw[k] - sum / q.length) });
   }
-  return out;
+  if (DEC <= 1) return out;
+  const dec = [];
+  for (let k = 0; k + DEC <= out.length; k += DEC) {
+    const grp = out.slice(k, k + DEC);
+    dec.push({ t: grp[DEC - 1].t, s: grp.reduce((x, e) => x + e.s, 0) / DEC });
+  }
+  return dec;
 }
 
 // Like series(), on a continuous envelope instead of peak-picked onsets.
 function fluxSeries(env, from, to, v) {
   const out = [];
-  const HOP_S = 512 / RATE;
+  const HOP_S = (DEC * 512) / RATE;
   const lagLo = Math.round(MIN_LAG / HOP_S);
   const lagHi = Math.round(MAX_LAG / HOP_S);
   let lo = 0;
@@ -244,7 +252,7 @@ function fluxSeries(env, from, to, v) {
     let hi = lo;
     while (env[hi] && env[hi].t <= t) hi++;
     const w = env.slice(lo, hi);
-    if (w.length < 400) continue;
+    if (w.length < 400 / DEC) continue;
     const x = Float64Array.from(w, (e) => e.s);
     const n = x.length;
     const acf = new Float64Array(2 * lagHi + 1);
@@ -255,7 +263,7 @@ function fluxSeries(env, from, to, v) {
     }
     let best = null;
     for (let lag = lagLo; lag <= lagHi; lag++) {
-      const prior = Math.exp(-0.5 * (Math.log2((lag * HOP_S) / 0.5) / 0.5) ** 2);
+      const prior = Math.exp(-0.5 * (Math.log2((lag * HOP_S) / 0.5) / SIGMA) ** 2);
       const acc = (acf[lag] + 0.5 * acf[2 * lag]) * prior;
       if (best === null || acc > best.acc) best = { lag, acc };
     }
@@ -266,6 +274,54 @@ function fluxSeries(env, from, to, v) {
     out.push({ t, period, offset: offset % period });
   }
   return out;
+}
+
+// MA beats thinned to the folded period: when the swing goes one side per folded beat, only every
+// k-th beat is a swing extreme; the parity that scores best is kept.
+function bestThinned(beats, k, scoreOf) {
+  if (k <= 1) return scoreOf(beats);
+  let best = null;
+  for (let j = 0; j < k; j++) {
+    const r = scoreOf(beats.filter((_, m) => m % k === j));
+    if (r && (best === null || r.median < best.median)) best = r;
+  }
+  return best;
+}
+
+// The stability gate, causal: the swing is ON at a step when the tracker's own period moved less
+// than 3 % and its own phase less than `maxMs` (standard deviation) over the last 10 s. Returns
+// the share of steps that are ON and, of those, the share whose phase is more than 60 ms off the
+// nearest Music Assistant beat (the false-on rate: what the user would see wrong).
+function gate(states, beats, k, maxMs) {
+  let on = 0;
+  let falseOn = 0;
+  let total = 0;
+  for (let i = 0; i < states.length; i++) {
+    const s = states[i];
+    total++;
+    const recent = states.filter((x) => x.t > s.t - 10 && x.t <= s.t);
+    if (recent.length < 30) continue;
+    const ps = recent.map((x) => x.period);
+    const stable = Math.max(...ps) / Math.min(...ps) < 1.03;
+    const drift = recent.map((x) => wrap(x.offset - s.offset, s.period) * 1000);
+    const jit = std(drift);
+    if (!stable || jit > maxMs) continue;
+    on++;
+    let nearest = beats[0];
+    for (const b of beats) if (Math.abs(b - s.t) < Math.abs(nearest - s.t)) nearest = b;
+    const err = Math.abs(wrap(nearest - s.offset, s.period)) * 1000;
+    // a beat of a thinned grid may sit half a folded period off; count every k-th parity
+    let best = err;
+    for (let j = 1; j < k; j++) {
+      const e2 = Math.abs(wrap(nearest + j * (s.period / k) - s.offset, s.period)) * 1000;
+      if (e2 < best) best = e2;
+    }
+    if (best > 60) falseOn++;
+  }
+  return {
+    on: total ? Math.round((100 * on) / total) : 0,
+    falseOn: on ? Math.round((100 * falseOn) / on) : 0,
+  };
 }
 
 function load(file, chunks) {
@@ -318,7 +374,9 @@ function run(dir, capped, uncapped, fluxFile) {
       .map((b, k) => b - beats[k])
       .filter((g) => g > 0.2 && g < 2);
     gaps.sort((a, b) => a - b);
-    const ref = fold(percentile(gaps, 0.5));
+    const rawRef = percentile(gaps, 0.5);
+    const ref = fold(rawRef);
+    const k = Math.max(1, Math.round(ref / rawRef));
     const start = track.start / 1000;
     for (const [name, which, v] of VARIANTS) {
       const inTrack = sets[which].filter((o) => o.t >= start && o.t < until / 1000);
@@ -347,12 +405,26 @@ function run(dir, capped, uncapped, fluxFile) {
         ["f: flux all, 16 s", ["low", "mid", "high"], 16],
       ]) {
         const env = envelope(flux, bands, start, until / 1000);
-        const r = score(fluxSeries(env, start, end, { win }), beats, ref, lowHits, start);
+        const states = fluxSeries(env, start, end, { win });
+        const r = bestThinned(beats, k, (b) => score(states, b, ref, lowHits, start));
         if (!r) continue;
+        const g25 = gate(states, beats, k, 25);
+        const g40 = gate(states, beats, k, 40);
         console.log(
-          [i + 1, name, r.exact, r.median, r.bias, r.w50, r.w100, r.lock, r.jitter, r.hit].join(
-            " | "
-          )
+          [
+            i + 1,
+            name,
+            r.exact,
+            r.median,
+            r.bias,
+            r.w50,
+            r.w100,
+            r.lock,
+            r.jitter,
+            r.hit,
+            `gate25 on ${g25.on} % false ${g25.falseOn} %`,
+            `gate40 on ${g40.on} % false ${g40.falseOn} %`,
+          ].join(" | ")
         );
       }
     }
@@ -368,4 +440,4 @@ if (require.main === module) {
   }
   run(process.argv[2], process.argv[3], process.argv[4], process.argv[5]);
 }
-module.exports = { estimate };
+module.exports = { estimate, fold, envelope, fluxSeries, score, loadFlux, byteTime, load };
