@@ -19,12 +19,17 @@ const SEEK_STEP_MS: u64 = 10_000;
 /// A seek never lands closer than this to the end.
 const END_MARGIN_MS: u64 = 1_000;
 
+/// The second row, left to right.
+const ROW: [Focus; 4] = [Focus::Prev, Focus::Play, Focus::Next, Focus::Settings];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Seek,
     Prev,
     Play,
     Next,
+    /// The Settings pill, right of Next on the second row.
+    Settings,
 }
 
 /// A control under the pointer; for the seek bar, how far along it the pointer is (0 to 1).
@@ -37,6 +42,9 @@ pub struct Hit {
 /// What the dock needs to know about playback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Playing {
+    /// A track is playing or paused: the transport controls and the bar work. Otherwise they are
+    /// inert and only the Settings pill can take the focus.
+    pub active: bool,
     pub playing: bool,
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
@@ -44,7 +52,7 @@ pub struct Playing {
 
 impl Playing {
     fn seekable(&self) -> bool {
-        self.position_ms.is_some() && self.duration_ms.is_some()
+        self.active && self.position_ms.is_some() && self.duration_ms.is_some()
     }
 }
 
@@ -54,6 +62,8 @@ pub enum Do {
     Nothing,
     Transport(Transport),
     SeekTo(u64),
+    /// OK on the Settings pill.
+    OpenSettings,
     /// Back with the dock closed: the app ends.
     Quit,
 }
@@ -71,6 +81,8 @@ pub struct Dock {
     last_input: Instant,
     seek: Option<Seek>,
     pressed: Option<Focus>,
+    /// The control on the second row the focus came from, for Down from the seek bar.
+    row: Focus,
 }
 
 impl Dock {
@@ -81,6 +93,25 @@ impl Dock {
             last_input: Instant::now(),
             seek: None,
             pressed: None,
+            row: Focus::Play,
+        }
+    }
+
+    /// Whether a control can take the focus or a click now.
+    fn reachable(focus: Focus, playing: &Playing) -> bool {
+        match focus {
+            Focus::Settings => true,
+            Focus::Seek => playing.seekable(),
+            _ => playing.active,
+        }
+    }
+
+    /// The control a raised dock starts on: Play, or the pill when nothing can be played.
+    fn home(playing: &Playing) -> Focus {
+        if playing.active {
+            Focus::Play
+        } else {
+            Focus::Settings
         }
     }
 
@@ -114,6 +145,21 @@ impl Dock {
         self.seek.map(|seek| seek.target)
     }
 
+    /// Keeps the focus on something that can take it: called every frame, so a control that goes
+    /// inert under the focus (the track stops) is left at once and an OK never lands on it.
+    pub fn sync(&mut self, playing: &Playing) {
+        if !self.visible {
+            return;
+        }
+        if self.focus == Focus::Seek && !playing.seekable() {
+            self.focus = Self::home(playing);
+        }
+        if !playing.active {
+            self.focus = Focus::Settings;
+            self.pressed = self.pressed.filter(|focus| *focus == Focus::Settings);
+        }
+    }
+
     pub fn key(&mut self, key: Key, playing: &Playing, now: Instant) -> Do {
         let dpad = matches!(
             key,
@@ -127,14 +173,18 @@ impl Dock {
                 return Do::Quit;
             }
             self.visible = true;
-            self.focus = Focus::Play;
+            self.focus = Self::home(playing);
             self.last_input = now;
             return Do::Nothing;
         }
         self.last_input = now;
         if self.focus == Focus::Seek && !playing.seekable() {
-            // The track lost its length under the focus: go on from the play button.
-            self.focus = Focus::Play;
+            // The track lost its length under the focus: go on from the second row.
+            self.focus = Self::home(playing);
+        }
+        if !playing.active && self.focus != Focus::Settings {
+            // The transport went inert under the focus: the pill is the only target left.
+            self.focus = Focus::Settings;
         }
         match key {
             Key::Back => {
@@ -143,14 +193,19 @@ impl Dock {
                 Do::Nothing
             }
             Key::Up => {
-                if playing.seekable() {
+                if playing.seekable() && self.focus != Focus::Seek {
+                    self.row = self.focus;
                     self.focus = Focus::Seek;
                 }
                 Do::Nothing
             }
             Key::Down => {
                 if self.focus == Focus::Seek {
-                    self.focus = Focus::Play;
+                    self.focus = if playing.active {
+                        self.row
+                    } else {
+                        Focus::Settings
+                    };
                 }
                 Do::Nothing
             }
@@ -158,18 +213,14 @@ impl Dock {
                 self.step(key == Key::Right, playing, now);
                 Do::Nothing
             }
-            Key::Left => {
-                self.focus = match self.focus {
-                    Focus::Next => Focus::Play,
-                    _ => Focus::Prev,
+            Key::Left | Key::Right if playing.active => {
+                let at = ROW.iter().position(|f| *f == self.focus).unwrap_or(1);
+                let to = if key == Key::Right {
+                    (at + 1).min(ROW.len() - 1)
+                } else {
+                    at.saturating_sub(1)
                 };
-                Do::Nothing
-            }
-            Key::Right => {
-                self.focus = match self.focus {
-                    Focus::Prev => Focus::Play,
-                    _ => Focus::Next,
-                };
+                self.focus = ROW[to];
                 Do::Nothing
             }
             Key::Ok => self.press(playing, now),
@@ -180,6 +231,8 @@ impl Dock {
     /// What OK does on the focused control.
     fn press(&mut self, playing: &Playing, now: Instant) -> Do {
         match self.focus {
+            Focus::Settings => Do::OpenSettings,
+            _ if !playing.active => Do::Nothing,
             Focus::Seek => self.send_now(now),
             Focus::Prev => Do::Transport(Transport::Prev),
             Focus::Next => Do::Transport(Transport::Next),
@@ -193,12 +246,10 @@ impl Dock {
         self.last_input = now;
         if !self.visible {
             self.visible = true;
-            self.focus = Focus::Play;
+            self.focus = Self::home(playing);
         }
-        if let Some(hit) = hit {
-            if hit.focus != Focus::Seek || playing.seekable() {
-                self.focus = hit.focus;
-            }
+        if let Some(hit) = hit.filter(|hit| Self::reachable(hit.focus, playing)) {
+            self.focus = hit.focus;
         }
     }
 
@@ -211,7 +262,7 @@ impl Dock {
             return;
         }
         self.last_input = now;
-        if let Some(hit) = hit.filter(|hit| hit.focus != Focus::Seek || playing.seekable()) {
+        if let Some(hit) = hit.filter(|hit| Self::reachable(hit.focus, playing)) {
             self.focus = hit.focus;
             self.pressed = Some(hit.focus);
         }
@@ -222,7 +273,9 @@ impl Dock {
     pub fn pointer_released(&mut self, hit: Option<Hit>, playing: &Playing, now: Instant) -> Do {
         let pressed = self.pressed.take();
         self.last_input = now;
-        let Some(hit) = hit.filter(|hit| self.visible && Some(hit.focus) == pressed) else {
+        let Some(hit) = hit.filter(|hit| {
+            self.visible && Some(hit.focus) == pressed && Self::reachable(hit.focus, playing)
+        }) else {
             return Do::Nothing;
         };
         if hit.focus != Focus::Seek {
@@ -305,6 +358,7 @@ mod tests {
 
     fn playing() -> Playing {
         Playing {
+            active: true,
             playing: true,
             position_ms: Some(60_000),
             duration_ms: Some(200_000),
@@ -372,6 +426,7 @@ mod tests {
     fn the_seek_bar_is_not_focused_by_the_pointer_without_a_length() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         let nothing = Playing {
+            active: true,
             playing: false,
             position_ms: None,
             duration_ms: None,
@@ -557,7 +612,174 @@ mod tests {
         dock.key(Key::Right, &playing(), now);
         assert_eq!(dock.focus(), Focus::Next);
         dock.key(Key::Right, &playing(), now);
-        assert_eq!(dock.focus(), Focus::Next);
+        assert_eq!(dock.focus(), Focus::Settings, "the pill is right of Next");
+        dock.key(Key::Right, &playing(), now);
+        assert_eq!(dock.focus(), Focus::Settings);
+    }
+
+    #[test]
+    fn down_from_the_bar_returns_to_the_control_the_focus_came_from() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.key(Key::Right, &playing(), now);
+        dock.key(Key::Right, &playing(), now);
+        assert_eq!(dock.focus(), Focus::Settings);
+        dock.key(Key::Up, &playing(), now);
+        assert_eq!(dock.focus(), Focus::Seek);
+        dock.key(Key::Down, &playing(), now);
+        assert_eq!(dock.focus(), Focus::Settings);
+    }
+
+    #[test]
+    fn ok_on_the_pill_opens_settings_and_a_click_on_it_too() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.key(Key::Right, &playing(), now);
+        dock.key(Key::Right, &playing(), now);
+        assert_eq!(dock.key(Key::Ok, &playing(), now), Do::OpenSettings);
+        let mut dock = Dock::new();
+        dock.pointer_moved(over(Focus::Play), &playing(), now);
+        assert_eq!(
+            click(&mut dock, over(Focus::Settings), &playing(), now),
+            Do::OpenSettings
+        );
+    }
+
+    fn inert() -> Playing {
+        Playing {
+            active: false,
+            playing: false,
+            position_ms: None,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn without_playback_the_dock_opens_on_the_pill_and_the_arrows_keep_it_there() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        assert_eq!(dock.key(Key::Down, &inert(), now), Do::Nothing);
+        assert!(dock.visible());
+        assert_eq!(dock.focus(), Focus::Settings);
+        for key in [Key::Left, Key::Right, Key::Up, Key::Down] {
+            dock.key(key, &inert(), now);
+            assert_eq!(dock.focus(), Focus::Settings, "{key:?}");
+        }
+        assert_eq!(dock.key(Key::Ok, &inert(), now), Do::OpenSettings);
+    }
+
+    #[test]
+    fn inert_transport_controls_ignore_the_pointer() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.pointer_moved(over(Focus::Play), &inert(), now);
+        assert_eq!(dock.focus(), Focus::Settings);
+        dock.pointer_pressed(over(Focus::Play), &inert(), now);
+        assert_eq!(dock.pressed(), None);
+        assert_eq!(
+            dock.pointer_released(over(Focus::Play), &inert(), now),
+            Do::Nothing
+        );
+    }
+
+    #[test]
+    fn the_pill_takes_a_press_even_when_the_transport_is_inert() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.pointer_pressed(over(Focus::Settings), &inert(), now);
+        assert_eq!(dock.pressed(), Some(Focus::Settings));
+        assert_eq!(
+            dock.pointer_released(over(Focus::Settings), &inert(), now),
+            Do::OpenSettings
+        );
+    }
+
+    #[test]
+    fn sync_only_leaves_the_seek_bar_when_it_lost_its_length() {
+        let live = Playing {
+            duration_ms: None,
+            ..playing()
+        };
+        for (focus, playing, expect) in [
+            (Focus::Seek, live, Focus::Play),
+            (Focus::Seek, self::playing(), Focus::Seek),
+            (Focus::Next, live, Focus::Next),
+        ] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            open(&mut dock, now);
+            dock.focus = focus;
+            dock.sync(&playing);
+            assert_eq!(dock.focus(), expect, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn sync_keeps_only_a_held_pill_when_the_transport_goes_inert() {
+        for (held, kept) in [
+            (Focus::Next, None),
+            (Focus::Settings, Some(Focus::Settings)),
+        ] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            open(&mut dock, now);
+            dock.pressed = Some(held);
+            dock.sync(&inert());
+            assert_eq!(dock.pressed(), kept, "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_leaves_the_seek_bar_only_when_it_lost_its_length() {
+        let live = Playing {
+            duration_ms: None,
+            ..playing()
+        };
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.focus = Focus::Next;
+        assert_eq!(
+            dock.key(Key::Ok, &live, now),
+            Do::Transport(Transport::Next),
+            "a stream without a length still skips"
+        );
+        dock.focus = Focus::Seek;
+        dock.key(Key::Left, &live, now);
+        assert_ne!(dock.focus(), Focus::Seek, "the bar is gone under the focus");
+    }
+
+    #[test]
+    fn pressing_a_transport_control_that_went_inert_does_nothing() {
+        for focus in [Focus::Prev, Focus::Play, Focus::Next, Focus::Seek] {
+            let (mut dock, now) = (Dock::new(), Instant::now());
+            dock.focus = focus;
+            assert_eq!(dock.press(&inert(), now), Do::Nothing, "{focus:?}");
+        }
+    }
+
+    #[test]
+    fn sync_moves_the_focus_off_a_control_that_went_inert_before_any_key() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        assert_eq!(dock.focus(), Focus::Play);
+        dock.sync(&inert());
+        assert_eq!(dock.focus(), Focus::Settings);
+        // An OK now is on the pill, which says so, not a surprise on a dimmed Play.
+        assert_eq!(dock.key(Key::Ok, &inert(), now), Do::OpenSettings);
+    }
+
+    #[test]
+    fn sync_leaves_an_active_dock_and_a_hidden_dock_alone() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        dock.sync(&inert());
+        assert!(!dock.visible());
+        open(&mut dock, now);
+        dock.sync(&playing());
+        assert_eq!(dock.focus(), Focus::Play);
+    }
+
+    #[test]
+    fn a_transport_that_goes_inert_moves_the_focus_to_the_pill() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        open(&mut dock, now);
+        dock.key(Key::Left, &inert(), ms(now, 10));
+        assert_eq!(dock.focus(), Focus::Settings);
     }
 
     #[test]
@@ -579,6 +801,7 @@ mod tests {
             Do::Transport(Transport::Pause)
         );
         let paused = Playing {
+            active: true,
             playing: false,
             ..playing()
         };
@@ -681,13 +904,14 @@ mod tests {
     fn without_a_track_the_seek_bar_is_out_of_reach() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         let nothing = Playing {
+            active: false,
             playing: false,
             position_ms: None,
             duration_ms: None,
         };
         dock.key(Key::Down, &nothing, now);
         dock.key(Key::Up, &nothing, now);
-        assert_eq!(dock.focus(), Focus::Play);
+        assert_eq!(dock.focus(), Focus::Settings);
         assert_eq!(dock.seek_target(), None);
     }
 
@@ -697,6 +921,7 @@ mod tests {
         open(&mut dock, now);
         dock.key(Key::Up, &playing(), now);
         let nothing = Playing {
+            active: false,
             playing: false,
             position_ms: None,
             duration_ms: None,
@@ -722,11 +947,12 @@ mod tests {
         open(&mut dock, now);
         dock.key(Key::Up, &playing(), now);
         let nothing = Playing {
+            active: false,
             playing: false,
             position_ms: None,
             duration_ms: None,
         };
         dock.key(Key::Up, &nothing, ms(now, 10));
-        assert_eq!(dock.focus(), Focus::Play);
+        assert_eq!(dock.focus(), Focus::Settings);
     }
 }

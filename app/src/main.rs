@@ -154,12 +154,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
         let playing = Playing {
+            active: track,
             playing: view.playing,
             position_ms: view.position_ms,
             duration_ms: view.duration_ms,
         };
         idle.update(started, view.playing);
-        if !track || idle.is_idle() {
+        if idle.is_idle() {
             dock.close();
         }
         if std::mem::replace(&mut last_track, view.track) != view.track {
@@ -192,14 +193,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::FocusLost => dock.close(),
                         event::Window::FocusGained => {}
                     },
-                    Some(event::Input::Motion { x, y }) if track => {
+                    Some(event::Input::Motion { x, y }) => {
                         dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
                     }
-                    Some(event::Input::Press { x, y }) if track => {
+                    Some(event::Input::Press { x, y }) => {
                         let hit = dock_draw::hit(x as f32, y as f32);
                         dock.pointer_pressed(hit, &playing, started);
                     }
-                    Some(event::Input::Release { x, y }) if track => {
+                    Some(event::Input::Release { x, y }) => {
                         let hit = dock_draw::hit(x as f32, y as f32);
                         if act_on(
                             dock.pointer_released(hit, &playing, started),
@@ -214,11 +215,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
                         control.press(key, started);
-                        let act = if track || key == event::Key::Back {
-                            dock.key(key, &playing, started)
-                        } else {
-                            Do::Nothing
-                        };
+                        let act = dock.key(key, &playing, started);
                         if act_on(act, &mut control, started) {
                             return Ok(());
                         }
@@ -230,6 +227,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             std::thread::sleep(HIDDEN_POLL);
             continue;
         }
+        dock.sync(&playing);
         if act_on(dock.tick(started), &mut control, started) {
             return Ok(());
         }
@@ -260,7 +258,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 std::thread::sleep(FRAME);
                 continue;
             };
-            if let Some(focus) = std::env::var("TAKT_DOCK").ok().filter(|_| track) {
+            if let Ok(focus) = std::env::var("TAKT_DOCK") {
                 show_dock_for_shot(&mut dock, &focus, &playing, started);
                 dock_amount = 1.0;
             }
@@ -380,6 +378,7 @@ fn act_on(act: Do, control: &mut Control, now: Instant) -> bool {
         Do::Transport(transport) => control.transport(transport, now),
         Do::SeekTo(position_ms) => control.seek(position_ms),
         Do::Quit => return true,
+        Do::OpenSettings => {}
     }
     false
 }
@@ -405,6 +404,7 @@ fn draw_dock(
         &Show {
             amount,
             now,
+            active: matches!(view.mode, Mode::Playing | Mode::Paused),
             focus: dock.focus(),
             pressed: dock.pressed(),
             playing: playing.playing,
@@ -418,11 +418,17 @@ fn draw_dock(
 
 /// Opens the dock with the focus on `focus` for a screenshot.
 fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Instant) {
+    // A stray pointer event at start may have raised it already: start from a hidden dock.
+    dock.close();
     use event::Key;
     dock.key(Key::Down, playing, now);
     match focus {
         "prev" => dock.key(Key::Left, playing, now),
         "next" => dock.key(Key::Right, playing, now),
+        "settings" => {
+            dock.key(Key::Right, playing, now);
+            dock.key(Key::Right, playing, now)
+        }
         "seek" => dock.key(Key::Up, playing, now),
         _ => Do::Nothing,
     };
