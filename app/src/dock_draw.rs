@@ -105,6 +105,9 @@ pub fn hit(x: f32, y: f32) -> Option<Hit> {
     None
 }
 
+/// How long one spreading ring of a pending command takes, in milliseconds.
+const PULSE_MS: u128 = 900;
+
 /// What the drawing needs from the app each frame.
 pub struct Show<'a> {
     /// 0 hidden, 1 fully shown; the slide and the fade follow it.
@@ -116,6 +119,8 @@ pub struct Show<'a> {
     pub focus: Focus,
     /// The control the button is held down on.
     pub pressed: Option<Focus>,
+    /// A command sent from this control, not yet seen in the status, and since when.
+    pub pending: Option<(Focus, Instant)>,
     pub playing: bool,
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
@@ -329,10 +334,31 @@ impl DockArt {
             ),
             (Focus::Next, l.next, &self.next, false),
         ];
-        for (i, (_, rect, icon, big)) in buttons.into_iter().enumerate() {
+        for (i, (control, rect, icon, big)) in buttons.into_iter().enumerate() {
             let focused = self.focused[i + 1].value(now);
             let held = self.pressed[i].value(now);
             let rect = at(rect);
+            // A sent command waits for the daemon: a ring spreads from the control and fades.
+            if let Some((_, since)) = show
+                .pending
+                .filter(|(focus, _)| *focus == control && show.active)
+            {
+                let phase = (now.saturating_duration_since(since).as_millis() % PULSE_MS) as f32
+                    / PULSE_MS as f32;
+                let ring = if big {
+                    &self.big_ring
+                } else {
+                    &self.small_ring
+                };
+                let grow = 1.0 + 0.3 * phase;
+                let spread = Rect {
+                    x: rect.x - rect.w * (grow - 1.0) / 2.0,
+                    y: rect.y - rect.h * (grow - 1.0) / 2.0,
+                    w: rect.w * grow,
+                    h: rect.h * grow,
+                };
+                renderer.draw(ring, spread, tint(p.text, 0.6 * (1.0 - phase)));
+            }
             let live = if show.active { 1.0 } else { INERT };
             let (disc, ring) = if big {
                 (&self.big, &self.big_ring)
