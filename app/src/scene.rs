@@ -3,6 +3,7 @@
 //! Layout and numbers are the mockup's: cover 600 px at (150, 190), text column from x = 870,
 //! 954 px wide, bottom-aligned at y = 710, progress line at y = 748.
 
+use crate::anim::{Curve, Tween};
 use crate::art;
 use std::time::Instant;
 
@@ -32,6 +33,10 @@ const PROGRESS: Rect = Rect {
 /// What a paused cover and the room behind it give up.
 const PAUSED_COVER: f32 = 0.62;
 const PAUSED_DIM: f32 = 0.22;
+/// The ranges the retarget rule measures against: playing to paused is a full move (700 ms and
+/// 1400 ms), and the larger offline move takes the same time.
+const COVER_SPAN: f32 = 1.0 - PAUSED_COVER;
+const DIM_SPAN: f32 = PAUSED_DIM;
 /// The same for a lost link; the danger colour is used nowhere else.
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
@@ -58,6 +63,21 @@ struct Brand {
     identity_dot: Part,
     neon: bool,
     dots: Option<(Texture, [Rect; 3])>,
+}
+
+/// How much the cover shows and how far the screen is dimmed: eased between states, so a pause, an
+/// outage or a return never jumps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+    pub cover: f32,
+    pub dim: f32,
+}
+
+impl Level {
+    pub const PLAYING: Level = Level {
+        cover: 1.0,
+        dim: 0.0,
+    };
 }
 
 pub struct Scene {
@@ -423,7 +443,7 @@ impl Scene {
 
     /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
     /// without it the room is laid over what is there at `alpha`.
-    pub fn room(&self, renderer: &Renderer, alpha: f32, base: bool) {
+    pub fn room(&self, renderer: &Renderer, alpha: f32, base: bool, level: Level) {
         let full = Rect {
             x: 0.0,
             y: 0.0,
@@ -445,35 +465,39 @@ impl Scene {
         if let Some(vignette) = &self.vignette {
             renderer.draw(vignette, full, [1.0, 1.0, 1.0, alpha]);
         }
-        if self.paused {
-            renderer.fill(full, [0.0, 0.0, 0.0, PAUSED_DIM * alpha]);
-        }
-        if self.offline {
-            renderer.fill(full, [0.0, 0.0, 0.0, OFFLINE_DIM * alpha]);
+        if level.dim > 0.0 {
+            renderer.fill(full, [0.0, 0.0, 0.0, level.dim * alpha]);
         }
     }
 
-    fn cover_alpha(&self) -> f32 {
+    /// Where the cover and the dimmer are heading for this scene's state.
+    fn level(&self) -> Level {
         if self.offline {
-            OFFLINE_COVER
+            Level {
+                cover: OFFLINE_COVER,
+                dim: OFFLINE_DIM,
+            }
         } else if self.paused {
-            PAUSED_COVER
+            Level {
+                cover: PAUSED_COVER,
+                dim: PAUSED_DIM,
+            }
         } else {
-            1.0
+            Level::PLAYING
         }
     }
 
-    pub fn shadow(&self, renderer: &Renderer) {
+    pub fn shadow(&self, renderer: &Renderer, level: Level) {
         if let Some(shadow) = &self.shadow {
-            let tint = [1.0, 1.0, 1.0, self.cover_alpha()];
+            let tint = [1.0, 1.0, 1.0, level.cover];
             renderer.draw(&shadow.texture, shadow.rect, tint);
         }
     }
 
     /// The cover and what is drawn on a sleeve, moved and scaled as one about the cover's centre.
-    pub fn cover(&self, renderer: &Renderer, pose: Pose) {
+    pub fn cover(&self, renderer: &Renderer, pose: Pose, level: Level) {
         let pivot = (COVER_X + COVER / 2.0, COVER_Y + COVER / 2.0);
-        let alpha = self.cover_alpha() * pose.alpha;
+        let alpha = level.cover * pose.alpha;
         if alpha <= 0.0 {
             return;
         }
@@ -550,10 +574,23 @@ struct Entry {
 }
 
 /// The scene on screen and, during a change, the one leaving it.
-#[derive(Default)]
 pub struct Stage {
     shown: Option<Entry>,
     leaving: Option<Scene>,
+    cover: Tween,
+    dim: Tween,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            shown: None,
+            leaving: None,
+            cover: Tween::new(1.0, COVER_SPAN, now),
+            dim: Tween::new(0.0, DIM_SPAN, now),
+        }
+    }
 }
 
 impl Stage {
@@ -584,6 +621,9 @@ impl Stage {
             }
         }
         let old = self.shown.take();
+        if old.is_none() {
+            self.seed(&scene, now);
+        }
         let kind = motion::kind(old.as_ref().map(|e| e.id), id);
         // A change while another one runs drops the older leaving scene.
         self.leaving = match kind {
@@ -606,10 +646,33 @@ impl Stage {
 
     /// Drops the leaving scene once the transition is over.
     pub fn advance(&mut self, now: Instant) {
+        // The cover and the dimmer ease toward the shown state: 700 ms and 1400 ms.
+        let aim = self
+            .shown
+            .as_ref()
+            .map_or(Level::PLAYING, |e| e.scene.level());
+        self.cover.set(now, aim.cover, 700.0, Curve::InOut);
+        self.dim.set(now, aim.dim, 1400.0, Curve::InOut);
         if let Some(entry) = &self.shown {
             if Self::elapsed(entry, now) >= motion::DONE_MS {
                 self.leaving = None;
             }
+        }
+    }
+
+    /// The first screen starts at its own level: an app opened on a paused or offline daemon does
+    /// not first show a bright cover that then dims.
+    fn seed(&mut self, scene: &Scene, now: Instant) {
+        let aim = scene.level();
+        self.cover = Tween::new(aim.cover, COVER_SPAN, now);
+        self.dim = Tween::new(aim.dim, DIM_SPAN, now);
+    }
+
+    /// The cover and dimmer as they are now.
+    pub fn level(&self, now: Instant) -> Level {
+        Level {
+            cover: self.cover.value(now),
+            dim: self.dim.value(now),
         }
     }
 
@@ -634,36 +697,37 @@ impl Stage {
         let Some(entry) = &self.shown else { return };
         let ms = Self::elapsed(entry, now);
         let scene = &entry.scene;
+        let level = self.level(now);
         let rest = [Pose::REST; 4];
         match (&self.leaving, entry.kind) {
             (Some(old), Kind::Slide) => {
-                old.room(renderer, 1.0, true);
-                scene.room(renderer, motion::room_alpha(ms), false);
+                old.room(renderer, 1.0, true, level);
+                scene.room(renderer, motion::room_alpha(ms), false, level);
                 renderer.set_block(block);
-                scene.shadow(renderer);
-                old.cover(renderer, motion::cover_out(ms));
-                scene.cover(renderer, motion::cover_in(ms));
+                scene.shadow(renderer, level);
+                old.cover(renderer, motion::cover_out(ms), level);
+                scene.cover(renderer, motion::cover_in(ms), level);
                 old.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_out(g, ms)));
                 scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
             }
             (Some(old), Kind::Fade) => {
-                old.room(renderer, 1.0, true);
-                scene.room(renderer, motion::room_alpha(ms), false);
+                old.room(renderer, 1.0, true, level);
+                scene.room(renderer, motion::room_alpha(ms), false, level);
                 renderer.set_block(block);
-                scene.shadow(renderer);
+                scene.shadow(renderer, level);
                 let fade = |alpha| Pose {
                     alpha,
                     ..Pose::REST
                 };
-                old.cover(renderer, fade(motion::cover_fade_out(ms)));
-                scene.cover(renderer, fade(motion::cover_fade_in(ms)));
+                old.cover(renderer, fade(motion::cover_fade_out(ms)), level);
+                scene.cover(renderer, fade(motion::cover_fade_in(ms)), level);
                 scene.texts(renderer, &rest);
             }
             _ => {
-                scene.room(renderer, 1.0, true);
+                scene.room(renderer, 1.0, true, level);
                 renderer.set_block(block);
-                scene.shadow(renderer);
-                scene.cover(renderer, Pose::REST);
+                scene.shadow(renderer, level);
+                scene.cover(renderer, Pose::REST, level);
                 scene.texts(renderer, &rest);
             }
         }
@@ -672,5 +736,90 @@ impl Stage {
         renderer.set_block(block);
         scene.brand_column(renderer, ms);
         renderer.set_block(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn stage_showing(paused: bool, offline: bool, now: Instant) -> Stage {
+        let mut scene = Scene::empty([10, 10, 10]);
+        scene.paused = paused;
+        scene.offline = offline;
+        Stage {
+            shown: Some(Entry {
+                revision: 1,
+                id: Shown {
+                    playing: true,
+                    track: 1,
+                    cover_id: 1,
+                },
+                scene,
+                since: now,
+                kind: Kind::Cut,
+            }),
+            ..Stage::default()
+        }
+    }
+
+    #[test]
+    fn pausing_eases_the_cover_and_the_dimmer_instead_of_jumping() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = stage_showing(true, false, t0);
+        stage.advance(t0);
+        assert_eq!(
+            stage.level(t0),
+            Level::PLAYING,
+            "nothing jumps at the instant"
+        );
+        // Playing to paused takes the full 700 ms and 1400 ms.
+        assert!(stage.level(ms(650)).cover > PAUSED_COVER + 0.001);
+        assert!(stage.level(ms(1300)).dim < PAUSED_DIM - 0.001);
+        let mid = stage.level(ms(350));
+        assert!(mid.cover < 1.0 && mid.cover > PAUSED_COVER, "{mid:?}");
+        assert!(mid.dim > 0.0 && mid.dim < PAUSED_DIM, "{mid:?}");
+        let end = stage.level(ms(1400));
+        assert!((end.cover - PAUSED_COVER).abs() < 1e-4 && (end.dim - PAUSED_DIM).abs() < 1e-4);
+    }
+
+    #[test]
+    fn playing_again_midway_returns_from_where_it_is() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut stage = stage_showing(true, false, t0);
+        stage.advance(t0);
+        let before = stage.level(ms(300));
+        if let Some(e) = &mut stage.shown {
+            e.scene.paused = false;
+        }
+        stage.advance(ms(300));
+        let after = stage.level(ms(300));
+        assert_eq!(before, after, "no snap on the change of mind");
+        assert!(stage.level(ms(900)).cover > after.cover);
+    }
+
+    #[test]
+    fn offline_goes_further_than_paused() {
+        let t0 = Instant::now();
+        let mut stage = stage_showing(false, true, t0);
+        stage.advance(t0);
+        let end = stage.level(t0 + Duration::from_secs(2));
+        assert!((end.cover - OFFLINE_COVER).abs() < 1e-4);
+        assert!((end.dim - OFFLINE_DIM).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_first_screen_starts_at_its_own_level() {
+        let t0 = Instant::now();
+        let mut stage = Stage::default();
+        let mut scene = Scene::empty([10, 10, 10]);
+        scene.paused = true;
+        stage.seed(&scene, t0);
+        let level = stage.level(t0);
+        assert!((level.cover - PAUSED_COVER).abs() < 1e-4);
+        assert!((level.dim - PAUSED_DIM).abs() < 1e-4);
     }
 }
