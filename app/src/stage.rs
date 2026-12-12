@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use crate::draw::{Block, Rect};
-use crate::react::Reaction;
+use crate::react::{Reaction, BANDS};
 
 /// Where the glow sits: the middle of the cover (the mockup's glow circle is centred on it).
 const CENTRE: (f32, f32) = (450.0, 490.0);
@@ -29,6 +29,12 @@ pub struct Lights {
     pub light: [f32; 4],
     pub light_colour: [f32; 3],
     pub lift: f32,
+    /// The spectrum's bands, low at the floor to high at the ceiling, each 0 to 1, how strongly
+    /// the bands lie over the room, and the colour of the highest band (the lowest is
+    /// `glow_colour`, the ones between mix the two).
+    pub bands: [f32; BANDS],
+    pub bands_alpha: f32,
+    pub bands_high: [f32; 3],
 }
 
 impl Lights {
@@ -38,6 +44,9 @@ impl Lights {
         light: [0.0; 4],
         light_colour: [0.0; 3],
         lift: 0.0,
+        bands: [0.0; BANDS],
+        bands_alpha: 0.0,
+        bands_high: [0.0; 3],
     };
 }
 
@@ -75,6 +84,9 @@ pub fn lights(react: &Reaction, pri: [f32; 3], acc: [f32; 3], block: Option<Bloc
         light: place(dy, REACH * glow_scale * LIGHT_REACH, light_alpha * react.on),
         light_colour: [0, 1, 2].map(|i| pri[i] + (acc[i] - pri[i]) * mix),
         lift: lift(react.glow, react.gate) * react.on,
+        bands: std::array::from_fn(|i| band(i, react.bands[i])),
+        bands_alpha: bands_alpha(react.gate, react.lively) * react.on,
+        bands_high: acc,
     }
 }
 
@@ -176,6 +188,8 @@ mod tests {
         assert!(near(lights.light[3], 0.36));
         assert_eq!(lights.light_colour, PRI, "the lowest tone is the primary");
         assert!(near(lights.lift, 0.04));
+        assert!(near(lights.bands_alpha, 0.55));
+        assert_eq!(lights.bands_high, ACC);
         let high = Reaction {
             light_pos: 1.0,
             ..loud()
@@ -195,6 +209,24 @@ mod tests {
         let half = lights(&half, PRI, ACC, None);
         assert!(near(half.glow[3], 0.23) && near(half.lift, 0.02));
         assert!(near(half.light[3], 0.18));
+        assert!(near(half.bands_alpha, 0.55 * 0.5));
+    }
+
+    #[test]
+    fn the_bands_follow_the_spectrum_and_the_middle_ones_are_softer() {
+        let mut react = loud();
+        react.bands = [1.0; BANDS];
+        let bands = lights(&react, PRI, ACC, None).bands;
+        assert!(near(bands[0], 1.0) && near(bands[15], 1.0));
+        assert!(near(bands[7], 0.6));
+        react.bands[3] = 0.25;
+        assert!(near(lights(&react, PRI, ACC, None).bands[3], 0.25));
+        let calm = Reaction {
+            lively: false,
+            gate: 0.5,
+            ..react
+        };
+        assert!(near(lights(&calm, PRI, ACC, None).bands_alpha, 0.32 * 0.7));
     }
 
     #[test]
