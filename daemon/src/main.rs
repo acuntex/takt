@@ -6,6 +6,8 @@ mod discovery;
 mod foreground;
 mod http;
 mod luna;
+#[allow(dead_code)] // the sink uses it from the next layer
+mod onset;
 mod pulse;
 #[allow(dead_code)]
 mod sink;
