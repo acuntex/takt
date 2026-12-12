@@ -43,6 +43,21 @@ Everything here runs on the host; nothing touches the TV.
   onsets without the audio: a corpus of these is small enough to keep and holds no copyrighted
   material. Keep it outside the repository.
 
+## Dating the daemon's onsets
+
+The daemon detects onsets in the audio it plays (`daemon/src/onset.rs`). On a recorded click track
+(its `pcm.raw`, the part that is the click track) an ignored test dates the detector against the
+clicks themselves:
+
+```sh
+cd daemon && TAKT_CLICK_PCM=<dir>/pcm.raw TAKT_CLICK_FROM=<s> TAKT_CLICK_SECS=<s> \
+  cargo test --locked --release click_track_dating -- --ignored --nocapture
+```
+
+On the 2.10 release candidate it reads +2 ms median (-1 to +8 ms between the 10th and 90th
+percentile) with every click matched, so the detector adds no lead of its own. What stays unmeasured
+on the host is `LEAD`, the player's own cushion before a chunk is heard: that needs the TV.
+
 ## Replay
 
 `cargo test` in `app/` replays synthetic music, click, fade, pause and clear streams through the
