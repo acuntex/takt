@@ -53,4 +53,7 @@ exclude_re = [
   # `ms < 35.0` against `<=` in `pop`: at exactly 35 ms the rise and the fall both give `peak`, so the
   # curve is continuous there.
   '^src/figure\.rs:\d+:18: replace < with <= in pop',
+  # `ms < RISE_MS` and `ms < LAND_MS` against `<=` in `phase`: the pieces meet at their borders (3.0 at
+  # 375 ms and 8.0 at 1500 ms, exactly, in f32), so both sides give the same value there.
+  '^src/intro\.rs:\d+:18: replace < with <= in phase',
 ]
