@@ -273,4 +273,67 @@ mod tests {
         let addr = serve_once(b"HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\nshort".to_vec());
         assert!(get(&addr, "/x", Duration::from_secs(2)).is_err());
     }
+
+    /// A head of exactly `total` bytes: a status line, one padding header and the blank line.
+    fn head_of(total: usize) -> Vec<u8> {
+        let mut head = b"HTTP/1.0 200 OK\r\nx-pad: ".to_vec();
+        let tail = b"\r\n\r\n";
+        head.resize(total - tail.len(), b'a');
+        head.extend_from_slice(tail);
+        assert_eq!(head.len(), total);
+        head
+    }
+
+    #[test]
+    fn a_head_may_be_16_kib_and_not_a_byte_more() {
+        assert!(read_head(&mut &head_of(MAX_HEAD)[..]).is_ok());
+        assert!(read_head(&mut &head_of(MAX_HEAD + 1)[..]).is_err());
+    }
+
+    #[test]
+    fn many_short_headers_add_up_to_too_much() {
+        let mut raw = b"HTTP/1.0 200 OK\r\n".to_vec();
+        for _ in 0..1000 {
+            raw.extend_from_slice(b"x-n: 0123456789012345678901234567890\r\n");
+        }
+        raw.extend_from_slice(b"\r\n");
+        assert!(raw.len() > MAX_HEAD);
+        assert!(read_head(&mut &raw[..]).is_err());
+    }
+
+    #[test]
+    fn a_head_that_ends_before_its_blank_line_is_an_error() {
+        assert!(read_head(&mut &b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n"[..]).is_err());
+        assert!(read_head(&mut &b"HTTP/1.0 200 OK\r\n"[..]).is_err());
+    }
+
+    #[test]
+    fn a_status_line_needs_both_the_protocol_and_a_number() {
+        assert!(
+            read_head(&mut &b"HTTP/1.0 abc OK\r\n\r\n"[..]).is_err(),
+            "no number"
+        );
+        assert!(
+            read_head(&mut &b"HTTP/1.0\r\n\r\n"[..]).is_err(),
+            "no status at all"
+        );
+        assert!(
+            read_head(&mut &b"FOO/1.0 200 OK\r\n\r\n"[..]).is_err(),
+            "not HTTP"
+        );
+        assert_eq!(
+            read_head(&mut &b"HTTP/1.1 404 Not Found\r\n\r\n"[..])
+                .unwrap()
+                .status,
+            404
+        );
+    }
+
+    #[test]
+    fn a_body_may_be_exactly_the_cap_and_not_a_byte_more() {
+        let mut response = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+        response.resize(response.len() + MAX_BODY, 0);
+        let (_, body) = get(&serve_once(response), "/x", Duration::from_secs(10)).unwrap();
+        assert_eq!(body.len(), MAX_BODY);
+    }
 }

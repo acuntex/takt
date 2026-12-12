@@ -162,4 +162,84 @@ mod tests {
         assert!(wrap_lines("", 400, &|s| width(100, s)).is_empty());
         assert!(wrap_lines("   ", 400, &|s| width(100, s)).is_empty());
     }
+
+    /// Ten per character, so a width of 30 holds three.
+    fn ten(text: &str) -> i32 {
+        text.chars().count() as i32 * 10
+    }
+
+    #[test]
+    fn a_long_word_is_cut_at_exactly_the_line_width() {
+        assert_eq!(wrap_lines("abcdefgh", 30, &ten), ["abc", "def", "gh"]);
+        assert_eq!(wrap_lines("abcdef", 30, &ten), ["abc", "def"]);
+        assert_eq!(
+            wrap_lines("xx abcdefg", 30, &ten),
+            ["xx", "abc", "def", "g"]
+        );
+    }
+
+    #[test]
+    fn a_character_wider_than_the_line_still_gets_a_line_of_its_own() {
+        assert_eq!(wrap_lines("ab", 5, &ten), ["a", "b"]);
+    }
+
+    #[test]
+    fn ellipsize_keeps_the_longest_start_that_fits_with_the_dots() {
+        // "abcd…" is five characters wide: 50.
+        assert_eq!(ellipsize("abcdefghij", 50, &ten), "abcd…");
+        assert_eq!(ellipsize("abcdefghij", 60, &ten), "abcde…");
+        assert_eq!(
+            ellipsize("abcdefghij", 100, &ten),
+            "abcdefghij",
+            "it fits whole"
+        );
+        assert_eq!(ellipsize("abcdefghij", 10, &ten), "…");
+        assert_eq!(
+            ellipsize("abcd efgh", 60, &ten),
+            "abcd…",
+            "no space before the dots"
+        );
+    }
+
+    #[test]
+    fn fit_takes_the_first_size_whose_lines_are_tall_enough_to_fit() {
+        // One line of 100 at line height 1.0 is exactly 100 tall: it fits a box of 100, not of 99.
+        let w = |size: i32, text: &str| text.chars().count() as i32 * size / 10;
+        let fits = fit("abc", &[100, 50], 1000, 100, 1.0, &w);
+        assert_eq!((fits.size, fits.lines.len()), (100, 1));
+        let shrunk = fit("abc", &[100, 50], 1000, 99, 1.0, &w);
+        assert_eq!((shrunk.size, shrunk.lines.len()), (50, 1));
+        // The line height scales it: at 2.0 one line of 50 is 100 tall, at 0.5 only 25.
+        let tall = fit("abc", &[50], 1000, 100, 2.0, &w);
+        assert_eq!((tall.size, tall.lines.len()), (50, 1));
+        let spread = fit("aaaa bbbb", &[50], 40, 100, 2.0, &w);
+        assert_eq!(
+            spread.lines.len(),
+            1,
+            "two lines of 100 do not fit 100: one line is kept"
+        );
+        let tight = fit("aaaa bbbb", &[50], 40, 60, 0.5, &w);
+        assert_eq!(tight.lines, ["aaaa", "bbbb"], "two lines of 25 fit 60");
+        let two = fit("aaaa bbbb", &[50], 40, 100, 1.0, &w);
+        assert_eq!(two.lines, ["aaaa", "bbbb"]);
+    }
+
+    #[test]
+    fn when_nothing_fits_the_last_kept_line_carries_the_ellipsis() {
+        let w = |size: i32, text: &str| text.chars().count() as i32 * size / 10;
+        // At size 50 a character is 5 wide, so a line of 20 holds four.
+        // Height 100 holds two lines of 50 at line height 1.0.
+        let cut = fit("aaaa bbbb cccc dddd", &[50], 20, 100, 1.0, &w);
+        assert_eq!(cut.size, 50);
+        assert_eq!(cut.lines.len(), 2);
+        assert_eq!(cut.lines[0], "aaaa");
+        assert!(
+            cut.lines[1].ends_with('…') && cut.lines[1].starts_with("bbb"),
+            "{:?}",
+            cut.lines
+        );
+        // Exactly as many lines as fit: nothing is ellipsized.
+        let exact = fit("aaaa bbbb", &[50], 20, 100, 1.0, &w);
+        assert_eq!(exact.lines, ["aaaa", "bbbb"]);
+    }
 }

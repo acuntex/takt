@@ -181,4 +181,91 @@ mod tests {
         let bright = colors(Some([30, 10, 40]), None, None, Some([255, 255, 255]));
         assert_eq!(Palette::resolve(Some(&bright)).text, [255, 255, 255]);
     }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.001
+    }
+
+    #[test]
+    fn luminance_follows_the_wcag_formula() {
+        assert!(near(luminance(WHITE), 1.0));
+        assert!(near(luminance(BLACK), 0.0));
+        assert!(near(luminance([255, 0, 0]), 0.2126));
+        assert!(near(luminance([0, 255, 0]), 0.7152));
+        assert!(near(luminance([0, 0, 255]), 0.0722));
+        assert!(near(luminance([128, 128, 128]), 0.2159));
+        // Below the knee of the transfer curve the value is linear: 5 / 255 / 12.92.
+        assert!(near(luminance([5, 5, 5]), 0.00152));
+    }
+
+    #[test]
+    fn contrast_is_the_wcag_ratio_in_either_order() {
+        assert!((contrast(WHITE, BLACK) - 21.0).abs() < 0.01);
+        assert!((contrast(BLACK, WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast([128, 128, 128], WHITE) - 3.95).abs() < 0.01);
+        assert!((contrast(WHITE, WHITE) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn colours_that_already_read_well_are_left_alone_and_dim_ones_are_moved() {
+        let bg = [20, 10, 30];
+        // Bright accent and primary: no step needed.
+        let bright = Palette::resolve(Some(&Colors {
+            background_dark: Some(bg),
+            accent: Some([255, 200, 0]),
+            primary: Some([200, 220, 255]),
+            ..Colors::default()
+        }));
+        assert_eq!(bright.acc, [255, 200, 0]);
+        assert_eq!(bright.pri, [200, 220, 255]);
+        // Dim ones: moved toward white until they read.
+        let dim = Palette::resolve(Some(&Colors {
+            background_dark: Some(bg),
+            accent: Some([60, 40, 80]),
+            primary: Some([50, 40, 70]),
+            ..Colors::default()
+        }));
+        assert_ne!(dim.acc, [60, 40, 80]);
+        assert_ne!(dim.pri, [50, 40, 70]);
+        assert!(contrast(dim.acc, dim.bg) >= 3.0 && contrast(dim.pri, dim.bg) >= 2.0);
+    }
+
+    #[test]
+    fn the_light_surface_and_its_ink_follow_the_same_rules() {
+        let light = |background_light, on_light| {
+            Palette::resolve(Some(&Colors {
+                background_light,
+                on_light,
+                ..Colors::default()
+            }))
+        };
+        // A light surface that is light enough stays; a dark one is lifted.
+        assert_eq!(light(Some([250, 250, 250]), None).lt, [250, 250, 250]);
+        let lifted = light(Some([100, 100, 100]), None);
+        assert_ne!(lifted.lt, [100, 100, 100]);
+        assert!(luminance(lifted.lt) >= 0.6);
+        // The accent for light surfaces: left alone when it already has 3:1 against the surface,
+        // darkened when it has not.
+        let accent = |accent| {
+            Palette::resolve(Some(&Colors {
+                accent,
+                background_light: Some([250, 250, 250]),
+                ..Colors::default()
+            }))
+            .acc_light
+        };
+        assert_eq!(accent(Some([20, 20, 120])), [20, 20, 120]);
+        let moved = accent(Some([200, 200, 120]));
+        assert_ne!(moved, [200, 200, 120]);
+        assert!(contrast(moved, [250, 250, 250]) >= 3.0);
+        // Ink with 7:1 against the surface is kept, weaker ink falls back to the brand's.
+        assert_eq!(
+            light(Some([250, 250, 250]), Some([10, 10, 10])).onlt,
+            [10, 10, 10]
+        );
+        assert_eq!(
+            light(Some([250, 250, 250]), Some([200, 200, 200])).onlt,
+            [23, 22, 28]
+        );
+    }
 }
