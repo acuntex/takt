@@ -265,6 +265,17 @@ mod tests {
         assert_eq!(ghosts.len(), 5);
         assert_eq!(ghosts, trail(800.0), "before the key it is the plain trail");
         assert!(trail_with(300.0, skip).is_empty());
+        assert!(trail_with(374.9, skip).is_empty());
+        assert_eq!(
+            trail_with(375.0, skip).len(),
+            5,
+            "the trail starts at 375 ms"
+        );
+        assert_eq!(trail_with(375.0, None).len(), 5);
+        // Before the key the pop is the plain one, not the one the key froze: at 1310 ms the dot is
+        // 35 ms past beat point 7 (the full 1.30) while at 1490 ms it has fallen well below that.
+        assert!((pop_with(1_310.0, skip) - dot_pop(1_310.0)).abs() < 1e-6);
+        assert!(dot_pop(1_310.0) - popped > 0.1, "the two pops differ");
         let after = trail_with(1_490.0 + 100.0, skip);
         assert!((after[0] - phase_with(1_490.0 + 84.0, skip)).abs() < 1e-5);
     }
