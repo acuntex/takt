@@ -45,8 +45,7 @@ jobs:
         with:
           tool: cargo-mutants
       - name: Mutation testing of the changed lines
-        # `--in-place` because the daemon embeds `../web` with `include_str!`, which a copy of the
-        # `daemon/` directory does not contain; it is also what cargo-mutants recommends in CI. Each
+        # `--in-place` is what cargo-mutants recommends in CI. Each
         # crate gets the diff with its own paths (`--relative`); a crate with no mutant in the diff
         # passes. `--timeout` is set by hand, as cargo-mutants' guidance says when the baseline
         # is not what sets it, and the address-space limit kills a mutant that allocates without end.
