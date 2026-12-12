@@ -30,6 +30,8 @@ role automatically, approve the client key once in the MA interface.
 
 ## Changing things
 
+- **Beat reaction** (Off, Subtle, Lively) is a Settings row on the TV and applies at once. It is
+  stored as `beat_reaction`; `POST /api/config` takes the same three names.
 - **Player name and TV audio delay** are Settings rows on the TV. The delay applies immediately; the
   name needs a restart. Run `scripts/install-tv.sh` again, which stops and starts the service.
 - **The delay row stops at 200 ms.** Larger values (up to the protocol's 5000 ms) can be written to
