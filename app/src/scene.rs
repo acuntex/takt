@@ -12,6 +12,7 @@ use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
 use crate::react::Reaction;
 use crate::screen::{Cover, Empty, Mode, View};
+use crate::stage::Lights;
 use crate::text::{Face, Fonts};
 use crate::wrap;
 use crate::{empty, shapes};
@@ -115,6 +116,7 @@ pub struct Scene {
     /// The beat lamp after the state word: a small disc that lights with the beats.
     lamp: Option<Part>,
     acc: [u8; 3],
+    pri: [u8; 3],
     /// The beat lamp's colour at rest: the palette's text colour.
     lamp_rest: [u8; 3],
     track: bool,
@@ -171,6 +173,7 @@ impl Scene {
             },
             lamp: None,
             acc: clear,
+            pri: clear,
             lamp_rest: clear,
             track: false,
         }
@@ -303,6 +306,7 @@ impl Scene {
         scene.offline = matches!(view.mode, Mode::Offline);
         scene.track = true;
         scene.acc = p.acc;
+        scene.pri = p.pri;
         scene.lamp_rest = p.text;
         scene.vignette = true;
         scene.shadow = true;
@@ -504,6 +508,7 @@ impl Scene {
         base: bool,
         level: Level,
         block: Option<Block>,
+        lights: Lights,
     ) {
         let (shadow_box, shadow_alpha) = crate::shadow::placed(block);
         let look = RoomLook {
@@ -527,11 +532,22 @@ impl Scene {
                 0.0
             },
             shadow_box,
+            lights,
         };
         if base {
             renderer.clear(self.clear);
         }
         renderer.room(self.room.as_ref().unwrap_or_else(|| renderer.white()), look);
+    }
+
+    /// The glow, the light and the lift of the music on this scene's room: only a screen with a
+    /// track has them.
+    fn lights(&self, react: &Reaction, block: Option<Block>) -> Lights {
+        if !self.track {
+            return Lights::OFF;
+        }
+        let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+        crate::stage::lights(react, rgb(self.pri), rgb(self.acc), block)
     }
 
     /// The state word this scene shows.
@@ -913,6 +929,7 @@ impl Stage {
         let ms = Self::elapsed(entry, now);
         let scene = &entry.scene;
         let level = self.level(now);
+        let lights = scene.lights(react, block);
         let rest = [Pose::REST; 4];
         match (self.leaving.as_slice(), entry.kind) {
             (leaving @ [_, ..], Kind::Slide) => {
@@ -924,9 +941,23 @@ impl Stage {
                     } else {
                         (old.from.room, false)
                     };
-                    old.scene.room(renderer, alpha, base, level, block);
+                    old.scene.room(
+                        renderer,
+                        alpha,
+                        base,
+                        level,
+                        block,
+                        old.scene.lights(react, block),
+                    );
                 }
-                scene.room(renderer, motion::room_alpha(ms), false, level, block);
+                scene.room(
+                    renderer,
+                    motion::room_alpha(ms),
+                    false,
+                    level,
+                    block,
+                    lights,
+                );
                 renderer.set_block(block);
                 for old in leaving {
                     old.scene.cover(renderer, old.cover(now), level);
@@ -941,7 +972,14 @@ impl Stage {
                 if entry.kind == Kind::Swap {
                     for (i, old) in leaving.iter().enumerate() {
                         let alpha = if i == 0 { 1.0 } else { old.from.room };
-                        old.scene.room(renderer, alpha, i == 0, level, block);
+                        old.scene.room(
+                            renderer,
+                            alpha,
+                            i == 0,
+                            level,
+                            block,
+                            old.scene.lights(react, block),
+                        );
                     }
                     scene.room(
                         renderer,
@@ -949,9 +987,10 @@ impl Stage {
                         false,
                         level,
                         block,
+                        lights,
                     );
                 } else {
-                    scene.room(renderer, 1.0, true, level, block);
+                    scene.room(renderer, 1.0, true, level, block, lights);
                 }
                 renderer.set_block(block);
                 let own = Pose {
@@ -968,8 +1007,22 @@ impl Stage {
                 scene.texts(renderer, &[own; 4]);
             }
             ([old, ..], Kind::Fade) => {
-                old.scene.room(renderer, 1.0, true, level, block);
-                scene.room(renderer, motion::room_alpha(ms), false, level, block);
+                old.scene.room(
+                    renderer,
+                    1.0,
+                    true,
+                    level,
+                    block,
+                    old.scene.lights(react, block),
+                );
+                scene.room(
+                    renderer,
+                    motion::room_alpha(ms),
+                    false,
+                    level,
+                    block,
+                    lights,
+                );
                 renderer.set_block(block);
                 let fade = |alpha| Pose {
                     alpha,
@@ -981,7 +1034,7 @@ impl Stage {
                 scene.texts(renderer, &rest);
             }
             _ => {
-                scene.room(renderer, 1.0, true, level, block);
+                scene.room(renderer, 1.0, true, level, block, lights);
                 renderer.set_block(block);
                 let nod = Pose {
                     scale: 1.0 + NOD_SCALE * react.nod,

@@ -90,6 +90,11 @@ pub struct Reaction {
     pub lamp: f32,
     /// The cover's tilt in degrees, positive clockwise: it rocks on the beats, side to side.
     pub sway: f32,
+    /// The quiet passage gate (0 in a quiet passage, 1 in a loud one), whether the mode is
+    /// Lively, and how far the setting is on (0 off, 1 from Subtle's gain on; it glides).
+    pub gate: f32,
+    pub lively: bool,
+    pub on: f32,
 }
 
 impl Reaction {
@@ -106,6 +111,9 @@ impl Reaction {
         light_level: 0.0,
         lamp: 0.0,
         sway: 0.0,
+        gate: 0.0,
+        lively: false,
+        on: 0.0,
     };
 }
 
@@ -360,6 +368,9 @@ impl Engine {
             light_level: light_level * gain,
             lamp: lamp * gain,
             sway: self.sway(now) * beat_ramp * self.settle.value(now),
+            gate: crate::stage::gate(loudness),
+            lively,
+            on: (gain * 4.0).min(1.0),
         }
     }
 
@@ -544,6 +555,31 @@ mod tests {
         let mut engine = Engine::new(Intensity::Subtle, t0);
         engine.set_intensity(Intensity::Lively, at(t0, 10));
         assert_eq!(engine.intensity(), Intensity::Lively);
+    }
+
+    #[test]
+    fn the_setting_the_loudness_gate_and_the_mode_are_reported_for_the_stage() {
+        let t0 = Instant::now();
+        let run = |intensity| {
+            let mut engine = held(Engine::new(intensity, t0));
+            play(&mut engine, t0, (0, 4_000), true)
+        };
+        let (off, subtle, lively) = (
+            run(Intensity::Off),
+            run(Intensity::Subtle),
+            run(Intensity::Lively),
+        );
+        assert_eq!((off.on, subtle.on, lively.on), (0.0, 1.0, 1.0));
+        assert!(!off.lively && !subtle.lively && lively.lively);
+        assert!(lively.gate > 0.9, "a loud passage opens the gate");
+        let mut quiet = held(Engine::new(Intensity::Lively, t0));
+        quiet.push(vec![frame(t0, 0, Data::Loudness(2_000))]);
+        assert_eq!(quiet.step(at(t0, 3_000), true, false).gate, 0.0);
+        // Switching the setting glides: part of the way, `on` is between 0 and 1.
+        let mut engine = held(Engine::new(Intensity::Off, t0));
+        engine.set_intensity(Intensity::Lively, at(t0, 0));
+        let mid = engine.step(at(t0, 90), true, false).on;
+        assert!(mid > 0.0 && mid < 1.0, "{mid}");
     }
 
     /// Tests feed one frame per value and expect it to stay, so they hold values for good.
