@@ -61,6 +61,18 @@ pub struct AppState {
     /// Monotonically increasing revision of artwork changes. Bumped for both a new image and a
     /// cleared channel, so the UI can reload the artwork it is showing.
     pub artwork_revision: u64,
+    /// The artwork revision that belongs to the current metadata (0 while the cover of the
+    /// current track has not arrived). An image binds in arrival order: the one that came since
+    /// the previous metadata event binds to the next event with a new artwork url, and one that
+    /// arrives after such an event while it waits binds to it; a metadata event with the same url
+    /// keeps the binding.
+    pub artwork_bound_revision: u64,
+    /// An image that arrived with no metadata waiting for it (its revision, 0 for none), and
+    /// whether the current metadata waits for its image.
+    #[serde(skip)]
+    pub artwork_pending: u64,
+    #[serde(skip)]
+    pub artwork_awaited: bool,
     /// The most recent artist image the server delivered on channel 1; served by
     /// `GET /api/artwork/artist`, never part of the status JSON.
     #[serde(skip)]
@@ -110,6 +122,9 @@ impl AppState {
             artwork_url: None,
             artwork: None,
             artwork_revision: 0,
+            artwork_bound_revision: 0,
+            artwork_pending: 0,
+            artwork_awaited: false,
             artist_artwork: None,
             artist_artwork_revision: 0,
             color: None,
