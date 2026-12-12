@@ -1,8 +1,8 @@
-//! Same-origin HTTP API and server-sent events for the TV UI.
+//! HTTP API and server-sent events for the native app and other clients.
 //!
 //! Writes are protected by a random four-digit boot PIN. The PIN is persisted outside the
-//! configuration and is only returned to loopback HTTP clients, because the TV browser loads
-//! this UI from `127.0.0.1:3927`.
+//! configuration and is only returned to loopback HTTP clients, because the native app on the TV
+//! reads it from `127.0.0.1:3927`.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -21,7 +21,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -45,12 +45,6 @@ const PIN_WINDOW: Duration = Duration::from_secs(60);
 const AUDIO_INTERVAL: Duration = Duration::from_millis(50);
 const STATUS_EVERY: u32 = 20;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const INDEX_HTML: &str = include_str!("../../../web/index.html");
-const APP_JS: &str = include_str!("../../../web/app.js");
-const PROGRESS_JS: &str = include_str!("../../../web/progress.js");
-const VISUAL_JS: &str = include_str!("../../../web/visual.js");
-const STYLE_CSS: &str = include_str!("../../../web/style.css");
-const ANTON_TTF: &[u8] = include_bytes!("../../../web/fonts/anton.ttf");
 
 /// A boot-scoped PIN. It deliberately has no `Debug` implementation to reduce accidental leaks.
 #[derive(Clone)]
@@ -149,13 +143,6 @@ impl HttpState {
 /// `ConnectInfo<SocketAddr>` make-service; tests can inject the same request extension.
 pub fn router(state: HttpState) -> Router {
     Router::new()
-        .route("/", get(index))
-        .route("/app.js", get(app_js))
-        .route("/progress.js", get(progress_js))
-        .route("/visual.js", get(visual_js))
-        .route("/style.css", get(style_css))
-        .route("/fonts/anton.ttf", get(anton_ttf))
-        .route("/ping.png", get(ping_png))
         .route("/api/status", get(status))
         .route("/api/artwork", get(artwork))
         .route("/api/artwork/artist", get(artist_artwork))
@@ -176,76 +163,6 @@ pub async fn serve(listener: TcpListener, state: HttpState) -> Result<()> {
     )
     .await
     .context("HTTP server stopped")
-}
-
-async fn index() -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Html(INDEX_HTML)).into_response()
-}
-
-async fn app_js() -> Response {
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        APP_JS,
-    )
-        .into_response()
-}
-
-async fn progress_js() -> Response {
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        PROGRESS_JS,
-    )
-        .into_response()
-}
-
-async fn visual_js() -> Response {
-    (
-        [
-            (
-                header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        VISUAL_JS,
-    )
-        .into_response()
-}
-
-async fn style_css() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        STYLE_CSS,
-    )
-        .into_response()
-}
-
-/// The display face of the TV stage (Anton, SIL OFL 1.1). Embedded like every other asset: the
-/// TV must not need the network for its own type, and the IPK carries the binary unchanged.
-async fn anton_ttf() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "font/ttf"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        ANTON_TTF,
-    )
-        .into_response()
 }
 
 async fn status(State(state): State<HttpState>) -> Json<AppState> {
@@ -495,16 +412,6 @@ async fn update_config(
         "restart_required": restart_required
     }))
     .into_response()
-}
-
-/// A transparent 1x1 PNG. The Channel wrapper probes it to tell "the daemon answers" from "not yet".
-async fn ping_png() -> Response {
-    const PIXEL: [u8; 70] = [
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
-        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96, 96, 0, 0,
-        0, 5, 0, 1, 165, 246, 69, 64, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-    ([(axum::http::header::CONTENT_TYPE, "image/png")], PIXEL).into_response()
 }
 
 async fn events(

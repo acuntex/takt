@@ -13,7 +13,6 @@
       "Bash(*install-tv.sh*)",
       "Bash(*tv-ssh.sh*)",
       "Bash(*scripts/tv/smoke*)",
-      "Bash(*scripts/tv/fps.js*)",
       "Bash(*scripts/ma/ma.mjs*)",
       "mcp__music-assistant__call_tool",
       "Bash(sudo *)",

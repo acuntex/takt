@@ -1,6 +1,6 @@
-# Continuous integration for the daemon, the native app and the TV UI.
+# Continuous integration for the daemon and the native app.
 #
-# The job names `lint`, `test`, `arm`, `web`, `ui`, `format` and `secrets` are the gates a
+# The job names `lint`, `test`, `arm`, `web`, `format` and `secrets` are the gates a
 # branch protection rule can refer to; renaming one silently drops it from that set.
 #
 # The ARMv7 job cross-links the daemon with zig for glibc 2.24, which is what the TV
@@ -98,30 +98,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: UI asset syntax
-        run: |
-          for file in web/app.js web/visual.js web/progress.js; do node --check "$file"; done
-      - name: Helper tests
-        run: |
-          node scripts/test-visual.js
-          node scripts/test-progress.js
       - name: Package version
         run: node scripts/version-check.js
       - name: Skill frontmatter
         run: node scripts/skills-check.js
       - name: Hook and commit message tests
         run: for t in tests/hooks/*.sh; do bash "$t" || exit 1; done
-
-  ui:
-    # Headless Chrome drives the served UI through the same assertions a TV run uses.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Headless UI test
-        run: node scripts/tv/ui-test.js
 
   format:
     runs-on: ubuntu-latest
