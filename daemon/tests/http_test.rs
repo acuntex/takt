@@ -169,26 +169,6 @@ async fn json_body(response: Response) -> Value {
 }
 
 #[tokio::test]
-async fn ping_answers_with_a_png_for_the_channel_wrapper() {
-    let fixture = fixture();
-
-    let response = send(&fixture.router, request("GET", "/ping.png", None)).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "image/png");
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect ping body")
-        .to_bytes();
-    assert!(
-        body.starts_with(&[0x89, b'P', b'N', b'G']),
-        "the probe must be a real PNG"
-    );
-}
-
-#[tokio::test]
 async fn status_returns_playback_fields_from_shared_state() {
     let fixture = fixture();
     {
@@ -806,112 +786,20 @@ async fn pin_is_available_only_to_loopback_clients() {
 }
 
 #[tokio::test]
-async fn index_serves_embedded_html() {
+async fn the_daemon_serves_no_web_ui_any_more() {
     let fixture = fixture();
-
-    let response = send(&fixture.router, request("GET", "/", None)).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(response.headers()[header::CONTENT_TYPE]
-        .to_str()
-        .expect("HTML content type")
-        .starts_with("text/html"));
-    let bytes = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect HTML")
-        .to_bytes();
-    let html = String::from_utf8(bytes.to_vec()).expect("UTF-8 HTML");
-    assert!(html.to_ascii_lowercase().contains("<!doctype html>"));
-    assert!(html.contains("Takt"));
-    assert!(html.contains("/app.js"));
-    assert!(html.contains("/progress.js"));
-    assert!(html.contains("/style.css"));
-}
-
-#[tokio::test]
-async fn app_js_and_style_css_are_served_with_the_expected_content_types() {
-    let fixture = fixture();
-
-    let response = send(&fixture.router, request("GET", "/app.js", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/javascript; charset=utf-8"
-    );
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect app.js")
-        .to_bytes();
-    let app_js = String::from_utf8(body.to_vec()).expect("UTF-8 app.js");
-    assert!(app_js.contains("XMLHttpRequest"));
-    assert!(app_js.contains("SendspinProgress"));
-    assert!(!app_js.contains("const "));
-    assert!(!app_js.contains("=>"));
-
-    let response = send(&fixture.router, request("GET", "/progress.js", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/javascript; charset=utf-8"
-    );
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect progress.js")
-        .to_bytes();
-    let progress_js = String::from_utf8(body.to_vec()).expect("UTF-8 progress.js");
-    assert!(progress_js.contains("function update"));
-    assert!(!progress_js.contains("const "));
-    assert!(!progress_js.contains("=>"));
-
-    let response = send(&fixture.router, request("GET", "/style.css", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "text/css; charset=utf-8"
-    );
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect style.css")
-        .to_bytes();
-    let style_css = String::from_utf8(body.to_vec()).expect("UTF-8 style.css");
-    assert!(style_css.contains("body"));
-
-    let response = send(&fixture.router, request("GET", "/fonts/anton.ttf", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[header::CONTENT_TYPE], "font/ttf");
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect the font")
-        .to_bytes();
-    assert_eq!(&body[0..4], b"\x00\x01\x00\x00");
-    assert!(body.len() > 100_000);
-
-    let response = send(&fixture.router, request("GET", "/visual.js", None)).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers()[header::CONTENT_TYPE],
-        "application/javascript; charset=utf-8"
-    );
-    let body = response
-        .into_body()
-        .collect()
-        .await
-        .expect("collect visual.js")
-        .to_bytes();
-    let visual_js = String::from_utf8(body.to_vec()).expect("UTF-8 visual.js");
-    assert!(visual_js.contains("SendspinVisual"));
+    for path in [
+        "/",
+        "/app.js",
+        "/progress.js",
+        "/visual.js",
+        "/style.css",
+        "/fonts/anton.ttf",
+        "/ping.png",
+    ] {
+        let response = send(&fixture.router, request("GET", path, None)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]
