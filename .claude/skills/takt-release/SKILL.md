@@ -13,9 +13,10 @@ installed it through the Channel. Publishing alone is not a release.
 
 ## Gates that must hold
 
-- **Five version places, one commit.** `packaging/appinfo.json` (the source), `daemon/Cargo.toml`,
+- **Seven version places, one commit.** `packaging/appinfo.json` (the source), `daemon/Cargo.toml`,
   `daemon/Cargo.lock` (the `takt` entry — every `--locked` CI job fails otherwise),
-  `packaging/setup.sh` (the LS2 manifest it writes on the first app start) and
+  `app/Cargo.toml`, `app/Cargo.lock` (the `takt-app` entry, same reason), `packaging/setup.sh` (the
+  LS2 manifest it writes on the first app start) and
   `packaging/ls2/manifests.d/com.github.acuntex.takt.json`. Miss one and the package, the descriptor
   or the lock file disagrees with the release.
 - **Two builders, one asset.** `packaging/build-ipk.sh` produces the IPK a device check installs;

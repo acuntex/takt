@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
-// The package version has one source: packaging/appinfo.json. Four other files repeat it, and a
+// The package version has one source: packaging/appinfo.json. Six other files repeat it, and a
 // stale copy is silent — the Channel serves one version while the package says another, and the
 // --locked CI jobs fail on a lock file that disagrees. This check turns every disagreement into a
 // non-zero exit before a release can be built.
@@ -41,10 +41,10 @@ function firstMatch(file, pattern) {
   return match ? match[1] : null;
 }
 
-function lockVersion(file) {
+function lockVersion(file, crate) {
   const lines = read(file).split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index].trim() !== 'name = "takt"') {
+    if (lines[index].trim() !== `name = "${crate}"`) {
       continue;
     }
     for (let next = index + 1; next < lines.length; next += 1) {
@@ -69,7 +69,9 @@ const sources = [
       /^version\s*=\s*"([^"]+)"/m
     ),
   ],
-  ["lock", lockVersion(path.join(ROOT, "daemon", "Cargo.lock"))],
+  ["lock", lockVersion(path.join(ROOT, "daemon", "Cargo.lock"), "takt")],
+  ["app Cargo", firstMatch(path.join(ROOT, "app", "Cargo.toml"), /^version\s*=\s*"([^"]+)"/m)],
+  ["app lock", lockVersion(path.join(ROOT, "app", "Cargo.lock"), "takt-app")],
   ["setup.sh", firstMatch(path.join(ROOT, "packaging", "setup.sh"), /"version":\s*"([^"]+)"/)],
   [
     "ls2",
