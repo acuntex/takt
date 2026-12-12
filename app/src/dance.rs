@@ -1,8 +1,8 @@
 //! The dancing idle's path (spec 4.6): one continuous Lissajous over the title-safe area that the
 //! idle group (cover, its light and the figure) drifts along, its speed carried by the music's
-//! energy. Pure numbers and the followers; the drawing and the enter and exit come later.
+//! energy. Pure numbers and the followers; `idle` draws the drift and its enter and exit.
 
-// The drawing that moves the group comes with the next piece.
+// The figure, the lean and the caption come with later pieces.
 #![allow(dead_code)]
 
 use std::f32::consts::PI;
