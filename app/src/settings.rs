@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::anim::{Curve, Tween};
 use crate::event::Key;
+use crate::react::Intensity;
 
 /// A row of the panel. Not all are focus targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub enum Row {
     /// The stepper's minus and plus buttons: pointer targets that act on the Delay row.
     Less,
     More,
+    /// The beat reaction's row, a focus target.
+    Reaction,
+    /// One of its three buttons: a pointer target that acts on the Reaction row.
+    Level(Intensity),
     Done,
 }
 
@@ -45,8 +50,11 @@ const WAKE_MS: f32 = 600.0;
 const HANDOVER: Duration = Duration::from_millis(1500);
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
-/// add the name, the delay, the beat reaction and About here.
-pub const FOCUS_ORDER: [Row; 4] = [Row::Pin, Row::Name, Row::Delay, Row::Done];
+/// add About here.
+pub const FOCUS_ORDER: [Row; 5] = [Row::Pin, Row::Name, Row::Delay, Row::Reaction, Row::Done];
+
+/// The beat reaction's buttons, left to right.
+pub const LEVELS: [Intensity; 3] = [Intensity::Off, Intensity::Subtle, Intensity::Lively];
 
 /// What a key asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +72,8 @@ pub enum Act {
     StopText,
     /// Save this trimmed, non-empty name through the daemon; the keyboard closes too.
     SaveName(String),
+    /// Set the beat reaction through the daemon.
+    SetReaction(Intensity),
 }
 
 #[derive(Default)]
@@ -80,6 +90,10 @@ pub struct Settings {
     post_at: Option<Instant>,
     /// The value last posted and when, until the daemon reports it.
     sent: Option<(u16, Instant)>,
+    /// The beat reaction shown: the daemon's value, or the one just chosen.
+    reaction: Intensity,
+    /// The value last chosen and when, until the daemon reports it.
+    reaction_sent: Option<(Intensity, Instant)>,
     /// When the last input came, for the layer's own dimming and timeout.
     last_input: Option<Instant>,
     /// The player name the daemon reports.
@@ -118,10 +132,10 @@ impl Settings {
                 }
                 return;
             }
-            let row = if matches!(row, Row::Less | Row::More) {
-                Row::Delay
-            } else {
-                row
+            let row = match row {
+                Row::Less | Row::More => Row::Delay,
+                Row::Level(_) => Row::Reaction,
+                row => row,
             };
             if let Some(at) = FOCUS_ORDER.iter().position(|r| *r == row) {
                 self.focus = at;
@@ -150,6 +164,7 @@ impl Settings {
         match over {
             Some(Row::Less) => self.step(-1, now),
             Some(Row::More) => self.step(1, now),
+            Some(Row::Level(level)) => return self.choose(level, now),
             _ => return self.activate(now),
         }
         Act::Nothing
@@ -238,6 +253,32 @@ impl Settings {
             return Some(self.delay);
         }
         None
+    }
+
+    /// The beat reaction to show.
+    pub fn reaction(&self) -> Intensity {
+        self.reaction
+    }
+
+    /// The daemon reported its beat reaction; it is shown unless a choice is still on its way.
+    pub fn sync_reaction(&mut self, reported: Intensity, now: Instant) {
+        if let Some((chosen, at)) = self.reaction_sent {
+            if reported != chosen && now < at + SENT_TIMEOUT {
+                return;
+            }
+            self.reaction_sent = None;
+        }
+        self.reaction = reported;
+    }
+
+    /// Picks a beat reaction; the daemon is asked once, and only when it is a change.
+    fn choose(&mut self, level: Intensity, now: Instant) -> Act {
+        if level == self.reaction {
+            return Act::Nothing;
+        }
+        self.reaction = level;
+        self.reaction_sent = Some((level, now));
+        Act::SetReaction(level)
     }
 
     fn step(&mut self, direction: i32, now: Instant) {
@@ -399,6 +440,15 @@ impl Settings {
                 self.step(if key == Key::Right { 1 } else { -1 }, now);
                 Act::Nothing
             }
+            Key::Left | Key::Right if self.focus() == Row::Reaction => {
+                let at = LEVELS.iter().position(|l| *l == self.reaction).unwrap_or(1);
+                let next = if key == Key::Right {
+                    (at + 1).min(LEVELS.len() - 1)
+                } else {
+                    at.saturating_sub(1)
+                };
+                self.choose(LEVELS[next], now)
+            }
             _ => Act::Nothing,
         }
     }
@@ -414,7 +464,9 @@ impl Settings {
         match self.focus() {
             Row::Done => self.close(),
             Row::Name => self.start_edit(),
-            Row::Delay | Row::Less | Row::More | Row::Cancel => Act::Nothing,
+            Row::Delay | Row::Less | Row::More | Row::Cancel | Row::Reaction | Row::Level(_) => {
+                Act::Nothing
+            }
             Row::Pin => {
                 self.revealed = !self.revealed;
                 if self.revealed && self.pin.is_none() {
@@ -450,13 +502,13 @@ mod tests {
         let mut s = open();
         s.key(Key::Up);
         assert_eq!(s.focus(), Row::Pin);
-        for _ in 0..3 {
+        for _ in 0..4 {
             s.key(Key::Down);
         }
         assert_eq!(s.focus(), Row::Done);
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
-        for _ in 0..3 {
+        for _ in 0..4 {
             s.key(Key::Up);
         }
         assert_eq!(s.focus(), Row::Pin);
@@ -501,7 +553,7 @@ mod tests {
     fn done_closes_and_a_late_pin_after_closing_is_dropped() {
         let mut s = open();
         s.key(Key::Ok); // ReadPin requested
-        for _ in 0..3 {
+        for _ in 0..4 {
             s.key(Key::Down);
         }
         assert_eq!(s.key(Key::Ok), Act::Closed);
@@ -817,14 +869,104 @@ mod tests {
     }
 
     #[test]
-    fn the_focus_walks_pin_name_delay_done() {
+    fn the_focus_walks_pin_name_delay_reaction_done() {
         let mut s = open();
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Name);
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Delay);
         s.key(Key::Down);
+        assert_eq!(s.focus(), Row::Reaction);
+        s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
+    }
+
+    fn on_reaction() -> Settings {
+        let mut s = open();
+        for _ in 0..3 {
+            s.key(Key::Down);
+        }
+        assert_eq!(s.focus(), Row::Reaction);
+        s
+    }
+
+    #[test]
+    fn left_and_right_move_the_beat_reaction_one_step_and_stop_at_the_ends() {
+        let now = Instant::now();
+        let mut s = on_reaction();
+        assert_eq!(s.reaction(), Intensity::Subtle, "the default");
+        assert_eq!(
+            s.key_at(Key::Right, now),
+            Act::SetReaction(Intensity::Lively)
+        );
+        assert_eq!(s.reaction(), Intensity::Lively);
+        assert_eq!(s.key_at(Key::Right, now), Act::Nothing, "no wrap");
+        assert_eq!(
+            s.key_at(Key::Left, now),
+            Act::SetReaction(Intensity::Subtle)
+        );
+        assert_eq!(s.key_at(Key::Left, now), Act::SetReaction(Intensity::Off));
+        assert_eq!(s.key_at(Key::Left, now), Act::Nothing, "no wrap");
+        assert_eq!(s.reaction(), Intensity::Off);
+        assert_eq!(s.key_at(Key::Ok, now), Act::Nothing, "OK does nothing here");
+    }
+
+    #[test]
+    fn left_and_right_off_the_reaction_row_leave_it_alone() {
+        let mut s = open();
+        s.key(Key::Right);
+        assert_eq!(s.reaction(), Intensity::Subtle);
+        s.key(Key::Down);
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::Left), Act::Nothing, "that is the delay row");
+        assert_eq!(s.reaction(), Intensity::Subtle);
+    }
+
+    #[test]
+    fn a_click_on_a_reaction_button_chooses_it_focuses_the_row_and_asks_once() {
+        let now = Instant::now();
+        let mut s = open();
+        s.pointer_pressed(Some(Row::Level(Intensity::Lively)));
+        assert_eq!(s.focus(), Row::Reaction);
+        assert_eq!(
+            s.pointer_released_at(Some(Row::Level(Intensity::Lively)), now),
+            Act::SetReaction(Intensity::Lively)
+        );
+        s.pointer_pressed(Some(Row::Level(Intensity::Lively)));
+        assert_eq!(
+            s.pointer_released_at(Some(Row::Level(Intensity::Lively)), now),
+            Act::Nothing,
+            "the chosen one again is no change"
+        );
+        // Down on one button and up on another chooses nothing.
+        s.pointer_pressed(Some(Row::Level(Intensity::Off)));
+        assert_eq!(
+            s.pointer_released_at(Some(Row::Level(Intensity::Subtle)), now),
+            Act::Nothing
+        );
+        assert_eq!(s.reaction(), Intensity::Lively);
+    }
+
+    #[test]
+    fn the_reported_reaction_does_not_overwrite_a_choice_still_on_its_way() {
+        let t0 = Instant::now();
+        let mut s = on_reaction();
+        s.key_at(Key::Right, t0); // chose Lively
+        s.sync_reaction(Intensity::Subtle, t0 + Duration::from_millis(500));
+        assert_eq!(s.reaction(), Intensity::Lively, "an older report waits");
+        s.sync_reaction(Intensity::Lively, t0 + Duration::from_millis(600));
+        s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(700));
+        assert_eq!(
+            s.reaction(),
+            Intensity::Off,
+            "reported, so it follows again"
+        );
+        // A choice the daemon never reports gives up after 2 s.
+        s.key_at(Key::Right, t0 + Duration::from_secs(10));
+        s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(11_900));
+        assert_eq!(s.reaction(), Intensity::Subtle);
+        s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(12_000));
+        assert_eq!(s.reaction(), Intensity::Off);
     }
 
     #[test]

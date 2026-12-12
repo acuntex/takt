@@ -10,7 +10,8 @@ use crate::dock_draw::button_scale;
 use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::palette::{mix, Palette};
-use crate::settings::Row;
+use crate::react::Intensity;
+use crate::settings::{Row, LEVELS};
 use crate::shapes;
 use crate::text::{Face, Fonts};
 
@@ -22,14 +23,18 @@ pub const PANEL: Rect = Rect {
 };
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
-/// The top of each row: PIN, Server, Player name, TV audio delay; rows with a note are taller than the minimum 100.
-const ROW_TOPS: [f32; 4] = [246.0, 386.0, 526.0, 666.0];
+/// The top of each row: PIN, Server, Player name, TV audio delay, beat reaction; rows with a note
+/// are taller than the minimum 100.
+const ROW_TOPS: [f32; 5] = [246.0, 378.0, 510.0, 642.0, 774.0];
 const PIN_ROW_H: f32 = 140.0;
 const BUTTON_H: f32 = 72.0;
 const PIN_BUTTON_W: f32 = 220.0;
 /// The delay stepper: a round minus button, the value, a round plus button.
 const STEP_BUTTON: f32 = BUTTON_H;
 const STEP_VALUE_W: f32 = 190.0;
+/// The beat reaction's three buttons: Off, Subtle, Lively.
+const LEVEL_W: f32 = 150.0;
+const LEVEL_GAP: f32 = 16.0;
 /// The Done button sits above the status line at the panel's foot.
 const DONE: Rect = Rect {
     x: CONTENT_X,
@@ -64,6 +69,7 @@ pub struct Show<'a> {
     /// Whether the "Saved" note shows.
     pub saved: bool,
     pub delay_ms: u16,
+    pub reaction: Intensity,
     pub palette: &'a Palette,
 }
 
@@ -108,6 +114,17 @@ fn more_button() -> Rect {
     }
 }
 
+/// The beat reaction's button for `level`.
+fn level_button(level: usize) -> Rect {
+    let total = LEVEL_W * LEVELS.len() as f32 + LEVEL_GAP * (LEVELS.len() - 1) as f32;
+    Rect {
+        x: CONTENT_X + CONTENT_W - total + level as f32 * (LEVEL_W + LEVEL_GAP),
+        y: ROW_TOPS[4] + 14.0,
+        w: LEVEL_W,
+        h: BUTTON_H,
+    }
+}
+
 /// The control under a point: only the buttons take the pointer.
 pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
     let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -132,7 +149,9 @@ pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
     } else if inside(DONE) {
         Some(Row::Done)
     } else {
-        None
+        (0..LEVELS.len())
+            .find(|i| inside(level_button(*i)))
+            .map(|i| Row::Level(LEVELS[i]))
     }
 }
 
@@ -142,12 +161,17 @@ pub struct SettingsArt {
     inner: Texture,
     done_outer: Texture,
     done_inner: Texture,
+    level_outer: Texture,
+    level_inner: Texture,
     step_outer: Texture,
     step_inner: Texture,
     dot: Texture,
     title: Label,
     sub: Label,
-    labels: [Label; 4],
+    labels: [Label; 5],
+    level_names: [Label; 3],
+    level_inks: [Label; 3],
+    note_reaction: Label,
     value_delay: Label,
     note_delay: Label,
     minus: Label,
@@ -170,11 +194,11 @@ pub struct SettingsArt {
     cancel_ink: Label,
     note_name: Label,
     /// How focused each control is: the PIN button, the delay stepper, Done.
-    focused: [Tween; 5],
+    focused: [Tween; 6],
     /// When the current name edit began, for the underline and the caret.
     edit_since: Option<Instant>,
     /// How held each button is: the PIN button, minus, plus, Done.
-    pressed: [Tween; 6],
+    pressed: [Tween; 9],
 }
 
 impl SettingsArt {
@@ -187,12 +211,23 @@ impl SettingsArt {
             inner: up(shapes::rounded(w - 4, h - 4, 34.0)),
             done_outer: up(shapes::rounded(DONE.w as u32, h, 36.0)),
             done_inner: up(shapes::rounded(DONE.w as u32 - 4, h - 4, 34.0)),
+            level_outer: up(shapes::rounded(LEVEL_W as u32, h, 36.0)),
+            level_inner: up(shapes::rounded(LEVEL_W as u32 - 4, h - 4, 34.0)),
             step_outer: up(shapes::rounded(h, h, 36.0)),
             step_inner: up(shapes::rounded(h - 4, h - 4, 34.0)),
             dot: up(shapes::disc(16)),
             title: Label::new(),
             sub: Label::new(),
-            labels: [Label::new(), Label::new(), Label::new(), Label::new()],
+            labels: [
+                Label::new(),
+                Label::new(),
+                Label::new(),
+                Label::new(),
+                Label::new(),
+            ],
+            level_names: [Label::new(), Label::new(), Label::new()],
+            level_inks: [Label::new(), Label::new(), Label::new()],
+            note_reaction: Label::new(),
             value_delay: Label::new(),
             note_delay: Label::new(),
             minus: Label::new(),
@@ -214,9 +249,9 @@ impl SettingsArt {
             cancel: Label::new(),
             cancel_ink: Label::new(),
             note_name: Label::new(),
-            focused: [Tween::new(0.0, 1.0, now); 5],
+            focused: [Tween::new(0.0, 1.0, now); 6],
             edit_since: None,
-            pressed: [Tween::new(0.0, 1.0, now); 6],
+            pressed: [Tween::new(0.0, 1.0, now); 9],
         }
     }
 
@@ -226,11 +261,14 @@ impl SettingsArt {
         }
         let p = show.palette;
         let now = show.now;
-        for (tween, row) in
-            self.focused
-                .iter_mut()
-                .zip([Row::Pin, Row::Name, Row::Cancel, Row::Delay, Row::Done])
-        {
+        for (tween, row) in self.focused.iter_mut().zip([
+            Row::Pin,
+            Row::Name,
+            Row::Cancel,
+            Row::Delay,
+            Row::Done,
+            Row::Reaction,
+        ]) {
             tween.set(
                 now,
                 f32::from(u8::from(show.focus == row)),
@@ -245,6 +283,9 @@ impl SettingsArt {
             Row::Less,
             Row::More,
             Row::Done,
+            Row::Level(LEVELS[0]),
+            Row::Level(LEVELS[1]),
+            Row::Level(LEVELS[2]),
         ]) {
             if show.pressed == Some(row) {
                 tween.set(now, 1.0, 80.0, Curve::Lin);
@@ -322,7 +363,7 @@ impl SettingsArt {
 
         // Row 1: the PIN.
         let top = |i: f32| ROW_TOPS[i as usize];
-        for i in 0..4 {
+        for i in 0..ROW_TOPS.len() {
             renderer.fill(
                 place(Rect {
                     x: CONTENT_X,
@@ -333,11 +374,13 @@ impl SettingsArt {
                 tint(light, 0.1),
             );
         }
-        for (label, text) in
-            self.labels
-                .iter_mut()
-                .zip(["SETUP PIN", "SERVER", "PLAYER NAME", "TV AUDIO DELAY"])
-        {
+        for (label, text) in self.labels.iter_mut().zip([
+            "SETUP PIN",
+            "SERVER",
+            "PLAYER NAME",
+            "TV AUDIO DELAY",
+            "BEAT REACTION",
+        ]) {
             label.set(renderer, fonts, 24, text, sand)?;
         }
         let line = |i: f32| top(i) + 10.0;
@@ -492,7 +535,7 @@ impl SettingsArt {
             renderer,
             &self.note_name,
             CONTENT_X,
-            line(2.0) + 28.0 + 70.0,
+            line(2.0) + 28.0 + 58.0,
             tint(sand, 0.75),
         );
 
@@ -529,6 +572,32 @@ impl SettingsArt {
             less_button().y + (STEP_BUTTON - height_of(&self.value_delay)) / 2.0,
             tint(light, 1.0),
         );
+        // Row 5: the beat reaction. Three buttons; the chosen one is filled.
+        put(
+            renderer,
+            &self.labels[4],
+            CONTENT_X,
+            line(4.0),
+            tint(sand, 1.0),
+        );
+        self.note_reaction.set(
+            renderer,
+            fonts,
+            24,
+            "How strongly the picture moves with the music",
+            mix(sand, p.bg, 0.25),
+        )?;
+        put(
+            renderer,
+            &self.note_reaction,
+            CONTENT_X,
+            line(4.0) + 28.0 + 24.0,
+            tint(sand, 0.75),
+        );
+        for (i, name) in ["Off", "Subtle", "Lively"].into_iter().enumerate() {
+            self.level_names[i].set(renderer, fonts, 30, name, light)?;
+            self.level_inks[i].set(renderer, fonts, 30, name, p.onlt)?;
+        }
         self.minus.set(renderer, fonts, 40, "\u{2212}", light)?;
         self.minus_ink
             .set(renderer, fonts, 40, "\u{2212}", p.onlt)?;
@@ -570,6 +639,7 @@ impl SettingsArt {
                 &self.reveal,
                 &self.reveal_ink,
                 (0, 0),
+                None,
             ),
             (
                 name_button(),
@@ -578,6 +648,7 @@ impl SettingsArt {
                 &self.change,
                 &self.change_ink,
                 (1, 1),
+                None,
             ),
             (
                 less_button(),
@@ -586,6 +657,7 @@ impl SettingsArt {
                 &self.minus,
                 &self.minus_ink,
                 (3, 3),
+                None,
             ),
             (
                 more_button(),
@@ -594,6 +666,7 @@ impl SettingsArt {
                 &self.plus,
                 &self.plus_ink,
                 (3, 4),
+                None,
             ),
             (
                 DONE,
@@ -602,8 +675,20 @@ impl SettingsArt {
                 &self.done,
                 &self.done_ink,
                 (4, 5),
+                None,
             ),
         ];
+        for (i, level) in LEVELS.iter().enumerate() {
+            buttons.push((
+                level_button(i),
+                &self.level_outer,
+                &self.level_inner,
+                &self.level_names[i],
+                &self.level_inks[i],
+                (5, 6 + i),
+                Some(show.reaction == *level),
+            ));
+        }
         if show.draft.is_some() {
             buttons.push((
                 cancel_button(),
@@ -612,12 +697,19 @@ impl SettingsArt {
                 &self.cancel,
                 &self.cancel_ink,
                 (2, 2),
+                None,
             ));
         }
-        for (rect, outer, inner, label, ink, (f, h)) in buttons {
-            let focused = self.focused[f].value(now);
+        for (rect, outer, inner, label, ink, (f, h), chosen) in buttons {
+            let row = self.focused[f].value(now);
             let held = self.pressed[h].value(now);
-            let s = button_scale(focused, held, 0.05);
+            // A reaction button is filled while chosen and grows while its row has the focus.
+            let (focused, grow) = match chosen {
+                None => (row, row),
+                Some(true) => (1.0, row),
+                Some(false) => (0.0, 0.0),
+            };
+            let s = button_scale(grow, held, 0.05);
             let r = place(rect);
             let grown = Rect {
                 x: r.x - r.w * (s - 1.0) / 2.0,
@@ -710,5 +802,21 @@ mod tests {
             assert!(r.y + r.h < DONE.y, "clear of the Done button");
         }
         assert!(less_button().x + STEP_BUTTON < more_button().x);
+    }
+
+    #[test]
+    fn the_reaction_buttons_sit_in_their_row_above_done_and_are_found_by_the_pointer() {
+        for (i, level) in LEVELS.iter().enumerate() {
+            let r = level_button(i);
+            assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
+            assert!(r.y >= ROW_TOPS[4] && r.y + r.h < DONE.y, "clear of Done");
+            let (x, y) = centre(r);
+            assert_eq!(hit(x, y, false), Some(Row::Level(*level)));
+            if i > 0 {
+                assert!(level_button(i - 1).x + LEVEL_W < r.x, "a gap between");
+            }
+        }
+        let (x, y) = centre(level_button(0));
+        assert_eq!(hit(x, y, true), None, "not while the name is edited");
     }
 }
