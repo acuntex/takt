@@ -779,6 +779,7 @@ mod tests {
             jitter_ms: 41.0,
             period: 0.5,
             locked: true,
+            offbeat: false,
         };
         let sample = gate_sample(gate, 543);
         assert_eq!(

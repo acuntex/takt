@@ -140,20 +140,27 @@ error while locked (median, share within 50 ms) and the false lock (share more t
 the time to the first lock. The estimator is meant for steady, clear rhythms. The gate takes the raw
 autocorrelation peak folded into 70 to 140 BPM, finds the phase as the argmax of the envelope on the
 beat grid, and locks only if the grid stands out from the half-beat points (contrast at least 1.30)
-and the peak ratio, the jitter and the ambiguity rule hold. On the recorded corpus a click track, a
-drum solo, a 111 BPM and two 120 BPM tracks lock to 94 to 99 % of their updates with a phase median
-of 8 to 16 ms and 90 to 100 % of the beats within 50 ms (one of the 120 BPM tracks has 10 % more
-than 100 ms off). A 100 BPM track locks to 81 % of its updates at the right period but a steady 75
-to 125 ms off Music Assistant's beats: with `scripts/viz/grids.js` the contrast of Music Assistant's
-grid (minus the output delay) is 1.41, the estimator's 1.15 and the estimator's shifted half a
-period 0.82, so the estimator sits on the wrong strong point and Music Assistant's dating is not the
-cause. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as extra candidates (scored comb
-times contrast) made a 120 BPM track worse (locked 24 %, 46 % more than 100 ms off, on 4:3 and 3:2
-grids), so only the raw peak is used. Choosing among the four phases a quarter period apart by the
-contrast of the low band (the kick) was tried as well: it moved the 100 BPM track from 81 % to 74 %
-false lock but made a 120 BPM track much worse (false lock 10 % to 79 %, phase median 8 to 130 ms),
-so it was not adopted and the 100 BPM track stays a known false lock. Tempi above 140 BPM are folded
-and not claimed: the corpus has no long clip of 150 to 180 BPM.
+and the peak ratio, the jitter and the ambiguity rule hold. Off-beat music (reggae: the skank on the
+half-beat points) has a clear period and a grid that hardly stands out, so a second, weaker lock
+holds a contrast of at least 1.10 with a peak ratio of 0.70, a jitter of at most 20 ms and no rival
+period for 2 s (it unlocks below 1.10); its confidence, and with it the swing, is half size at
+contrast 1.15 and full from 1.6. Below the clean contrast the phase may sit on the skank, so the low
+band (kick, one-drop) is compared at the grid and half a period after it: the phase moves half a
+period when the other one leads by 15 % for four updates in a row, and the daemon's log calls that
+an off-beat lock (`offbeat` in the gate, `scripts/viz/pulse.js` reports its share). On the recorded
+corpus a click track, a drum solo, a 111 BPM and two 120 BPM tracks lock to 94 to 99 % of their
+updates with a phase median of 8 to 16 ms and 90 to 100 % of the beats within 50 ms (one of the 120
+BPM tracks has 10 % more than 100 ms off). A 100 BPM track locks to 81 % of its updates at the right
+period but a steady 75 to 125 ms off Music Assistant's beats: with `scripts/viz/grids.js` the
+contrast of Music Assistant's grid (minus the output delay) is 1.41, the estimator's 1.15 and the
+estimator's shifted half a period 0.82, so the estimator sits on the wrong strong point and Music
+Assistant's dating is not the cause. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as
+extra candidates (scored comb times contrast) made a 120 BPM track worse (locked 24 %, 46 % more
+than 100 ms off, on 4:3 and 3:2 grids), so only the raw peak is used. Choosing among the four phases
+a quarter period apart by the contrast of the low band (the kick) was tried as well: it moved the
+100 BPM track from 81 % to 74 % false lock but made a 120 BPM track much worse (false lock 10 % to
+79 %, phase median 8 to 130 ms), so it was not adopted and the 100 BPM track stays a known false
+lock. Tempi above 140 BPM are folded and not claimed: the corpus has no long clip of 150 to 180 BPM.
 
 In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
 the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
