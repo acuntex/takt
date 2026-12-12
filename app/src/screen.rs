@@ -212,8 +212,29 @@ impl Screen {
         }
         self.latest = self.latest.max(status.artwork_revision);
         self.palette = Palette::resolve(status.color.as_ref());
+        // The daemon resends the same snapshot every second, with the position of its last
+        // metadata update: only a changed base (position, duration, speed, state, revision or
+        // track) restarts the local count, or the play-head would fall back each time.
+        let rebase = changed
+            || self.status.as_ref().is_none_or(|old| {
+                (
+                    old.progress_ms,
+                    old.duration_ms,
+                    old.playback_speed,
+                    old.state,
+                    old.metadata_revision,
+                ) != (
+                    status.progress_ms,
+                    status.duration_ms,
+                    status.playback_speed,
+                    status.state,
+                    status.metadata_revision,
+                )
+            });
         self.status = Some(status);
-        self.at = now;
+        if rebase {
+            self.at = now;
+        }
     }
 
     fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>) {
@@ -722,6 +743,56 @@ mod tests {
         screen.tick(now + Duration::from_secs(3));
         assert_ne!(screen.view(now).revision, before);
         assert!(!is_sleeve(&screen, now), "the cover stays while offline");
+    }
+
+    #[test]
+    fn a_resent_unchanged_status_keeps_the_play_head_going() {
+        // The daemon resends the same snapshot every second; the position is the one of the last
+        // metadata update, so it must not become the new base each time.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let at = |s: &Screen, ms: u64| s.view(now + Duration::from_millis(ms)).position_ms;
+        feed(&mut screen, status("One", 0), now);
+        for second in 1..=3 {
+            let later = now + Duration::from_secs(second);
+            screen.apply(Event::Status(Box::new(status("One", 0))), later);
+        }
+        assert_eq!(at(&screen, 3_500), Some(13_500));
+    }
+
+    #[test]
+    fn a_new_base_from_the_daemon_moves_the_play_head() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 0), now);
+        let at = |s: &Screen, ms: u64| s.view(now + Duration::from_millis(ms)).position_ms;
+        let later = now + Duration::from_secs(5);
+        // A seek to a new position.
+        let mut seek = status("One", 0);
+        seek.progress_ms = Some(90_000);
+        screen.apply(Event::Status(Box::new(seek)), later);
+        assert_eq!(at(&screen, 6_000), Some(91_000));
+        // A seek back to the same number is told by the metadata revision.
+        let mut again = status("One", 0);
+        again.progress_ms = Some(90_000);
+        again.metadata_revision = 1;
+        screen.apply(Event::Status(Box::new(again)), now + Duration::from_secs(8));
+        assert_eq!(at(&screen, 8_500), Some(90_500));
+        // Pausing and resuming at the same number re-bases too.
+        let mut paused = status("One", 0);
+        paused.progress_ms = Some(90_000);
+        paused.metadata_revision = 1;
+        paused.state = State::Paused;
+        screen.apply(
+            Event::Status(Box::new(paused)),
+            now + Duration::from_secs(9),
+        );
+        let mut resumed = status("One", 0);
+        resumed.progress_ms = Some(90_000);
+        resumed.metadata_revision = 1;
+        screen.apply(
+            Event::Status(Box::new(resumed)),
+            now + Duration::from_secs(20),
+        );
+        assert_eq!(at(&screen, 20_250), Some(90_250));
     }
 
     #[test]
