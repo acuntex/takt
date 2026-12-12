@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Builds dist/com.github.acuntex.takt_<version>_all.ipk from the release ARMv7 daemon and native
-# screen (takt-app) plus the webOS app wrapper, native service, LS2 dev-mode role files, and init.d entrypoint.
+# screen (takt-app) plus the native webOS app entry, native service, LS2 dev-mode role files, and init.d entrypoint.
 #
 # The IPK is a plain ar archive with debian-binary, control.tar.gz and data.tar.gz.
 # No rootfs paths are written. Staging happens under dist/ and is removed afterwards.
@@ -116,9 +116,8 @@ cat >"$PACKAGES_DIR/packageinfo.json" <<EOF
 }
 EOF
 
-# --- web app wrapper ---
+# --- native app: appinfo (type native, main takt-app), icons and the binary ---
 install -m 0644 "$REPO_ROOT/packaging/appinfo.json" "$APP_DIR/appinfo.json"
-install -m 0644 "$REPO_ROOT/packaging/app-index.html" "$APP_DIR/index.html"
 install -m 0644 "$REPO_ROOT/packaging/icon.png" "$APP_DIR/icon.png"
 install -m 0644 "$REPO_ROOT/packaging/largeIcon.png" "$APP_DIR/largeIcon.png"
 install -m 0755 "$REPO_ROOT/packaging/setup.sh" "$SERVICE_DIR/setup.sh"
@@ -163,6 +162,13 @@ done
 
 # --- init.d entrypoint stays inside the service dir; postinst/deploy links it ---
 install -m 0755 "$REPO_ROOT/packaging/init.d/$INITD_NAME" "$INITD_DIR/$INITD_NAME"
+
+# --- the app's entry point must exist: webOS starts what appinfo.json names as `main` ---
+main_file="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["main"])' "$APP_DIR/appinfo.json")"
+[[ -x "$APP_DIR/$main_file" ]] || {
+  echo ">> FAIL: appinfo.json names main=$main_file but it is not an executable in the app directory" >&2
+  exit 1
+}
 
 # --- validate the staged binaries before writing the final artifact ---
 binary_machine="unknown"
