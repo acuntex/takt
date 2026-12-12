@@ -1466,3 +1466,17 @@ fn the_artwork_binds_to_the_metadata_it_arrived_with_whichever_came_first() {
     app.handle_event(track_with_art("Three", "http://198.51.100.20/c"));
     assert_eq!(bound(&app), 3);
 }
+
+#[test]
+fn a_cleared_cover_binds_nothing_and_does_not_take_the_next_covers_place() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(cover());
+    app.handle_event(PlaybackEvent::Artwork {
+        channel: 0,
+        image: None,
+    });
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    assert_eq!(bound(&app), 0, "the clear is no cover of this title");
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 3, "the cover that came after the clear");
+}
