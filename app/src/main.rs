@@ -271,9 +271,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut stage = Stage::default();
     // The intro plays on the first frame's picture; real screens wait for it. A screenshot or the
     // test pattern shows its own picture at once.
-    if shot.is_none() && !gradient && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
+    let played = shot.is_none() && !gradient;
+    if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
         return Ok(());
     }
+    // The landed figure flies into the status line's figure over the screen that appears now.
+    let mut flight_from = played.then(Instant::now);
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut frames = frames::Frames::new(Instant::now());
     let mut first = true;
@@ -616,6 +619,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 behind,
                 at - Duration::from_millis(600),
             )?;
+            // TAKT_SHOT_FLIGHT_MS=<ms> shows the intro's flight that long after the landing.
+            let flight_shot = std::env::var("TAKT_SHOT_FLIGHT_MS")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok());
+            stage.hold_figure(flight_shot.is_some());
             draw_scene(
                 &stage,
                 &renderer,
@@ -625,6 +633,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 at,
                 &react::Reaction::REST,
             );
+            if let Some(ms) = flight_shot {
+                if let Some((target, text, acc)) = stage.status_figure_target() {
+                    draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+                }
+            }
             draw_settings(
                 &mut layer_art,
                 &renderer,
@@ -673,6 +686,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             settings_tween.set(started, 0.0, SETTINGS_OUT_MS, anim::Curve::CoverOut);
         }
         let behind = settings_tween.value(started);
+        // The flight and the hold of the small figure agree on every frame.
+        let flight_ms = flight_from
+            .map(|since| started.saturating_duration_since(since).as_secs_f32() * 1000.0);
+        if flight_ms.is_some_and(|ms| ms >= intro::FLIGHT_MS) {
+            flight_from = None;
+        }
+        stage.hold_figure(flight_from.is_some());
         draw_scene(
             &stage,
             &renderer,
@@ -682,6 +702,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             started,
             &reaction,
         );
+        if let (Some(ms), Some(_)) = (flight_ms, flight_from) {
+            if let Some((target, text, acc)) = stage.status_figure_target() {
+                draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+            }
+        }
         draw_dock(
             &mut dock_art,
             &renderer,
@@ -732,6 +757,31 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
+}
+
+/// The landed figure on its way into the status line: `progress` 0 to 1, the target's box and the
+/// colours it settles into.
+fn draw_flight(
+    renderer: &Renderer,
+    figure: &figure_draw::FigureArt,
+    progress: f32,
+    target: (f32, f32, f32),
+    (text, acc): ([u8; 3], [u8; 3]),
+) {
+    let (left, top, side) = intro::flight_box(progress, target);
+    figure.draw(
+        renderer,
+        draw::Rect {
+            x: left,
+            y: top,
+            w: side,
+            h: side,
+        },
+        0.0,
+        1.0,
+        intro::flight_colours(progress, text, acc),
+        &[],
+    );
 }
 
 /// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and

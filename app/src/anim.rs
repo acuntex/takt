@@ -6,15 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::motion::Bezier;
 
-/// The five curves of the motion guide; nothing else is used. Not all are in use yet: the later
-/// pieces (settings, the reactive renderer) bring the rest.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the full set of named curves, used piece by piece"
-    )
-)]
+/// The five curves of the motion guide; nothing else is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Curve {
     /// Things appearing or settling.
