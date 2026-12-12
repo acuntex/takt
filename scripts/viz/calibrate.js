@@ -45,11 +45,6 @@ function bandTarget(band) {
   return band <= 12 ? 0.22 : 0.17;
 }
 
-function smoothstep(level) {
-  const t = Math.min(1, Math.max(0, (level - 0.15) / 0.7));
-  return t * t * (3 - 2 * t);
-}
-
 // The app's calibration state at a (re)connect. A track change does not reset it, so the tracks of
 // one recording share a state (a recording is one connection).
 function start(c) {
@@ -82,10 +77,11 @@ function simulate(frames, c, state = start(c)) {
         against = 0;
       }
     }
-    const e = smoothstep(Math.min(1, Math.max(0, (x - lo) / (hi - lo))));
+    // The dance energy is the calibrated loudness itself (before its follower).
+    const e = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
     total += dt;
     if (quiet) quietTime += dt;
-    if (e <= 0 || e >= 1) flat += dt;
+    if (e <= 0.02 || e >= 0.98) flat += dt;
   }
   Object.assign(state, { lo, hi, quiet, against });
   return {
