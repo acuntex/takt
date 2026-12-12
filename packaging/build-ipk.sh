@@ -120,6 +120,7 @@ EOF
 install -m 0644 "$REPO_ROOT/packaging/appinfo.json" "$APP_DIR/appinfo.json"
 install -m 0644 "$REPO_ROOT/packaging/icon.png" "$APP_DIR/icon.png"
 install -m 0644 "$REPO_ROOT/packaging/largeIcon.png" "$APP_DIR/largeIcon.png"
+install -m 0644 "$REPO_ROOT/packaging/splash.png" "$APP_DIR/splash.png"
 install -m 0755 "$REPO_ROOT/packaging/setup.sh" "$SERVICE_DIR/setup.sh"
 
 # --- native service ---
@@ -169,6 +170,15 @@ main_file="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["mai
   echo ">> FAIL: appinfo.json names main=$main_file but it is not an executable in the app directory" >&2
   exit 1
 }
+
+# --- every picture appinfo.json names must be in the app directory ---
+for key in icon largeIcon splashBackground; do
+  picture="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$APP_DIR/appinfo.json" "$key")"
+  [[ -z "$picture" || -f "$APP_DIR/$picture" ]] || {
+    echo ">> FAIL: appinfo.json names $key=$picture but it is not in the app directory" >&2
+    exit 1
+  }
+done
 
 # --- validate the staged binaries before writing the final artifact ---
 binary_machine="unknown"
