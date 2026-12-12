@@ -362,3 +362,92 @@ async fn raw_pcm_and_foreign_codecs_are_rejected() {
     handle.stop().await.expect("stop the empty pipeline");
     env.cleanup();
 }
+
+fn out_len(env: &TestEnv) -> u64 {
+    std::fs::metadata(env.tmp.join("pacat.out"))
+        .map(|meta| meta.len())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn flush_waits_for_the_player_and_drops_the_backlog() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare();
+    let gate = env.tmp.join("pacat.gate");
+    std::env::set_var("FAKE_PACAT_GATE_FILE", &gate);
+    std::env::set_var("FAKE_PACAT_MODE", "gated");
+    std::env::set_var("FAKE_GST_MODE", "burst");
+    std::env::set_var("FAKE_GST_BURST_BYTES", "365000");
+    let (mut sink, handle) = start();
+    sink.open_stream(flac_format()).expect("open the stream");
+    // The player is held: the pipe fills, one write is in flight and the bridge fills behind it. The
+    // burst (365 000 B) exceeds pipe + chunk + bridge (about 168 000 B), so the decoder still holds
+    // bytes that a flush must not let through.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The flush must wait for that in-flight write, which only the gate lets finish.
+    let flusher = std::thread::spawn(move || {
+        sink.flush().expect("flush");
+        sink
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let returned_early = flusher.is_finished();
+    // Open the gate before judging, so a failure here does not leave the flush and the children hung.
+    std::fs::write(&gate, b"go").expect("open the gate");
+    assert!(
+        !returned_early,
+        "the flush returned before the player took its write"
+    );
+
+    // Poll instead of joining under a timeout: a join would keep the runtime from shutting down if
+    // the flush never wakes, and the test would hang instead of failing.
+    let finished = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !flusher.is_finished() {
+        assert!(
+            tokio::time::Instant::now() < finished,
+            "the flush finished after the gate opened"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let sink = flusher.join().expect("flush thread");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        out_len(&env) < 365_000,
+        "the backlog present at the flush was dropped, so not every byte of the burst arrived ({})",
+        out_len(&env)
+    );
+
+    drop(sink);
+    handle.stop().await.expect("stop the pipeline");
+    env.cleanup();
+}
+
+#[tokio::test]
+async fn the_sink_reports_the_players_underruns_after_the_next_command() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare();
+    std::env::set_var("FAKE_PACAT_MODE", "cat");
+    std::env::set_var("FAKE_GST_MODE", "burst");
+    std::env::set_var("FAKE_GST_BURST_BYTES", "20000");
+    let (mut sink, handle) = start();
+    assert_eq!(sink.underruns(), 0);
+    sink.open_stream(flac_format()).expect("open the stream");
+
+    // The burst reaches the player and the bridge then stays dry: one underrun. The count is
+    // published to the handles after each command, so a cheap command refreshes it.
+    // Let the burst reach the player before any command: a flush resets the dry-spell bookkeeping.
+    let arrived = tokio::time::Instant::now() + Duration::from_secs(5);
+    while out_len(&env) < 20_000 && tokio::time::Instant::now() < arrived {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sink.underruns() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sink.flush().expect("flush");
+    }
+    assert_eq!(sink.underruns(), 1);
+
+    handle.stop().await.expect("stop the pipeline");
+    env.cleanup();
+}
