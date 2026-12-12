@@ -285,6 +285,21 @@ fn a_delay_write_fails_instead_of_replacing_an_unreadable_file() {
 }
 
 #[test]
+fn a_config_that_cannot_be_read_is_an_error_and_never_a_new_identity() {
+    let dir = TempDir::new("unreadable");
+    // A directory where the file should be: reading fails with something other than "not found".
+    let path = dir.path().join("config.json");
+    fs::create_dir(&path).expect("create dir in place of the file");
+
+    let error = Config::load(&path).expect_err("an unreadable config must not be replaced");
+    assert!(
+        format!("{error:#}").contains("failed to read config"),
+        "{error:#}"
+    );
+    assert!(path.is_dir(), "nothing was written over it");
+}
+
+#[test]
 fn corrupt_identity_file_is_replaced_instead_of_blocking_startup() {
     let dir = TempDir::new("corrupt");
     let path = dir.path().join("config.json");
