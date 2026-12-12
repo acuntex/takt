@@ -28,6 +28,7 @@ mod settings;
 mod settings_draw;
 mod shadow;
 mod shapes;
+mod stage;
 mod status;
 mod text;
 mod tilt;

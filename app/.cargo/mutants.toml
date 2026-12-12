@@ -61,4 +61,6 @@ exclude_re = [
   # value for both; only f32 rounding (about 1e-7 degrees) differs.
   '^src/react\.rs:\d+:28: replace - with \+ in Engine::sway',
   '^src/react\.rs:\d+:40: replace \+ with - in Engine::sway',
+  # `ms < 30.0` in `stage::ring`: at 30 ms the rise `ms / 30` and the fall `e^0` are both 1.
+  '^src/stage\.rs:\d+:\d+: replace < with <= in ring',
 ]
