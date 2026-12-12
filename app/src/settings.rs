@@ -24,6 +24,10 @@ pub enum Row {
     Reaction,
     /// One of its three buttons: a pointer target that acts on the Reaction row.
     Level(Intensity),
+    /// The About row's Open button.
+    About,
+    /// The About card's only control, Close.
+    Close,
     Done,
 }
 
@@ -45,13 +49,23 @@ const CLOSE_AFTER: Duration = Duration::from_secs(180);
 const LAYER_DIM: f32 = 0.45;
 const DIM_MS: f32 = 1400.0;
 const WAKE_MS: f32 = 600.0;
+/// The About card opens in 500 ms and closes at 0.7 times that.
+const ABOUT_IN_MS: f32 = 500.0;
+const ABOUT_OUT_MS: f32 = 350.0;
 /// After the layer closed itself, the dimmer stays this long while idle takes over, which is
 /// longer than idle needs to reach the same darkness.
 const HANDOVER: Duration = Duration::from_millis(1500);
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
-/// add About here.
-pub const FOCUS_ORDER: [Row; 5] = [Row::Pin, Row::Name, Row::Delay, Row::Reaction, Row::Done];
+/// are all here; the About card is a layer of its own on top (see [`Settings::about_amount`]).
+pub const FOCUS_ORDER: [Row; 6] = [
+    Row::Pin,
+    Row::Name,
+    Row::Delay,
+    Row::Reaction,
+    Row::About,
+    Row::Done,
+];
 
 /// The beat reaction's buttons, left to right.
 pub const LEVELS: [Intensity; 3] = [Intensity::Off, Intensity::Subtle, Intensity::Lively];
@@ -90,6 +104,9 @@ pub struct Settings {
     post_at: Option<Instant>,
     /// The value last posted and when, until the daemon reports it.
     sent: Option<(u16, Instant)>,
+    /// Whether the About card is up, and how far it has come (0 gone, 1 there).
+    about: bool,
+    about_tween: Option<Tween>,
     /// The beat reaction shown: the daemon's value, or the one just chosen.
     reaction: Intensity,
     /// The value last chosen and when, until the daemon reports it.
@@ -122,6 +139,10 @@ impl Settings {
 
     /// The pointer moved over a control (or off every control): it takes the focus.
     pub fn pointer_moved(&mut self, over: Option<Row>) {
+        if self.about {
+            // The card has one control and it always has the focus.
+            return;
+        }
         if let Some(row) = over.filter(|_| self.open) {
             if self.draft.is_some() {
                 // While editing only Save and Cancel take the pointer.
@@ -146,8 +167,14 @@ impl Settings {
     pub fn pointer_pressed(&mut self, over: Option<Row>) {
         self.pointer_moved(over);
         let editing = self.draft.is_some();
-        self.held =
-            over.filter(|r| self.open && (!editing || matches!(r, Row::Name | Row::Cancel)));
+        self.held = over.filter(|r| {
+            self.open
+                && if self.about {
+                    *r == Row::Close
+                } else {
+                    !editing || matches!(r, Row::Name | Row::Cancel)
+                }
+        });
     }
 
     /// The button went up: over the control it went down on, that control acts.
@@ -165,6 +192,7 @@ impl Settings {
             Some(Row::Less) => self.step(-1, now),
             Some(Row::More) => self.step(1, now),
             Some(Row::Level(level)) => return self.choose(level, now),
+            Some(Row::Close) => self.show_about(false, now),
             _ => return self.activate(now),
         }
         Act::Nothing
@@ -196,7 +224,7 @@ impl Settings {
         let quiet = now.saturating_duration_since(last);
         if quiet >= CLOSE_AFTER {
             self.dim_to(now, LAYER_DIM, 0.0);
-            self.close();
+            self.close(now);
             self.dimmer = None;
             self.handover_until = Some(now + HANDOVER);
             return Act::TimedOut;
@@ -253,6 +281,25 @@ impl Settings {
             return Some(self.delay);
         }
         None
+    }
+
+    /// Whether the About card is up (or on its way out).
+    pub fn about_open(&self) -> bool {
+        self.about
+    }
+
+    /// How far the About card has come, 0 to 1; it also covers the way out after the layer closed.
+    pub fn about_amount(&self, now: Instant) -> f32 {
+        self.about_tween.as_ref().map_or(0.0, |t| t.value(now))
+    }
+
+    fn show_about(&mut self, up: bool, now: Instant) {
+        self.about = up;
+        let tween = self
+            .about_tween
+            .get_or_insert_with(|| Tween::new(0.0, 1.0, now));
+        let ms = if up { ABOUT_IN_MS } else { ABOUT_OUT_MS };
+        tween.set(now, f32::from(u8::from(up)), ms, Curve::Out);
     }
 
     /// The beat reaction to show.
@@ -387,7 +434,10 @@ impl Settings {
     }
 
     /// Closes the panel. The PIN is hidden again and forgotten.
-    fn close(&mut self) -> Act {
+    fn close(&mut self, now: Instant) -> Act {
+        if self.about {
+            self.show_about(false, now);
+        }
         self.open = false;
         self.held = None;
         self.draft = None;
@@ -422,11 +472,18 @@ impl Settings {
         if !self.open {
             return Act::Nothing;
         }
+        if self.about {
+            // Close is the only control: OK or Back closes the card and nothing else moves.
+            if matches!(key, Key::Ok | Key::Back) {
+                self.show_about(false, now);
+            }
+            return Act::Nothing;
+        }
         if self.draft.is_some() {
             return self.edit_key(key, now);
         }
         match key {
-            Key::Back => self.close(),
+            Key::Back => self.close(now),
             Key::Up => {
                 self.focus = self.focus.saturating_sub(1);
                 Act::Nothing
@@ -462,7 +519,15 @@ impl Settings {
             };
         }
         match self.focus() {
-            Row::Done => self.close(),
+            Row::Done => self.close(now),
+            Row::About => {
+                self.show_about(true, now);
+                Act::Nothing
+            }
+            Row::Close => {
+                self.show_about(false, now);
+                Act::Nothing
+            }
             Row::Name => self.start_edit(),
             Row::Delay | Row::Less | Row::More | Row::Cancel | Row::Reaction | Row::Level(_) => {
                 Act::Nothing
@@ -502,13 +567,13 @@ mod tests {
         let mut s = open();
         s.key(Key::Up);
         assert_eq!(s.focus(), Row::Pin);
-        for _ in 0..4 {
+        for _ in 0..5 {
             s.key(Key::Down);
         }
         assert_eq!(s.focus(), Row::Done);
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
-        for _ in 0..4 {
+        for _ in 0..5 {
             s.key(Key::Up);
         }
         assert_eq!(s.focus(), Row::Pin);
@@ -553,7 +618,7 @@ mod tests {
     fn done_closes_and_a_late_pin_after_closing_is_dropped() {
         let mut s = open();
         s.key(Key::Ok); // ReadPin requested
-        for _ in 0..4 {
+        for _ in 0..5 {
             s.key(Key::Down);
         }
         assert_eq!(s.key(Key::Ok), Act::Closed);
@@ -878,7 +943,94 @@ mod tests {
         s.key(Key::Down);
         assert_eq!(s.focus(), Row::Reaction);
         s.key(Key::Down);
+        assert_eq!(s.focus(), Row::About);
+        s.key(Key::Down);
         assert_eq!(s.focus(), Row::Done);
+    }
+
+    fn on_about() -> Settings {
+        let mut s = open();
+        for _ in 0..4 {
+            s.key(Key::Down);
+        }
+        assert_eq!(s.focus(), Row::About);
+        s
+    }
+
+    #[test]
+    fn ok_on_about_opens_the_card_and_ok_or_back_closes_only_the_card() {
+        let t0 = Instant::now();
+        for closing in [Key::Ok, Key::Back] {
+            let mut s = on_about();
+            assert!(!s.about_open());
+            assert_eq!(s.key_at(Key::Ok, t0), Act::Nothing);
+            assert!(s.about_open());
+            assert_eq!(
+                s.key_at(closing, t0),
+                Act::Nothing,
+                "{closing:?} leaves Settings up"
+            );
+            assert!(!s.about_open() && s.is_open());
+            assert_eq!(s.focus(), Row::About, "focus returns to the About row");
+        }
+    }
+
+    #[test]
+    fn with_the_card_up_no_other_key_moves_anything() {
+        let t0 = Instant::now();
+        let mut s = on_about();
+        s.key_at(Key::Ok, t0);
+        for key in [Key::Up, Key::Down, Key::Left, Key::Right] {
+            assert_eq!(s.key_at(key, t0), Act::Nothing);
+        }
+        assert_eq!(s.focus(), Row::About);
+        assert!(s.about_open());
+    }
+
+    #[test]
+    fn the_card_comes_in_over_500_ms_and_leaves_in_350() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let mut s = on_about();
+        assert_eq!(s.about_amount(t0), 0.0);
+        s.key_at(Key::Ok, t0);
+        assert!(s.about_amount(ms(100)) > 0.0 && s.about_amount(ms(100)) < 1.0);
+        assert!((s.about_amount(ms(500)) - 1.0).abs() < 0.001);
+        s.key_at(Key::Back, ms(1000));
+        assert!(s.about_amount(ms(1100)) < 1.0 && s.about_amount(ms(1100)) > 0.0);
+        assert!(s.about_amount(ms(1350)).abs() < 0.001, "gone after 350 ms");
+    }
+
+    #[test]
+    fn the_close_button_by_pointer_closes_the_card_and_nothing_else_takes_the_pointer() {
+        let t0 = Instant::now();
+        let mut s = on_about();
+        s.pointer_pressed(Some(Row::About));
+        assert_eq!(s.pointer_released_at(Some(Row::About), t0), Act::Nothing);
+        assert!(s.about_open(), "the About row opened it");
+        s.pointer_pressed(Some(Row::Done));
+        assert_eq!(s.pointer_released_at(Some(Row::Done), t0), Act::Nothing);
+        assert!(s.is_open() && s.about_open(), "Done is behind the card");
+        s.pointer_moved(Some(Row::Pin));
+        assert_eq!(s.focus(), Row::About);
+        s.pointer_pressed(Some(Row::Close));
+        assert_eq!(s.pressed(), Some(Row::Close));
+        s.pointer_released_at(Some(Row::Close), t0);
+        assert!(!s.about_open() && s.is_open());
+    }
+
+    #[test]
+    fn closing_settings_closes_the_card_with_it_and_a_timeout_too() {
+        let t0 = Instant::now();
+        let mut s = on_about();
+        s.key_at(Key::Ok, t0);
+        s.touch(t0);
+        assert_eq!(s.update(t0 + Duration::from_secs(180)), Act::TimedOut);
+        assert!(!s.about_open() && !s.is_open());
+        assert!(
+            s.about_amount(t0 + Duration::from_secs(180) + Duration::from_millis(100)) < 1.0,
+            "it leaves with the layer"
+        );
     }
 
     fn on_reaction() -> Settings {
