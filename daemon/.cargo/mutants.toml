@@ -94,4 +94,7 @@ exclude_re = [
   # The sibling-config fallback of `main` (`path != config_path`) runs only when the primary config
   # cannot be read and the executable's directory holds one: a jail the host does not have.
   '^src/main\.rs:\d+:\d+: replace (match guard path != config_path with (true|false)|!= with == in main)',
+  # A bin of the onset detector's 1024-point spectrum sits on a multiple of 46.875 Hz, which is
+  # never exactly the 150 Hz or 4000 Hz edge of a band: `<` and `<=` pick the same band for every bin.
+  '^src/onset\.rs:\d+:\d+: replace < with <= in Detector::flux',
 ]
