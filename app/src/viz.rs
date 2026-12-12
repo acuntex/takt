@@ -22,6 +22,15 @@ pub struct Stream {
     pub spectrum: u32,
 }
 
+/// The band most of an onset's energy was in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Band {
+    Low,
+    Mid,
+    High,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Data {
     Beat {
@@ -38,6 +47,11 @@ pub enum Data {
     Spectrum(Vec<u16>),
     /// An onset and its strength.
     Peak(u8),
+    /// An onset the daemon found in the audio itself (not the server's `Peak`): strength 0 to 1.
+    Onset {
+        strength: f32,
+        band: Band,
+    },
 }
 
 impl Data {
@@ -48,6 +62,7 @@ impl Data {
             Data::FPeak { .. } => 2,
             Data::Spectrum(_) => 3,
             Data::Peak(_) => 4,
+            Data::Onset { .. } => 5,
         }
     }
 }
@@ -91,6 +106,8 @@ struct Raw {
     spectrum: Vec<RawSpectrum>,
     #[serde(default)]
     peaks: Vec<RawPeak>,
+    #[serde(default)]
+    onsets: Vec<RawOnset>,
 }
 
 /// Tells an absent field (`None`) from a `null` one (`Some(None)`).
@@ -131,6 +148,13 @@ struct RawFPeak {
 struct RawSpectrum {
     in_ms: i64,
     bins: Vec<u16>,
+}
+
+#[derive(Deserialize)]
+struct RawOnset {
+    in_ms: i64,
+    strength: f32,
+    band: Band,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +215,21 @@ impl Batch {
         }
         for p in raw.peaks {
             add(p.in_ms, Data::Peak(p.strength));
+        }
+        for o in raw.onsets {
+            // A strength outside 0 to 1 (or not a number) is the daemon's bug: clamp, never trust.
+            let strength = if o.strength.is_finite() {
+                o.strength.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            add(
+                o.in_ms,
+                Data::Onset {
+                    strength,
+                    band: o.band,
+                },
+            );
         }
         Ok(Self {
             stream: raw.stream,
@@ -304,6 +343,63 @@ mod tests {
                 (at(t0, 120), Data::Beat { downbeat: true }),
             ]
         );
+    }
+
+    #[test]
+    fn onsets_are_their_own_frame_type_apart_from_the_servers_peaks() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let json = r#"{"peaks":[{"in_ms":10,"strength":200}],
+            "onsets":[{"in_ms":20,"strength":0.75,"band":"low"},
+                      {"in_ms":30,"strength":7.0,"band":"high"},
+                      {"in_ms":40,"strength":0.1,"band":"mid"}]}"#;
+        let mut frames = Batch::parse(json, t0).unwrap().frames;
+        frames.sort_by_key(|f| f.at);
+        let got: Vec<Data> = frames.into_iter().map(|f| f.data).collect();
+        assert_eq!(
+            got,
+            vec![
+                Data::Peak(200),
+                Data::Onset {
+                    strength: 0.75,
+                    band: Band::Low
+                },
+                Data::Onset {
+                    strength: 1.0,
+                    band: Band::High
+                },
+                Data::Onset {
+                    strength: 0.1,
+                    band: Band::Mid
+                },
+            ]
+        );
+        assert!(Batch::parse(
+            r#"{"onsets":[{"in_ms":1,"strength":0.5,"band":"sub"}]}"#,
+            t0
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_flood_of_onsets_is_bounded_and_does_not_push_out_beats() {
+        let t0 = Instant::now();
+        let mut queue = Queue::default();
+        let beat = Frame {
+            at: at(t0, 5_000),
+            data: Data::Beat { downbeat: false },
+        };
+        let onsets = (0..1_000).map(|i| Frame {
+            at: at(t0, 1_000 + i),
+            data: Data::Onset {
+                strength: 0.5,
+                band: Band::Mid,
+            },
+        });
+        queue.apply(Batch {
+            frames: std::iter::once(beat).chain(onsets).collect(),
+            ..Batch::default()
+        });
+        assert_eq!(queue.len(), CAPACITY + 1);
     }
 
     #[test]

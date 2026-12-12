@@ -538,8 +538,9 @@ impl Engine {
                         0.0
                     };
                 }
-                // Onsets are not used yet; the beats carry the hits.
-                Data::Peak(_) | Data::Beat { .. } => {}
+                // The server's peaks are not used; the beats carry the hits. The daemon's own
+                // onsets are used from a later layer.
+                Data::Peak(_) | Data::Beat { .. } | Data::Onset { .. } => {}
             }
         }
     }
