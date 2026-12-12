@@ -2,3 +2,11 @@
 #
 # A surviving mutant is a test gap or an exemption with a reason, never a number to accept. Put an
 # exemption in `exclude_re` with a comment saying why the mutant cannot change behaviour.
+
+exclude_re = [
+  # The retry on `AlreadyExists` needs a file that already carries this process's id, the current
+  # nanosecond and the next counter value in its name: no input can produce it. The exclusive create
+  # (`create_new`) is what keeps an existing file safe, and `create_temp_file`'s tests pin where the
+  # file goes.
+  '^src/config\.rs:\d+:\d+: replace match guard err\.kind\(\) == std::io::ErrorKind::AlreadyExists with false in Config::create_temp_file',
+]

@@ -344,3 +344,35 @@ fn set_private_permissions(path: &Path) -> Result<()> {
 fn set_private_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Component;
+
+    /// The temp file of a config sits next to it, so the final rename stays on one filesystem.
+    #[test]
+    fn the_temp_file_is_created_next_to_the_config() {
+        let dir = std::env::temp_dir().join(format!("takt-config-unit-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create dir");
+        let config = Config::fresh(dir.join("config.json")).expect("fresh config");
+        let (tmp, file) = config.create_temp_file().expect("temp file");
+        drop(file);
+        let parent = tmp.parent().map(Path::to_path_buf);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(parent.as_deref(), Some(dir.as_path()));
+    }
+
+    /// A bare file name has an empty parent; its temp file goes to the current directory as `./`.
+    #[test]
+    fn a_bare_config_name_puts_the_temp_file_in_the_current_directory() {
+        let name = format!("takt-config-unit-bare-{}.json", std::process::id());
+        let config = Config::fresh(PathBuf::from(&name)).expect("fresh config");
+        let (tmp, file) = config.create_temp_file().expect("temp file");
+        drop(file);
+        let first = tmp.components().next();
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&name);
+        assert_eq!(first, Some(Component::CurDir), "{}", tmp.display());
+    }
+}
