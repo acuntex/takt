@@ -9,4 +9,12 @@ exclude_re = [
   # (`create_new`) is what keeps an existing file safe, and `create_temp_file`'s tests pin where the
   # file goes.
   '^src/config\.rs:\d+:\d+: replace match guard err\.kind\(\) == std::io::ErrorKind::AlreadyExists with false in Config::create_temp_file',
+  # `elapsed() < ttl` against `<=`: they differ only at an elapsed time of exactly the ttl, which a
+  # running clock never shows twice and a test cannot fix.
+  '^src/foreground\.rs:\d+:\d+: replace < with <= in ForegroundCache::read',
+  # The `!` that logs only the first failure of a run prints to stderr and changes no value.
+  '^src/foreground\.rs:\d+:\d+: delete ! in ForegroundCache::read',
+  # `records.len() > MAX_RECORDS_PROBED` only chooses whether to log "n further record(s)"; the
+  # records probed are the same either way.
+  '^src/discovery\.rs:\d+:\d+: replace > with (==|>=) in resolve',
 ]
