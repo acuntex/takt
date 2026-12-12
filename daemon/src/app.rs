@@ -876,26 +876,19 @@ impl App {
         let Some(control) = self.control.clone() else {
             return Err(anyhow!("no connection is established"));
         };
-        match command {
-            "play" => control.play().await,
-            "pause" => control.pause().await,
-            "next" => control.next().await,
-            "previous" => control.previous().await,
-            other if other.starts_with("seek:") => {
-                let position = other[5..]
-                    .parse::<u64>()
-                    .map_err(|_| anyhow!("malformed seek target {other:?}"))?;
+        match parse_transport(command)? {
+            Transport::Play => control.play().await,
+            Transport::Pause => control.pause().await,
+            Transport::Next => control.next().await,
+            Transport::Previous => control.previous().await,
+            Transport::Seek(position) => {
                 self.set_seeking(true);
                 control.seek(position).await
             }
-            other if other.starts_with("seek_rel:") => {
-                let offset = other[9..]
-                    .parse::<i64>()
-                    .map_err(|_| anyhow!("malformed seek offset {other:?}"))?;
+            Transport::SeekRelative(offset) => {
                 self.set_seeking(true);
                 control.seek_relative(offset).await
             }
-            other => Err(anyhow!("unsupported transport command {other:?}")),
         }
     }
 
@@ -973,6 +966,42 @@ enum SessionInput {
     Event(Event),
     Command(Option<String>),
     Volume(Option<(u8, bool)>),
+}
+
+/// A controller command from the HTTP layer, read.
+#[derive(Debug, PartialEq, Eq)]
+enum Transport {
+    Play,
+    Pause,
+    Next,
+    Previous,
+    Seek(u64),
+    SeekRelative(i64),
+}
+
+/// Reads `play`, `pause`, `next`, `previous`, `seek:<ms>` or `seek_rel:<ms>`.
+fn parse_transport(command: &str) -> Result<Transport> {
+    match command {
+        "play" => Ok(Transport::Play),
+        "pause" => Ok(Transport::Pause),
+        "next" => Ok(Transport::Next),
+        "previous" => Ok(Transport::Previous),
+        other => {
+            if let Some(target) = other.strip_prefix("seek:") {
+                target
+                    .parse()
+                    .map(Transport::Seek)
+                    .map_err(|_| anyhow!("malformed seek target {other:?}"))
+            } else if let Some(offset) = other.strip_prefix("seek_rel:") {
+                offset
+                    .parse()
+                    .map(Transport::SeekRelative)
+                    .map_err(|_| anyhow!("malformed seek offset {other:?}"))
+            } else {
+                Err(anyhow!("unsupported transport command {other:?}"))
+            }
+        }
+    }
 }
 
 /// Waits for an HTTP controller command, or forever when no receiver was installed.
@@ -1152,5 +1181,92 @@ mod tests {
             assert_eq!((channel.width, channel.height), (640, 640));
         }
         assert_eq!(MAX_ARTWORK_BYTES, 1_048_576);
+    }
+
+    #[test]
+    fn transport_commands_are_read_with_their_numbers() {
+        for (text, expected) in [
+            ("play", Transport::Play),
+            ("pause", Transport::Pause),
+            ("next", Transport::Next),
+            ("previous", Transport::Previous),
+            ("seek:90000", Transport::Seek(90_000)),
+            ("seek:0", Transport::Seek(0)),
+            ("seek_rel:15000", Transport::SeekRelative(15_000)),
+            ("seek_rel:-15000", Transport::SeekRelative(-15_000)),
+        ] {
+            assert_eq!(parse_transport(text).expect(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_or_unknown_transport_command_is_refused_with_its_text() {
+        for (text, message) in [
+            ("seek:", "malformed seek target"),
+            ("seek:-5", "malformed seek target"),
+            ("seek:abc", "malformed seek target"),
+            ("seek_rel:", "malformed seek offset"),
+            ("seek_rel:1.5", "malformed seek offset"),
+            ("seek", "unsupported transport command"),
+            ("stop", "unsupported transport command"),
+            ("", "unsupported transport command"),
+        ] {
+            let error = parse_transport(text).expect_err(text);
+            let error = error.to_string();
+            assert!(error.contains(message), "{text}: {error}");
+            assert!(
+                error.contains(&format!("{text:?}")),
+                "names the text: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_command_and_volume_event_come_from_their_receivers() {
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let mut commands = Some(command_rx);
+        command_tx.send("pause".to_owned()).expect("send");
+        assert_eq!(next_command(&mut commands).await.as_deref(), Some("pause"));
+        drop(command_tx);
+        assert_eq!(
+            next_command(&mut commands).await,
+            None,
+            "the sender is gone"
+        );
+
+        let (volume_tx, volume_rx) = mpsc::unbounded_channel();
+        let mut volumes = Some(volume_rx);
+        volume_tx.send((30, true)).expect("send");
+        assert_eq!(next_volume_event(&mut volumes).await, Some((30, true)));
+        drop(volume_tx);
+        assert_eq!(next_volume_event(&mut volumes).await, None);
+    }
+
+    #[tokio::test]
+    async fn without_a_receiver_nothing_ever_arrives() {
+        let wait = Duration::from_millis(30);
+        let mut commands = None;
+        assert!(tokio::time::timeout(wait, next_command(&mut commands))
+            .await
+            .is_err());
+        let mut volumes = None;
+        assert!(tokio::time::timeout(wait, next_volume_event(&mut volumes))
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn stream_end_reasons_have_stable_log_names() {
+        assert_eq!(end_reason_name(StreamEndReason::End), "end");
+        assert_eq!(
+            end_reason_name(StreamEndReason::RoleRemoved),
+            "role_removed"
+        );
+    }
+
+    #[test]
+    fn the_log_timestamp_is_unix_milliseconds() {
+        // 2020-09-13 in milliseconds: any real clock is past it.
+        assert!(unix_millis() > 1_600_000_000_000);
     }
 }
