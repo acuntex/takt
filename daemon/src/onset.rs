@@ -491,39 +491,40 @@ mod tests {
         detector
     }
 
+    /// `lead` quiet windows of 1.0 followed by `rest`.
+    fn after_quiet(lead: usize, rest: &[f32]) -> Vec<f32> {
+        let mut totals = vec![1.0; lead];
+        totals.extend_from_slice(rest);
+        totals
+    }
+
     #[test]
-    fn a_peak_needs_three_windows_and_to_stand_above_both_neighbours() {
-        assert!(with_fluxes(&[1.0, 100.0]).pick().is_none());
-        assert!(
-            with_fluxes(&[1.0, 100.0, 1.0]).pick().is_some(),
-            "three are enough"
-        );
-        assert!(
-            with_fluxes(&[1.0, 100.0, 100.0]).pick().is_none(),
-            "not above the next"
-        );
-        assert!(
-            with_fluxes(&[100.0, 100.0, 1.0]).pick().is_none(),
-            "not above the one before"
-        );
-        assert!(
-            with_fluxes(&[1.0, 1.0, 100.0]).pick().is_none(),
-            "rising still"
-        );
+    fn a_peak_needs_some_history_and_to_stand_above_both_neighbours() {
+        // Ten windows are the least that mean anything.
+        assert!(with_fluxes(&after_quiet(6, &[1.0, 100.0, 1.0]))
+            .pick()
+            .is_none());
+        assert!(with_fluxes(&after_quiet(7, &[1.0, 100.0, 1.0]))
+            .pick()
+            .is_some());
+        let enough = |tail: [f32; 3]| with_fluxes(&after_quiet(7, &tail)).pick().is_some();
+        assert!(!enough([1.0, 100.0, 100.0]), "not above the next");
+        assert!(!enough([100.0, 100.0, 1.0]), "not above the one before");
+        assert!(!enough([1.0, 1.0, 100.0]), "rising still");
     }
 
     #[test]
     fn the_threshold_is_the_median_of_the_history_times_1_5_plus_the_floor() {
-        // The history is 10 10 10 40 40 40 with the median 40, so the threshold is 62; the peak's
-        // neighbours are 40 before and 10 after.
-        let history = [10.0, 10.0, 10.0, 40.0, 40.0, 40.0];
+        // The history is five 10s and five 40s with the median 40, so the threshold is 62; the
+        // peak's neighbours are 40 before and 10 after.
+        let history = [10.0, 10.0, 10.0, 10.0, 10.0, 40.0, 40.0, 40.0, 40.0, 40.0];
         let mut weak = history.to_vec();
         weak.extend([50.0, 10.0]);
         assert!(with_fluxes(&weak).pick().is_none(), "50 is under 62");
         let mut strong = history.to_vec();
         strong.extend([93.0, 10.0]);
         let onset = with_fluxes(&strong).pick().expect("93 is over 62");
-        assert_eq!(onset.at, 100_000 + 512 * 6);
+        assert_eq!(onset.at, 100_000 + 512 * 10);
         assert!((onset.strength - 0.5).abs() < 1e-4, "{}", onset.strength);
         let mut huge = history.to_vec();
         huge.extend([5_000.0, 10.0]);
@@ -532,8 +533,8 @@ mod tests {
 
     #[test]
     fn the_refractory_period_is_over_exactly_after_12_000_samples() {
-        let totals = [1.0, 1.0, 1.0, 1.0, 100.0, 1.0];
-        let centre = 100_000 + 512 * 4;
+        let totals = after_quiet(10, &[100.0, 1.0]);
+        let centre = 100_000 + 512 * 10;
         let mut inside = with_fluxes(&totals);
         inside.last_fired = Some(centre - REFRACTORY + 1);
         assert!(inside.pick().is_none());
@@ -545,8 +546,8 @@ mod tests {
     #[test]
     fn the_band_is_the_one_with_most_of_the_flux() {
         let at = |bands: [f32; 3]| {
-            let mut detector = with_fluxes(&[1.0, 1.0, 1.0, 1.0, 100.0, 1.0]);
-            detector.fluxes[4].2 = bands;
+            let mut detector = with_fluxes(&after_quiet(10, &[100.0, 1.0]));
+            detector.fluxes[10].2 = bands;
             detector.pick().unwrap().band
         };
         assert_eq!(at([10.0, 5.0, 1.0]), Band::Low);
