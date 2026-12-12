@@ -3,10 +3,11 @@
 //! One thread does the blocking I/O and hands plain events to the render loop.
 
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::http::{self, Sse};
 use crate::status::Status;
+use crate::viz;
 
 #[derive(Debug)]
 pub enum Event {
@@ -21,6 +22,8 @@ pub enum Event {
         revision: u64,
         image: Option<Vec<u8>>,
     },
+    /// The beats, loudness and spectrum the daemon announces ahead of time.
+    Viz(Box<viz::Batch>),
 }
 
 #[derive(Clone, Copy)]
@@ -81,9 +84,18 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
         let Ok(Some(event)) = sse.next() else {
             return Ended::ConnectionLost;
         };
-        // Named events (`audio`) are for the beat layers of a later piece.
-        if event.name.is_some() {
-            continue;
+        match event.name.as_deref() {
+            Some("viz") => {
+                if let Ok(batch) = viz::Batch::parse(&event.data, Instant::now()) {
+                    if tx.send(Event::Viz(Box::new(batch))).is_err() {
+                        return Ended::ReceiverGone;
+                    }
+                }
+                continue;
+            }
+            // Other named events (`audio`) are not used.
+            Some(_) => continue,
+            None => {}
         }
         let Ok(status) = Status::parse(&event.data) else {
             continue;
@@ -219,6 +231,36 @@ mod tests {
     }
 
     #[test]
+    fn viz_events_arrive_dated_and_a_broken_one_is_skipped() {
+        let addr = daemon(|path, _, mut stream| {
+            if path == "/events" {
+                let _ = stream.write_all(SSE_HEAD);
+                let _ = stream.write_all(b"event: viz\ndata: not json\n\n");
+                let _ = stream.write_all(
+                    b"event: viz\ndata: {\"beats\":[{\"in_ms\":100,\"downbeat\":true}]}\n\n",
+                );
+                let _ = stream.write_all(&status("playing", 0));
+                hold();
+            } else {
+                no_artwork(path, stream);
+            }
+        });
+        let before = Instant::now();
+        let events = collect(&spawn_with(addr, FAST), |e| statuses(e).len() == 1);
+        let batches: Vec<&viz::Batch> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Viz(batch) => Some(&**batch),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(batches.len(), 1, "the broken one is skipped");
+        let beat = &batches[0].frames[0];
+        assert_eq!(beat.data, viz::Data::Beat { downbeat: true });
+        assert!(beat.at >= before + Duration::from_millis(100));
+    }
+
+    #[test]
     fn artwork_is_fetched_when_the_revision_changes_and_labelled_by_etag() {
         let fetches = Arc::new(AtomicUsize::new(0));
         let counted = fetches.clone();
@@ -289,7 +331,7 @@ mod tests {
                 Event::Online => Some("online"),
                 Event::Offline => Some("offline"),
                 Event::Status(_) => Some("status"),
-                Event::Artwork { .. } => None,
+                Event::Artwork { .. } | Event::Viz(_) => None,
             })
             .collect();
         assert_eq!(shape, ["online", "status", "offline", "online", "status"]);
