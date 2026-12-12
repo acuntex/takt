@@ -55,4 +55,28 @@ exclude_re = [
   # `next > previous` against `>=`: at equality both branches give the same value
   # (`previous * 0.82 + previous * 0.18` equals `previous` up to rounding).
   '^src/visual\.rs:\d+:\d+: replace > with >= in smooth',
+  # `ClientSink::open` takes the client's `AudioFormat`, which only the client constructs (the type is
+  # non-exhaustive), so no hermetic test can call it; it only converts and forwards to `open_stream`,
+  # which the tests call directly.
+  '^src/sink/gst\.rs:\d+:\d+: replace <impl ClientSink for GstSink>::open ',
+  # `frames > 0` only chooses whether to print the "stream stats" line; the counter is reset either way.
+  '^src/sink/gst\.rs:\d+:\d+: replace > with (==|<|>=) in Runner::run',
+  # `FlushGuard::disarm` matters only when a second flush acquires the barrier between the first one's
+  # unlock and the drop of its guard, and the guard would then clear that second flush's flag. No test
+  # can schedule that gap.
+  '^src/sink/process\.rs:\d+:\d+: replace FlushGuard<.a>::disarm with \(\)',
+  # `accepted < remaining.len()` arms the space notification before the lock is released, which only
+  # closes the race between releasing the lock and awaiting it (`==` and `>` lose that wake-up, which a
+  # test cannot schedule); `<=` also arms it for a full accept, which then breaks out unused.
+  '^src/sink/process\.rs:\d+:\d+: replace < with (==|>|<=) in pump_decoder_to_bridge',
+  # `accepted > 0` against `>=`: an extra `notify_one` with no data only wakes the player pump once more.
+  '^src/sink/process\.rs:\d+:\d+: replace > with >= in pump_decoder_to_bridge',
+  # `if n == 0` in the player pump inverted sends an empty read into a zero-byte write that never
+  # yields, so the pump spins forever: the run reports a timeout, which no test can pin. (The column
+  # keeps the exclusion off the `in_flight_writes == 0` check of the same function.)
+  '^src/sink/process\.rs:\d+:22: replace == with != in pump_bridge_to_player',
+  # `in_flight_writes == 0` inverted in `Sink::flush` makes every flush wait forever: the run reports a
+  # timeout for the whole suite, which no test can pin (the barrier test fails on its own, but the
+  # tests that flush without a write in flight hang).
+  '^src/sink/process\.rs:\d+:\d+: replace == with != in Sink::flush',
 ]
