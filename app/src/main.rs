@@ -16,6 +16,7 @@ mod figure;
 mod figure_draw;
 mod http;
 mod idle;
+mod intro;
 mod label;
 mod motion;
 mod palette;
