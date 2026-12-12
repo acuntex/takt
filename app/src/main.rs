@@ -22,7 +22,6 @@ mod idle;
 mod intro;
 mod label;
 mod motion;
-#[allow(dead_code)] // the engine uses it from the next layer
 mod onsets;
 mod palette;
 mod pixels;

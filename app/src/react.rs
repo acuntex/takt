@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::anim::{Curve, Tween};
 use crate::avail::{Availability, Gains, Kind};
 use crate::calib;
-use crate::viz::{Data, Frame};
+use crate::viz::{Band, Data, Frame};
 
 /// How far ahead of `now` the caller takes frames from the queue: the nod starts its dip 120 ms
 /// before its beat.
@@ -196,6 +196,14 @@ pub struct Engine {
     pending: Vec<Frame>,
     beats: Vec<Beat>,
     ring: Option<(Instant, f32)>,
+    /// The daemon's onsets that are not yet due, the ones that fired lately (time, strength) for
+    /// the nod, how much they look like a pulse, and the last of each kind of effect.
+    onsets: Vec<(Instant, f32, Band)>,
+    fired_onsets: Vec<(Instant, f32)>,
+    pulse: crate::onsets::Confidence,
+    onset_ring: Option<(Instant, f32)>,
+    onset_pop: Option<(Instant, f32)>,
+    kick: Option<(Instant, f32)>,
     last_beat_seen: Option<Instant>,
     /// The beats counted so far and the gap between the last two: the sway swings once per beat.
     swing: (u32, Duration, Option<Instant>),
@@ -238,6 +246,12 @@ impl Engine {
             pending: Vec::new(),
             beats: Vec::new(),
             ring: None,
+            onsets: Vec::new(),
+            fired_onsets: Vec::new(),
+            pulse: crate::onsets::Confidence::new(),
+            onset_ring: None,
+            onset_pop: None,
+            kick: None,
             last_beat_seen: None,
             swing: (0, SWING_GAP, None),
             loud_to: 0.0,
@@ -323,6 +337,13 @@ impl Engine {
                     downbeat,
                     fired: false,
                 }),
+                // The daemon's onsets: only the strong ones count, dated as sent (no lead: they
+                // have no dip to anticipate).
+                Data::Onset { strength, band } => {
+                    if strength >= crate::onsets::MIN_STRENGTH {
+                        self.onsets.push((frame.at, strength, band));
+                    }
+                }
                 _ => self.pending.push(frame),
             }
         }
@@ -352,6 +373,7 @@ impl Engine {
         }
         self.let_stale_go(now);
         self.fire_beats(now);
+        self.fire_onsets(now);
         self.beats
             .retain(|beat| ms_since(now, beat.at) < NOD_OVER_MS);
 
@@ -411,6 +433,17 @@ impl Engine {
         let bands = bands.map(|band| band * gains.spectrum);
         let light_level = light_level * gains.f_peak;
         let silent = self.silent();
+        // What is left over when the beats are there, times how much the onsets look like a pulse.
+        let o_gain = crate::onsets::gain(beat_ramp, self.pulse.step(now));
+        let o_set = onset_setting(gain);
+        let onset_nod: f32 = self
+            .fired_onsets
+            .iter()
+            .map(|&(at, strength)| onset_nod_at(signed_ms(now, at)) * strength)
+            .sum();
+        let kick = self.kick.map_or(0.0, |(at, strength)| {
+            0.15 * strength * (-ms_since(now, at) / 300.0).exp()
+        });
         let nod: f32 = self
             .beats
             .iter()
@@ -425,9 +458,11 @@ impl Engine {
         });
         let on = (gain * 4.0).min(1.0);
         Reaction {
-            nod: nod * beat_ramp * gain * self.settle.value(now),
+            nod: (nod * beat_ramp * gain + onset_nod * o_gain * o_set).clamp(-0.28, 1.0)
+                * self.settle.value(now),
             ring: ring * beat_ramp * gain,
-            glow: glow * gain,
+            // Onsets move the glow only while there is no spectrum to do it.
+            glow: (glow + kick * o_gain * o_set * (1.0 - gains.spectrum)) * gain,
             mids: mids * gain,
             treble: treble * gain,
             loudness: loudness * gain,
@@ -439,11 +474,42 @@ impl Engine {
             gate: crate::stage::gate(loudness),
             lively,
             on,
-            ring_ms: self.ring.map_or(0.0, |(since, _)| ms_since(now, since)),
+            ring_ms: self.last_ring(beat_ramp, o_gain * o_set).0,
             conduct: self.conduct(now) * lamp * on,
-            pop: 1.0 + (self.pop(now) - 1.0) * lamp * on,
-            ring_peak: self.ring.map_or(0.0, |(_, peak)| peak * beat_ramp),
+            pop: 1.0
+                + (self.pop(now) - 1.0) * lamp * on
+                + (self.onset_pop(now) - 1.0) * o_gain * on,
+            ring_peak: self.last_ring(beat_ramp, o_gain * o_set).1,
         }
+    }
+
+    /// How long ago the newest ring began (ms) and its strength: a beat's, scaled by the beat
+    /// ramp, or an onset's, scaled by the onset gain; 0 and 0 when there is none.
+    fn last_ring(&self, beat_ramp: f32, o_gain: f32) -> (f32, f32) {
+        let beat = self.ring.map(|(at, peak)| (at, peak * beat_ramp));
+        // The onsets' ring counts only where they count for more than the beats do.
+        let onset = self
+            .onset_ring
+            .filter(|_| o_gain > beat_ramp)
+            .map(|(at, peak)| (at, peak * o_gain));
+        let newest = match (beat, onset) {
+            (Some(b), Some(o)) => Some(if o.0 > b.0 { o } else { b }),
+            (b, o) => b.or(o),
+        };
+        newest.map_or((0.0, 0.0), |(at, peak)| (ms_since(self.last, at), peak))
+    }
+
+    /// The dot's pop since the last onset: in place, 1.15 (1.25 in Lively) times the strength.
+    fn onset_pop(&self, now: Instant) -> f32 {
+        let Some((at, strength)) = self.onset_pop else {
+            return 1.0;
+        };
+        let peak = if self.intensity == Intensity::Lively {
+            0.25
+        } else {
+            0.15
+        };
+        crate::figure::pop(ms_since(now, at), 1.0 + peak * strength)
     }
 
     /// The status figure's phase before the confidence: one segment per beat counted (it wraps
@@ -486,6 +552,12 @@ impl Engine {
     fn rest(&mut self, now: Instant) {
         self.pending.clear();
         self.beats.retain(|beat| beat.at <= now);
+        self.onsets.clear();
+        self.fired_onsets.clear();
+        self.pulse.clear();
+        self.onset_ring = None;
+        self.onset_pop = None;
+        self.kick = None;
         self.loud_to = 0.0;
         self.bins_to = [0.0; BANDS];
         self.light_to.1 = 0.0;
@@ -577,6 +649,38 @@ impl Engine {
         self.quiet.is_quiet()
     }
 
+    /// An onset that has come is a hit, unless it is more than 100 ms late, or the music is
+    /// quiet. A strong low one also rings (never closer than the ring of a beat or an onset
+    /// before), and kicks the glow.
+    fn fire_onsets(&mut self, now: Instant) {
+        self.onsets.sort_by_key(|o| o.0);
+        let due = self.onsets.partition_point(|o| o.0 <= now);
+        let silent = self.silent();
+        let due: Vec<_> = self.onsets.drain(..due).collect();
+        for (at, strength, band) in due {
+            if silent || ms_since(now, at) > ONSET_LATE_MS {
+                continue;
+            }
+            self.pulse.note(at);
+            self.fired_onsets.push((at, strength));
+            self.onset_pop = Some((at, strength));
+            if band == Band::Low {
+                self.kick = Some((at, strength));
+                let last_ring = [self.ring.map(|r| r.0), self.onset_ring.map(|r| r.0)]
+                    .into_iter()
+                    .flatten()
+                    .max();
+                let apart =
+                    last_ring.is_none_or(|since| at.saturating_duration_since(since) >= RING_APART);
+                if strength >= RING_MIN_STRENGTH && apart {
+                    self.onset_ring = Some((at, strength));
+                }
+            }
+        }
+        self.fired_onsets
+            .retain(|&(at, _)| ms_since(now, at) < NOD_OVER_MS);
+    }
+
     /// A beat that has come is a hit, unless the last one was under 250 ms ago, or unless the
     /// music is silent: a server may date beats into an outro or a fade, and the screen must not
     /// keep nodding after the last audible one. Without loudness in the stream there is nothing
@@ -606,6 +710,33 @@ impl Engine {
                 self.ring = Some((beat.at, if beat.downbeat { 1.0 } else { 0.7 }));
             }
         }
+    }
+}
+
+/// An onset that is more than this late when it falls due is dropped.
+const ONSET_LATE_MS: f32 = 100.0;
+/// A ring answers only a low-band onset this strong.
+const RING_MIN_STRENGTH: f32 = 0.6;
+
+/// The nod of an onset `ms` after its time: no dip (it is not predictable); it rises to 1 at
+/// 35 ms and is gone in about 250 ms.
+fn onset_nod_at(ms: f32) -> f32 {
+    if ms <= 0.0 {
+        0.0
+    } else if ms < 35.0 {
+        smooth(ms / 35.0)
+    } else {
+        (-(ms - 35.0) / 80.0).exp()
+    }
+}
+
+/// What an onset effect gets of what a beat's would, for the setting's tween value `gain` (0 off,
+/// 0.5 Subtle, 1 Lively): off 0, Subtle 0.5, Lively 0.7.
+fn onset_setting(gain: f32) -> f32 {
+    if gain <= 0.5 {
+        gain
+    } else {
+        0.5 + 0.4 * (gain - 0.5)
     }
 }
 
@@ -1660,6 +1791,233 @@ mod tests {
         assert!(near(smooth(0.5), 0.5));
         assert!(near(smooth(0.25), 0.15625));
         assert_eq!((smooth(-3.0), smooth(4.0)), (0.0, 1.0));
+    }
+
+    fn onset(t0: Instant, ms: u64, strength: f32, band: Band) -> Frame {
+        frame(t0, ms, Data::Onset { strength, band })
+    }
+
+    /// A regular train of onsets every 400 ms from 4.0 s (30 of them), announced ahead; steps the
+    /// engine through them and returns each step's reaction with its time in ms.
+    fn onset_run(
+        intensity: Intensity,
+        strength: f32,
+        band: Band,
+    ) -> (Engine, Instant, Vec<(u64, Reaction)>) {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(intensity, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push(
+            (0..30)
+                .map(|k| onset(t0, 4_000 + 400 * k, strength, band))
+                .collect(),
+        );
+        let mut out = Vec::new();
+        let mut ms = 4_010;
+        while ms <= 4_000 + 400 * 30 {
+            engine.push(vec![frame(t0, ms, Data::Loudness(50_000))]);
+            out.push((ms, engine.step(at(t0, ms), true, false)));
+            ms += 10;
+        }
+        (engine, t0, out)
+    }
+
+    #[test]
+    fn onsets_pop_the_nod_without_a_dip_once_they_look_like_a_pulse() {
+        let (_, _, run) = onset_run(Intensity::Lively, 0.8, Band::Low);
+        assert!(
+            run.iter().all(|(_, r)| r.nod >= -1e-4),
+            "an onset has no dip"
+        );
+        // Ten seconds in, at 35 ms after an onset the nod is up.
+        let late = run
+            .iter()
+            .find(|(ms, _)| *ms == 4_000 + 400 * 20 + 40)
+            .unwrap()
+            .1;
+        assert!(late.nod > 0.3, "{}", late.nod);
+        // Between two onsets it has gone again.
+        let between = run
+            .iter()
+            .find(|(ms, _)| *ms == 4_000 + 400 * 20 + 330)
+            .unwrap()
+            .1;
+        assert!(between.nod < 0.05, "{}", between.nod);
+    }
+
+    #[test]
+    fn onsets_do_not_sway_the_cover_or_walk_the_figure_but_pop_its_dot_in_place() {
+        let (_, _, run) = onset_run(Intensity::Lively, 0.8, Band::Low);
+        assert!(run.iter().all(|(_, r)| r.sway == 0.0 && r.conduct == 0.0));
+        let late = run
+            .iter()
+            .find(|(ms, _)| *ms == 4_000 + 400 * 20 + 40)
+            .unwrap()
+            .1;
+        assert!(late.pop > 1.05 && late.pop <= 1.25 + 1e-4, "{}", late.pop);
+    }
+
+    #[test]
+    fn only_a_strong_low_onset_rings() {
+        let strong_low = onset_run(Intensity::Lively, 0.8, Band::Low).2;
+        assert!(strong_low.iter().any(|(_, r)| r.ring_peak > 0.3));
+        let weak_low = onset_run(Intensity::Lively, 0.5, Band::Low).2;
+        assert!(
+            weak_low.iter().all(|(_, r)| r.ring_peak == 0.0),
+            "0.6 is the bar"
+        );
+        for band in [Band::Mid, Band::High] {
+            let run = onset_run(Intensity::Lively, 0.9, band).2;
+            assert!(run.iter().all(|(_, r)| r.ring_peak == 0.0), "{band:?}");
+        }
+    }
+
+    #[test]
+    fn onsets_under_0_3_and_the_off_setting_do_nothing() {
+        let weak = onset_run(Intensity::Lively, 0.25, Band::Low).2;
+        assert!(weak.iter().all(|(_, r)| r.nod == 0.0 && r.pop == 1.0));
+        let off = onset_run(Intensity::Off, 0.9, Band::Low).2;
+        // The ring is drawn times `on`, which is 0 when off, like a beat's.
+        assert!(off
+            .iter()
+            .all(|(_, r)| r.nod == 0.0 && r.on == 0.0 && r.pop == 1.0));
+    }
+
+    #[test]
+    fn an_onset_more_than_100_ms_late_is_dropped() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        // Dated 4.0 s, first seen at 4.2 s: too late to be a hit.
+        engine.push(vec![onset(t0, 4_000, 0.9, Band::Low)]);
+        engine.push(vec![frame(t0, 4_200, Data::Loudness(50_000))]);
+        let r = engine.step(at(t0, 4_200), true, false);
+        assert_eq!((r.nod, r.ring_peak), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_beats_win_completely_and_onsets_add_nothing_beside_them() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        // Twelve beats every 500 ms bring the beat gate fully in.
+        engine.push((0..12).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+        let mut ms = 4_010;
+        while ms < 9_800 {
+            engine.push(vec![frame(t0, ms, Data::Loudness(50_000))]);
+            engine.step(at(t0, ms), true, false);
+            ms += 10;
+        }
+        // An onset between two beats, at 9.75 s... the beats are still going: nothing from it.
+        engine.push(vec![onset(t0, 9_820, 1.0, Band::Low)]);
+        let mut worst = 0.0f32;
+        while ms < 9_900 {
+            engine.push(vec![frame(t0, ms, Data::Loudness(50_000))]);
+            let r = engine.step(at(t0, ms), true, false);
+            worst = worst.max(r.nod);
+            ms += 10;
+        }
+        assert!(worst < 0.1, "the beats own the screen: {worst}");
+    }
+
+    #[test]
+    fn an_onset_ring_never_hides_the_ring_of_a_beat() {
+        // Beats every 500 ms fully in, and a strong low onset 300 ms after each one (a kick).
+        let run = |with_onsets: bool| {
+            let t0 = Instant::now();
+            let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+            play(&mut engine, t0, (0, 4_000), false);
+            engine.push((0..30).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
+            if with_onsets {
+                engine.push(
+                    (0..30)
+                        .map(|k| onset(t0, 4_300 + 500 * k, 0.9, Band::Low))
+                        .collect(),
+                );
+            }
+            let mut peaks = Vec::new();
+            let mut ms = 4_010;
+            while ms < 12_000 {
+                engine.push(vec![frame(t0, ms, Data::Loudness(50_000))]);
+                let r = engine.step(at(t0, ms), true, false);
+                if ms >= 9_000 {
+                    peaks.push((r.ring_ms, r.ring_peak));
+                }
+                ms += 10;
+            }
+            peaks
+        };
+        assert_eq!(run(true), run(false), "the beats own the ring");
+    }
+
+    #[test]
+    fn a_clear_voids_the_onsets_announced_ahead() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        engine.push(
+            (0..10)
+                .map(|k| onset(t0, 4_500 + 300 * k, 0.9, Band::Low))
+                .collect(),
+        );
+        engine.clear(at(t0, 4_010));
+        let mut worst = 0.0f32;
+        let mut ms = 4_040;
+        while ms < 8_000 {
+            engine.push(vec![frame(t0, ms, Data::Loudness(50_000))]);
+            let r = engine.step(at(t0, ms), true, false);
+            worst = worst.max(r.nod).max(r.ring_peak);
+            ms += 10;
+        }
+        assert_eq!(worst, 0.0);
+    }
+
+    #[test]
+    fn a_low_onset_kicks_the_glow_only_while_the_spectrum_is_missing() {
+        let (_, _, without) = onset_run(Intensity::Lively, 0.9, Band::Low);
+        let kicked = without
+            .iter()
+            .find(|(ms, _)| *ms == 4_000 + 400 * 20 + 20)
+            .unwrap()
+            .1;
+        let rest = without
+            .iter()
+            .find(|(ms, _)| *ms == 4_000 + 400 * 20 + 380)
+            .unwrap()
+            .1;
+        assert!(
+            kicked.glow > rest.glow + 0.03,
+            "{} vs {}",
+            kicked.glow,
+            rest.glow
+        );
+        // With a spectrum streaming, the same onsets add nothing to the glow.
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 6_000), true);
+        engine.push(
+            (0..30)
+                .map(|k| onset(t0, 6_000 + 400 * k, 0.9, Band::Low))
+                .collect(),
+        );
+        let mut a = 0.0f32;
+        let mut b = 0.0f32;
+        let mut ms = 6_010;
+        while ms < 6_000 + 400 * 20 + 400 {
+            engine.push(vec![
+                frame(t0, ms, Data::Loudness(50_000)),
+                frame(t0, ms, Data::Spectrum(vec![50_000; 16])),
+            ]);
+            let r = engine.step(at(t0, ms), true, false);
+            if ms == 6_000 + 400 * 20 + 20 {
+                a = r.glow;
+            }
+            if ms == 6_000 + 400 * 20 + 380 {
+                b = r.glow;
+            }
+            ms += 10;
+        }
+        assert!((a - b).abs() < 0.02, "{a} vs {b}");
     }
 }
 
