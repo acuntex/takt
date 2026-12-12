@@ -106,6 +106,8 @@ pub struct Screen {
     image: Option<Rc<Rgba>>,
     /// When the shown cover arrived, to tell a cover sent just before its track's title.
     image_at: Option<Instant>,
+    /// The revision of the image on the screen.
+    image_rev: u64,
     /// When the current title began, to tell a track's own cover (right after its title) from one
     /// meant for the next.
     title_at: Instant,
@@ -139,6 +141,7 @@ impl Screen {
             bytes: None,
             image: None,
             image_at: None,
+            image_rev: 0,
             title_at: Instant::now(),
             cover_id: 0,
             track: 0,
@@ -244,11 +247,18 @@ impl Screen {
             // a moment ago is the new track's and stays. Otherwise whatever revision is known so
             // far belongs to the previous track: its cover must not stay under the new title, and
             // only a newer image counts.
-            let early = self.image.is_some()
-                && self.image_at.is_some_and(|at| {
-                    now.saturating_duration_since(at) < EARLY_COVER
-                        && at.saturating_duration_since(self.title_at) >= EARLY_COVER
-                });
+            // A daemon that says which revision belongs to the metadata settles it: the cover on
+            // the screen stays exactly when it is that one.
+            let early = match status.artwork_bound_revision {
+                Some(bound) => self.image.is_some() && bound != 0 && self.image_rev == bound,
+                None => {
+                    self.image.is_some()
+                        && self.image_at.is_some_and(|at| {
+                            now.saturating_duration_since(at) < EARLY_COVER
+                                && at.saturating_duration_since(self.title_at) >= EARLY_COVER
+                        })
+                }
+            };
             // The image of an album is sent once: a new track with the same artwork url as the old
             // one is the same image, and the cover on the screen is already the right one.
             let same_image = status.artwork_url.is_some()
@@ -261,7 +271,11 @@ impl Screen {
                 self.boundary
             );
             if !early && !same_image {
-                self.boundary = self.latest;
+                // The bound image itself still counts when it comes (or comes again).
+                self.boundary = match status.artwork_bound_revision {
+                    Some(bound) if bound > 0 => bound - 1,
+                    _ => self.latest,
+                };
                 self.set_image(None, None);
             }
         }
@@ -315,6 +329,7 @@ impl Screen {
             image.is_some()
         );
         self.image_at = image.as_ref().map(|_| now);
+        self.image_rev = revision;
         self.set_image(bytes, image);
     }
 
@@ -549,6 +564,49 @@ mod tests {
         assert!(is_sleeve(&screen, now));
         artwork(&mut screen, 7, Some(png(10)), now);
         assert!(!is_sleeve(&screen, now));
+    }
+
+    fn bound(mut s: Status, revision: u64) -> Status {
+        s.artwork_bound_revision = Some(revision);
+        s
+    }
+
+    #[test]
+    fn the_cover_the_daemon_binds_to_a_title_stays_however_fast_the_titles_follow_each_other() {
+        // Searching a song and pressing play: two title changes within a second, the cover of the
+        // song that stays arrives between them. It was dropped at the second change and, being no
+        // newer than the boundary then, never came back.
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, bound(status("One", 7), 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let change = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(bound(status("Two", 7), 0))), change);
+        assert!(
+            is_sleeve(&screen, change),
+            "the old cover goes with the old track"
+        );
+        let cover = change + Duration::from_millis(200);
+        screen.apply(Event::Status(Box::new(bound(status("Two", 8), 8))), cover);
+        artwork(&mut screen, 8, Some(png(20)), cover);
+        assert!(!is_sleeve(&screen, cover));
+        let second = change + Duration::from_millis(500);
+        screen.apply(
+            Event::Status(Box::new(bound(status("Three", 8), 8))),
+            second,
+        );
+        assert!(!is_sleeve(&screen, second), "bound to this title: it stays");
+        // A title whose cover has not come: the held one goes, however fresh it is.
+        let third = second + Duration::from_millis(300);
+        screen.apply(Event::Status(Box::new(bound(status("Four", 8), 0))), third);
+        assert!(is_sleeve(&screen, third));
+        // Its cover comes later and shows although its revision is no newer than before.
+        artwork(
+            &mut screen,
+            9,
+            Some(png(30)),
+            third + Duration::from_secs(1),
+        );
+        assert!(!is_sleeve(&screen, third + Duration::from_secs(1)));
     }
 
     #[test]
