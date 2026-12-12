@@ -32,6 +32,76 @@ const LAND_PEAK: f32 = 1.40;
 /// How far back each ghost of the trail looks.
 const TRAIL_MS: [f32; 5] = [16.0, 32.0, 48.0, 64.0, 80.0];
 
+/// How long frame 0 stands still before the rise, so the rise is not lost while the OS is still
+/// taking its splash away: the splash and frame 0 are the same picture.
+pub const HOLD_MS: f32 = 150.0;
+/// A key during the intro takes the dot to its next beat point in this long, and the intro ends.
+pub const SKIP_MS: f32 = 250.0;
+
+/// The intro's time `since_swap_ms` after the first swap: 0 during the hold.
+pub fn clock(since_swap_ms: f32) -> f32 {
+    (since_swap_ms - HOLD_MS).max(0.0)
+}
+
+/// A key pressed at `at` ms: from where the dot is, it runs to the next beat point over
+/// [`SKIP_MS`] with an `OUT` curve, and the intro is over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Skip {
+    at: f32,
+    from: f32,
+    to: f32,
+}
+
+impl Skip {
+    pub fn at(ms: f32) -> Self {
+        let from = phase(ms);
+        // The next whole beat point ahead; on one exactly, the one after.
+        Self {
+            at: ms,
+            from,
+            to: from.floor() + 1.0,
+        }
+    }
+
+    /// How far the run has gone, 0 to 1, `OUT`.
+    fn done(&self, ms: f32) -> f32 {
+        let u = ((ms - self.at) / SKIP_MS).clamp(0.0, 1.0);
+        1.0 - (1.0 - u).powi(3)
+    }
+}
+
+/// The dot's phase at `ms`, after a key if there was one.
+pub fn phase_with(ms: f32, skip: Option<Skip>) -> f32 {
+    match skip {
+        Some(skip) if ms >= skip.at => skip.from + (skip.to - skip.from) * skip.done(ms),
+        _ => phase(ms),
+    }
+}
+
+/// The dot's radius factor at `ms`: after a key the pop it had falls away with the run.
+pub fn pop_with(ms: f32, skip: Option<Skip>) -> f32 {
+    match skip {
+        Some(skip) if ms >= skip.at => 1.0 + (dot_pop(skip.at) - 1.0) * (1.0 - skip.done(ms)),
+        _ => dot_pop(ms),
+    }
+}
+
+/// The ghosts of the trail at `ms`, after a key if there was one.
+pub fn trail_with(ms: f32, skip: Option<Skip>) -> Vec<f32> {
+    if ms < RISE_MS {
+        return Vec::new();
+    }
+    TRAIL_MS
+        .iter()
+        .map(|back| phase_with(ms - back, skip))
+        .collect()
+}
+
+/// Whether the intro has run its course: it landed, or the run after a key is done.
+pub fn finished(ms: f32, skip: Option<Skip>) -> bool {
+    ms >= LAND_MS || skip.is_some_and(|skip| ms >= skip.at + SKIP_MS)
+}
+
 /// The dot's phase (0 to 4 wraps) `ms` after launch: 0 until launch, 3 at 375 ms, 8 at 1500 ms.
 pub fn phase(ms: f32) -> f32 {
     if ms <= 0.0 {
@@ -145,6 +215,81 @@ mod tests {
         assert!((hand_over(1_800.0) - 0.5).abs() < 1e-6);
         assert_eq!(hand_over(2_100.0), 1.0);
         assert_eq!(hand_over(5_000.0), 1.0);
+    }
+
+    #[test]
+    fn frame_0_holds_for_150_ms_after_the_first_swap() {
+        assert_eq!(clock(0.0), 0.0);
+        assert_eq!(clock(149.0), 0.0);
+        assert!((clock(650.0) - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_key_runs_the_dot_to_its_next_beat_point_in_250_ms_without_a_jump() {
+        let key = 600.0;
+        let skip = Some(Skip::at(key));
+        let before = phase_with(key - 0.01, skip);
+        let at = phase_with(key, skip);
+        assert!((before - at).abs() < 0.02, "no jump: {before} {at}");
+        let from = phase(key);
+        let end = phase_with(key + SKIP_MS, skip);
+        assert!((end - (from.floor() + 1.0)).abs() < 1e-4, "the next point");
+        assert_eq!(phase_with(key + 1_000.0, skip), end, "it stays there");
+        let mut last = at;
+        for step in 1..=25 {
+            let now = phase_with(key + step as f32 * 10.0, skip);
+            assert!(now >= last - 1e-6, "it only runs forwards");
+            assert!(now - last < 0.6, "no leap: {last} to {now}");
+            last = now;
+        }
+        assert_eq!(phase_with(300.0, skip), phase(300.0), "before the key");
+    }
+
+    #[test]
+    fn a_key_on_a_beat_point_goes_on_to_the_next_one() {
+        let skip = Some(Skip::at(0.0));
+        assert!((phase_with(SKIP_MS, skip) - 1.0).abs() < 1e-4);
+        let skip = Some(Skip::at(375.0));
+        assert!((phase_with(375.0 + SKIP_MS, skip) - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_pop_falls_away_and_the_trail_follows_the_run() {
+        let skip = Some(Skip::at(1_500.0 - 10.0));
+        let popped = dot_pop(1_490.0);
+        assert!(popped > 1.0);
+        assert!((pop_with(1_490.0, skip) - popped).abs() < 1e-4);
+        assert!((pop_with(1_490.0 + SKIP_MS, skip) - 1.0).abs() < 1e-4);
+        assert_eq!(pop_with(100.0, None), dot_pop(100.0));
+        let ghosts = trail_with(800.0, skip);
+        assert_eq!(ghosts.len(), 5);
+        assert_eq!(ghosts, trail(800.0), "before the key it is the plain trail");
+        assert!(trail_with(300.0, skip).is_empty());
+        assert!(trail_with(374.9, skip).is_empty());
+        assert_eq!(
+            trail_with(375.0, skip).len(),
+            5,
+            "the trail starts at 375 ms"
+        );
+        assert_eq!(trail_with(375.0, None).len(), 5);
+        // Before the key the pop is the plain one, not the one the key froze: at 1310 ms the dot is
+        // 35 ms past beat point 7 (the full 1.30) while at 1490 ms it has fallen well below that.
+        assert!((pop_with(1_310.0, skip) - dot_pop(1_310.0)).abs() < 1e-6);
+        assert!(dot_pop(1_310.0) - popped > 0.1, "the two pops differ");
+        let after = trail_with(1_490.0 + 100.0, skip);
+        assert!((after[0] - phase_with(1_490.0 + 84.0, skip)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_intro_ends_at_the_landing_or_250_ms_after_a_key() {
+        assert!(!finished(1_499.0, None));
+        assert!(finished(1_500.0, None));
+        let skip = Some(Skip::at(400.0));
+        assert!(!finished(649.0, skip));
+        assert!(finished(650.0, skip));
+        assert!(finished(400.0 + SKIP_MS, Some(Skip::at(400.0))));
+        let late = Some(Skip::at(1_400.0));
+        assert!(finished(1_500.0, late), "the landing ends it as well");
     }
 
     /// The OS splash is the app's own frame 0 (see `scripts/app-splash.py`): the flat room colour
