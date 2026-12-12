@@ -156,6 +156,14 @@ pub fn dot_pulse(ms: f32, index: usize) -> (f32, f32) {
     (0.25 + 0.75 * up, 0.8 + 0.2 * up)
 }
 
+/// How long the new art takes to come in over the picture it replaces.
+pub const ART_FADE_MS: f32 = 450.0;
+
+/// How far the new art has come in over the one it replaces, `ms` after it arrived (0 to 1).
+pub fn art_fade(ms: f32) -> f32 {
+    EASE_IN_OUT.at(done(ms, 0.0, ART_FADE_MS))
+}
+
 /// The new room fades in over the old one.
 pub fn room_alpha(ms: f32) -> f32 {
     EASE_IN_OUT.at(done(ms, 0.0, 1500.0))
@@ -329,6 +337,40 @@ pub fn text_in(group: usize, ms: f32) -> Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_of_track_never_cuts_whatever_the_state_or_the_cover() {
+        // Paused or playing is not part of the identity: a new title always slides, also from one
+        // paused track to another and with the cover unchanged (held while its art is awaited).
+        for cover in [0, 1] {
+            let old = Shown {
+                playing: true,
+                track: 3,
+                cover_id: 1,
+                brand: 0,
+            };
+            let new = Shown {
+                track: 4,
+                cover_id: cover,
+                ..old
+            };
+            assert_eq!(kind(Some(old), new), Kind::Slide, "cover {cover}");
+        }
+    }
+
+    #[test]
+    fn the_art_that_comes_during_a_slide_crossfades_over_450_ms() {
+        assert_eq!(art_fade(0.0), 0.0);
+        assert!((art_fade(225.0) - 0.5).abs() < 1e-3);
+        assert_eq!(art_fade(ART_FADE_MS), 1.0);
+        assert_eq!(art_fade(5_000.0), 1.0);
+        let mut last = 0.0;
+        for ms in 0..=450 {
+            let f = art_fade(ms as f32);
+            assert!(f >= last, "{ms} ms");
+            last = f;
+        }
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3

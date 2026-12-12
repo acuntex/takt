@@ -523,6 +523,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 Some(ms) => stage
                     .started()
                     .filter(|_| stage.in_transition())
+                    // TAKT_SHOT_MIN_MS skips the changes before it (the first screen's own).
+                    .filter(|since| since.saturating_duration_since(began) >= shot_min)
                     .map(|since| since + Duration::from_millis(ms)),
                 // TAKT_SHOT_MIN_MS keeps the shot back, e.g. until a lost link shows as offline.
                 None => (heard && !stage.in_transition() && waited >= shot_min).then_some(started),
