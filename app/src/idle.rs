@@ -592,6 +592,23 @@ mod tests {
     }
 
     #[test]
+    fn frames_in_idle_with_the_same_state_leave_the_dim_tween_running() {
+        // The loop calls `update` every frame: with the state unchanged it must not restart the
+        // tween, or the dim would never get past its first step.
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        for frame in 1..=40 {
+            idle.update(s(t0, 15.0 + frame as f32 * 0.05), Kind::Paused);
+        }
+        let d = idle.look(s(t0, 17.0), Kind::Paused).dim;
+        assert!(
+            (d - 0.45).abs() < 1e-4,
+            "2 s in, with a frame every 50 ms: {d}"
+        );
+    }
+
+    #[test]
     fn a_state_change_late_in_a_long_idle_tweens_instead_of_jumping() {
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
