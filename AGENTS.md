@@ -10,17 +10,17 @@ Language: everything in the repository, issues, pull requests and commits is Eng
 
 ## Layout
 
-| Path            | Contents                                                                |
-| --------------- | ----------------------------------------------------------------------- |
-| `daemon/`       | Crate `takt`: protocol, sink, Luna bridge, HTTP API, SSE                |
-| `daemon/tests/` | Hermetic integration suites; `fixtures/fake-gst.sh`/`fake-pacat.sh`     |
-| `app/`          | Crate `takt-app`: native TV screen (SDL2, GLES2), not packaged yet      |
-| `web/`          | TV UI (ES5, no build step), `include_str!`-embedded into the binary     |
-| `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                             |
-| `scripts/`      | Host harnesses: TV SSH, CDP inspect/fps/shots, MA CLI, headless UI test |
-| `.claude/`      | Agent settings, skills, the reviewer agent and small hooks              |
-| `tests/hooks/`  | Tests of the hooks and the commit message check                         |
-| `opencode.json` | Deny and ask rules for OpenCode, which reads this file too              |
+| Path            | Contents                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------- |
+| `daemon/`       | Crate `takt`: protocol, sink, Luna bridge, HTTP API, SSE                                    |
+| `daemon/tests/` | Hermetic integration suites; `fixtures/fake-gst.sh`/`fake-pacat.sh`                         |
+| `app/`          | Crate `takt-app`: native TV screen (SDL2, GLES2), not packaged yet                          |
+| `web/`          | TV UI (ES5, no build step), `include_str!`-embedded into the binary                         |
+| `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                                                 |
+| `scripts/`      | Host harnesses: TV SSH, CDP, MA CLI, headless UI test, `scripts/viz/` (docs/viz-harness.md) |
+| `.claude/`      | Agent settings, skills, the reviewer agent and small hooks                                  |
+| `tests/hooks/`  | Tests of the hooks and the commit message check                                             |
+| `opencode.json` | Deny and ask rules for OpenCode, which reads this file too                                  |
 
 Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant one before the work.
 
@@ -30,6 +30,7 @@ Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant on
 # local checks (same order as the skill verify); everything here is TV-free
 node --check web/app.js && node --check web/visual.js && node --check web/progress.js
 node scripts/test-visual.js && node scripts/test-progress.js
+node scripts/test-viz-analysis.js && node scripts/test-viz-calibrate.js   # the viz harness, docs/viz-harness.md
 node scripts/version-check.js          # appinfo.json, both Cargo.toml and Cargo.lock, setup.sh, ls2 manifest
 node scripts/skills-check.js            # validates the skill frontmatter
 pnpm exec prettier --check .            # pinned prettier 3.9.10

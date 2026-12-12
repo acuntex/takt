@@ -8,7 +8,8 @@ Run the full local verification for $ARGUMENTS (default: the current tree) and r
 Stop and fix the first failure before continuing:
 
 1. `node --check web/app.js`, `node --check web/visual.js`, `node --check web/progress.js`
-2. `node scripts/test-visual.js` and `node scripts/test-progress.js`
+2. `node scripts/test-visual.js`, `node scripts/test-progress.js`,
+   `node scripts/test-viz-analysis.js` and `node scripts/test-viz-calibrate.js`
 3. `node scripts/version-check.js`
 4. `node scripts/skills-check.js`
 5. `pnpm exec prettier --check .` and `(for t in tests/hooks/*.sh; do bash "$t" || exit 1; done)`
