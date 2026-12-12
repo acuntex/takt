@@ -1,5 +1,6 @@
 //! Takt's native TV screen: the playing screen, following the daemon. Back closes it.
 
+mod about_draw;
 mod anim;
 mod art;
 mod client;
@@ -34,6 +35,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use about_draw::AboutArt;
 use client::Event;
 use control::Control;
 use dock::{Do, Dock, Playing};
@@ -136,7 +138,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut volume = volume::Chip::new(Instant::now());
     let mut volume_art: Option<VolumeArt> = None;
     let mut settings = Settings::default();
-    let mut settings_art: Option<SettingsArt> = None;
+    // The Settings panel's art and the About card's, built when first shown.
+    let mut layer_art: (Option<SettingsArt>, Option<AboutArt>) = (None, None);
     let mut settings_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     let mut screen = Screen::new();
@@ -226,24 +229,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::FocusGained => {}
                     },
                     Some(event::Input::Motion { x, y }) if settings.is_open() => {
-                        settings.pointer_moved(settings_draw::hit(
-                            x as f32,
-                            y as f32,
-                            settings.draft().is_some(),
-                        ));
+                        settings.pointer_moved(settings_target(&settings, x as f32, y as f32));
                     }
                     Some(event::Input::Press { x, y }) if settings.is_open() => {
-                        settings.pointer_pressed(settings_draw::hit(
-                            x as f32,
-                            y as f32,
-                            settings.draft().is_some(),
-                        ));
+                        settings.pointer_pressed(settings_target(&settings, x as f32, y as f32));
                     }
                     Some(event::Input::Release { x, y }) if settings.is_open() => {
-                        let act = settings.pointer_released_at(
-                            settings_draw::hit(x as f32, y as f32, settings.draft().is_some()),
-                            started,
-                        );
+                        let target = settings_target(&settings, x as f32, y as f32);
+                        let act = settings.pointer_released_at(target, started);
                         settings_act(
                             act,
                             &mut dock,
@@ -409,7 +402,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &playing,
                 at - Duration::from_millis(600),
             )?;
-            // TAKT_SETTINGS=pin|reveal|name|delay|reaction|done shows the panel with the PIN revealed or the
+            // TAKT_SETTINGS=pin|reveal|name|delay|reaction|about|done shows the panel with the PIN revealed or the
             // focus on the delay stepper, the beat reaction or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
                 settings.open(if what == "dim" {
@@ -438,8 +431,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                             press(event::Key::Down);
                         }
                     }
-                    "done" => {
+                    "about" => {
                         for _ in 0..4 {
+                            press(event::Key::Down);
+                        }
+                        // The card has been up for a second.
+                        settings.key_at(event::Key::Ok, at - Duration::from_secs(1));
+                    }
+                    "done" => {
+                        for _ in 0..5 {
                             press(event::Key::Down);
                         }
                     }
@@ -453,7 +453,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             }
             let behind = if settings.is_open() { 1.0 } else { 0.0 };
             draw_settings(
-                &mut settings_art,
+                &mut layer_art,
                 &renderer,
                 &fonts,
                 &settings,
@@ -471,7 +471,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &react::Reaction::REST,
             );
             draw_settings(
-                &mut settings_art,
+                &mut layer_art,
                 &renderer,
                 &fonts,
                 &settings,
@@ -535,7 +535,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             started,
         )?;
         draw_settings(
-            &mut settings_art,
+            &mut layer_art,
             &renderer,
             &fonts,
             &settings,
@@ -647,7 +647,7 @@ fn draw_layer_dimmer(
 
 /// Draws the Settings panel at `amount` (0 closed, 1 open).
 fn draw_settings(
-    art: &mut Option<SettingsArt>,
+    art: &mut (Option<SettingsArt>, Option<AboutArt>),
     renderer: &Renderer,
     fonts: &Fonts,
     settings: &Settings,
@@ -658,7 +658,8 @@ fn draw_settings(
     if amount <= 0.0 {
         return Ok(());
     }
-    let art = art.get_or_insert_with(|| SettingsArt::build(renderer, now));
+    let (panel, about) = art;
+    let art = panel.get_or_insert_with(|| SettingsArt::build(renderer, now));
     art.draw(
         renderer,
         fonts,
@@ -680,9 +681,33 @@ fn draw_settings(
             saved: settings.saved_note(now),
             delay_ms: settings.delay(),
             reaction: settings.reaction(),
+            version: env!("CARGO_PKG_VERSION"),
             palette: &view.palette,
         },
-    )
+    )?;
+    let card = settings.about_amount(now);
+    if card > 0.0 {
+        about
+            .get_or_insert_with(|| AboutArt::build(renderer))
+            .draw(
+                renderer,
+                fonts,
+                card,
+                &view.palette,
+                env!("CARGO_PKG_VERSION"),
+                settings.pressed() == Some(settings::Row::Close),
+            )?;
+    }
+    Ok(())
+}
+
+/// The control under the pointer: the card's Close while About is up, else the panel's controls.
+fn settings_target(settings: &Settings, x: f32, y: f32) -> Option<settings::Row> {
+    if settings.about_open() {
+        about_draw::hit(x, y)
+    } else {
+        settings_draw::hit(x, y, settings.draft().is_some())
+    }
 }
 
 /// Carries out what Settings asked for.
