@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for `pactl`: the volume call of the daemon succeeds and does nothing.
+exit 0
