@@ -165,6 +165,18 @@ repository, updating and opening Takt is asked for, like every TV action.
 Run every command from the repository root (`<repo>`); the scripts and the default `TV_HELPER`
 resolve relative to it.
 
+## Release by workflow
+
+`.github/workflows/release.yml` replaces steps 2, 3 and 5 below. The maintainer sets up once the
+GitHub environment `release` with themself as required reviewer. After the `chore(release)` pull
+request is merged, a tag `v<version>` on that squash commit starts it: `verify` (the tag is the
+release commit on `main`, the version places agree, fmt/test/clippy of daemon and app), `build`
+(ARMv7 for glibc 2.24, the Channel IPK, manifest, notes from the Conventional Commits since the
+previous tag, `SHA256SUMS`) and, after the maintainer approves the environment, `publish`, which
+creates a **draft** release. The maintainer downloads that IPK for the Channel check and publishes
+the draft by hand. The index pull request (step 6) stays manual. A dry run (Actions, Release, run
+workflow, `dry_run` on) builds on any branch and keeps the files as a workflow artifact.
+
 ## Release order
 
 0. Start from a clean, current `main`. Both builders package the working tree (the binary embeds

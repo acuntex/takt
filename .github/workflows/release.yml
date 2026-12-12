@@ -1,0 +1,162 @@
+# A release is a pipeline step, not a hand-typed sequence on one machine. Push a tag `vX.Y.Z` that
+# sits on `main` and is the squash commit of the `chore(release): vX.Y.Z` pull request; the
+# workflow verifies it, builds the Channel IPK, and creates a DRAFT release with the assets and
+# the notes. It never publishes: the maintainer does the Channel check with the CI IPK, then
+# publishes the draft by hand (docs/release-process.md).
+#
+# `workflow_dispatch` with dry_run (the default) runs verify and build on any branch and keeps the
+# files as workflow artifacts; it creates nothing.
+#
+# Set up once on GitHub: Settings > Environments > `release` with the maintainer as required
+# reviewer. The publish job waits there. No secret beyond the built-in GITHUB_TOKEN is used.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Verify and build, but create no release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            daemon
+            app
+      - name: the tag is the release commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json;print(json.load(open("packaging/appinfo.json"))["version"])')
+          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} does not match appinfo.json (${version})" >&2; exit 1; }
+          git fetch origin main
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main || { echo "tagged commit is not on main" >&2; exit 1; }
+          subject=$(git log -1 --format=%s "${GITHUB_SHA}")
+          printf '%s\n' "$subject" | grep -Eq "^chore\(release\): v${version}( \(#[0-9]+\))?$" \
+            || { echo "tagged commit is not the release pull request: ${subject}" >&2; exit 1; }
+      - name: version places agree
+        run: node scripts/version-check.js
+      - name: daemon
+        working-directory: daemon
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --all-targets --all-features --locked -- -D warnings
+      - name: app
+        working-directory: app
+        run: |
+          cargo fmt --check
+          cargo test --locked
+          cargo clippy --all-targets --all-features --locked -- -D warnings
+
+  build:
+    name: build
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: armv7-unknown-linux-gnueabi
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            daemon
+            app
+      - uses: goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406 # v2
+        with:
+          version: 0.14.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+      - name: ARMv7 binaries (glibc 2.24)
+        run: packaging/build-ipk.sh
+      - name: Channel IPK
+        run: packaging/build-channel-ipk.sh
+      - name: manifest and notes
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          version=$(python3 -c 'import json;print(json.load(open("packaging/appinfo.json"))["version"])')
+          id=$(python3 -c 'import json;print(json.load(open("packaging/appinfo.json"))["id"])')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            packaging/gen-repo.sh "${GITHUB_REF_NAME}"
+            prev=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^")
+            scripts/release-notes.sh "$prev" "${GITHUB_REF_NAME}" > out/notes.md
+            cp "dist/${id}.manifest.json" out/
+            cp repo/apps.json out/apps.json
+          else
+            echo "dry run: no tag, so no manifest and no notes"
+          fi
+          cp "dist/channel/${id}_${version}_all.ipk" out/
+          (cd out && sha256sum ./*.ipk | tee SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-files
+          path: out/
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    # Only a tag has a version and notes. The environment puts the maintainer between a pushed tag
+    # and a draft release.
+    if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-files
+          path: out
+      - name: create or refresh the DRAFT release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd out
+          assets=(./*.ipk ./*.manifest.json)
+          # `gh release view <tag>` does not see drafts; the list does.
+          state=$(gh release list --limit 200 --json tagName,isDraft \
+            --jq "map(select(.tagName == \"$TAG\")) | if length == 0 then \"none\" elif .[0].isDraft then \"draft\" else \"published\" end")
+          if [ "$state" = "published" ]; then
+            echo "release $TAG is already published; nothing to do" >&2
+            exit 1
+          elif [ "$state" = "draft" ]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" "${assets[@]}" --draft --verify-tag \
+              --title "Takt ${TAG#v}" --notes-file notes.md
+          fi
+          sha256sum ./*.ipk
