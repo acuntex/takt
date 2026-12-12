@@ -662,8 +662,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &react::Reaction::REST,
             );
             if let Some(ms) = flight_shot {
+                draw_hand_over(&renderer, ms);
                 if let Some((target, text, acc)) = stage.status_figure_target() {
-                    draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+                    draw_flight(&renderer, &figure, ms, target, (text, acc));
                 }
             }
             draw_settings(
@@ -731,8 +732,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             &reaction,
         );
         if let (Some(ms), Some(_)) = (flight_ms, flight_from) {
+            draw_hand_over(&renderer, ms);
             if let Some((target, text, acc)) = stage.status_figure_target() {
-                draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+                draw_flight(&renderer, &figure, ms, target, (text, acc));
             }
         }
         draw_dock(
@@ -788,15 +790,34 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
 }
 
-/// The landed figure on its way into the status line: `progress` 0 to 1, the target's box and the
-/// colours it settles into.
+/// The splash colour over the whole screen, as much as the real screen has not come in `ms` after
+/// the landing (nothing once it has).
+fn draw_hand_over(renderer: &Renderer, ms: f32) {
+    let covered = 1.0 - intro::entry(ms);
+    if covered > 0.0 {
+        let [r, g, b] = intro::BACKGROUND.map(|c| f32::from(c) / 255.0);
+        renderer.fill(
+            draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+            [r, g, b, covered],
+        );
+    }
+}
+
+/// The landed figure `ms` after the landing on its way into the status line: the target's box and
+/// the colours it settles into.
 fn draw_flight(
     renderer: &Renderer,
     figure: &figure_draw::FigureArt,
-    progress: f32,
+    ms: f32,
     target: (f32, f32, f32),
     (text, acc): ([u8; 3], [u8; 3]),
 ) {
+    let progress = intro::flight(ms);
     let (left, top, side) = intro::flight_box(progress, target);
     figure.draw(
         renderer,
@@ -806,10 +827,10 @@ fn draw_flight(
             w: side,
             h: side,
         },
-        0.0,
-        1.0,
+        intro::LAND_PHASE,
+        intro::flight_pop(ms),
         intro::flight_colours(progress, text, acc),
-        &[],
+        &intro::flight_trail(ms),
     );
 }
 

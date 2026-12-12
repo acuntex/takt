@@ -26,7 +26,7 @@ pub const LAND_MS: f32 = 1500.0;
 /// The hand-over to the current screen takes this long after landing.
 pub const HAND_OVER_MS: f32 = 600.0;
 /// The phase at which the dot lands: two bars from where it began.
-const LAND_PHASE: f32 = 8.0;
+pub const LAND_PHASE: f32 = 8.0;
 /// A pop on a beat, and the one on the landing.
 const PEAK: f32 = 1.30;
 const LAND_PEAK: f32 = 1.40;
@@ -149,6 +149,24 @@ pub fn hand_over(ms: f32) -> f32 {
     ((ms - LAND_MS) / HAND_OVER_MS).clamp(0.0, 1.0)
 }
 
+/// How far the real screen has come in, 0 at the landing to 1 [`HAND_OVER_MS`] later: what the
+/// flat splash colour laid over it lets through, so the screen is not cut in at the landing.
+pub fn entry(ms_since_landing: f32) -> f32 {
+    Curve::InOut.at((ms_since_landing / HAND_OVER_MS).clamp(0.0, 1.0))
+}
+
+/// The dot's radius factor `ms` after the landing: the intro's own pop goes on (so nothing jumps
+/// where the intro stops drawing) and falls away as the figure arrives, to the size of the status
+/// line's figure.
+pub fn flight_pop(ms_since_landing: f32) -> f32 {
+    1.0 + (dot_pop(LAND_MS + ms_since_landing) - 1.0) * (1.0 - flight(ms_since_landing))
+}
+
+/// The ghosts `ms` after the landing: they run into the dot, which is on beat 1 for good.
+pub fn flight_trail(ms_since_landing: f32) -> Vec<f32> {
+    trail(LAND_MS + ms_since_landing)
+}
+
 /// The big figure's flight into the status-line figure takes this long after the landing.
 pub const FLIGHT_MS: f32 = 700.0;
 
@@ -248,6 +266,38 @@ mod tests {
         assert!((hand_over(1_800.0) - 0.5).abs() < 1e-6);
         assert_eq!(hand_over(2_100.0), 1.0);
         assert_eq!(hand_over(5_000.0), 1.0);
+    }
+
+    #[test]
+    fn the_real_screen_comes_in_over_the_hand_over_and_not_in_one_frame() {
+        assert_eq!(entry(0.0), 0.0);
+        assert_eq!(entry(HAND_OVER_MS), 1.0);
+        assert_eq!(entry(5_000.0), 1.0);
+        let mut last = 0.0;
+        for ms in 0..=600 {
+            let e = entry(ms as f32);
+            assert!(e >= last, "{ms} ms");
+            last = e;
+        }
+        assert!(entry(30.0) < 0.05, "it starts softly, not with a step");
+    }
+
+    #[test]
+    fn the_dot_goes_on_from_the_last_frame_of_the_intro_into_the_flight_and_settles() {
+        // No jump where the intro stops drawing and the flight takes over.
+        assert!((flight_pop(0.0) - dot_pop(LAND_MS)).abs() < 1e-6);
+        assert_eq!(flight_trail(0.0), trail(LAND_MS));
+        // The landing's pop is part of the flight, and is gone where the figure arrives.
+        assert!(flight_pop(35.0) > 1.15, "the landing still pops");
+        assert_eq!(flight_pop(FLIGHT_MS), 1.0);
+        let mut last = f32::MAX;
+        for ms in (100..=700).step_by(10) {
+            let p = flight_pop(ms as f32);
+            assert!(p <= last + 1e-6, "{ms} ms");
+            last = p;
+        }
+        // The ghosts run into the dot once it has landed.
+        assert!(flight_trail(100.0).iter().all(|&g| g == LAND_PHASE));
     }
 
     #[test]
