@@ -636,7 +636,9 @@ mod tests {
     fn dump_onsets() {
         let raw = std::fs::read(std::env::var("TAKT_DUMP_PCM").expect("TAKT_DUMP_PCM")).unwrap();
         let mono: Vec<f32> = raw
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|f| {
                 (i16::from_le_bytes([f[0], f[1]]) as f32 + i16::from_le_bytes([f[2], f[3]]) as f32)
                     / 65_536.0
