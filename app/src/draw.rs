@@ -36,7 +36,8 @@ uniform sampler2D image; uniform vec4 tint;
 void main() { gl_FragColor = texture2D(image, v) * tint; }";
 
 /// The room in one pass: the picture, the tint, the vignette and the dim, then a fixed noise of
-/// plus or minus one level, so that no gradient steps in whole levels. The noise is a function
+/// plus or minus one level (triangular, from two decorrelated noises, so that its power does not
+/// pulse with the level), so that no gradient steps in whole levels. The noise is a function
 /// of the pixel only: it never moves, so nothing shimmers. `shade` is the vignette strength, the
 /// dim and the alpha of the whole pass. The vignette is `art::vignette_alpha`.
 const ROOM: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -51,8 +52,9 @@ void main() {
   vec2 d = vec2((v.x - 0.4) / 0.8, (v.y - 0.45) / 0.75);
   float a = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
   c *= (1.0 - a * shade.x) * (1.0 - shade.y);
-  float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  gl_FragColor = vec4(c + (n - 0.5) * 2.0 / 255.0, shade.z);
+  float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
+  gl_FragColor = vec4(c + (n1 + n2 - 1.0) / 255.0, shade.z);
 }";
 
 /// A rectangle in screen pixels, from the top left.
