@@ -63,4 +63,9 @@ exclude_re = [
   '^src/react\.rs:\d+:40: replace \+ with - in Engine::sway',
   # `ms < 30.0` in `stage::ring`: at 30 ms the rise `ms / 30` and the fall `e^0` are both 1.
   '^src/stage\.rs:\d+:\d+: replace < with <= in ring',
+  # `target > value` in the dancer's `follow` picks the time constant: at `target == value` the step
+  # is 0 whichever is used. In `nearest_start` a tie of two f32 distances would pick the earlier or
+  # the later of two path seconds that sit on the same point.
+  '^src/dance\.rs:\d+:\d+: replace > with >= in follow',
+  '^src/dance\.rs:\d+:\d+: replace < with <= in nearest_start',
 ]

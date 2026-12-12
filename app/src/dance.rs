@@ -77,17 +77,19 @@ pub fn rate(speed: f32, s: f32, lift: f32) -> f32 {
 
 /// The path second whose point is nearest `at`, searched over one full cycle of both periods.
 pub fn nearest_start(at: (f32, f32)) -> f32 {
-    let mut best = (f32::MAX, 0.0);
-    let mut s = 0.0;
-    while s < PERIOD.0 * PERIOD.1 {
-        let (x, y) = centre(s, 0.0);
-        let d = (x - at.0).hypot(y - at.1);
-        if d < best.0 {
-            best = (d, s);
-        }
-        s += 0.25;
-    }
-    best.1
+    // A quarter of a path second apart, over one full cycle of both periods.
+    let steps = (PERIOD.0 * PERIOD.1 / 0.25) as usize;
+    (0..steps)
+        .map(|i| i as f32 * 0.25)
+        .map(|s| {
+            let (x, y) = centre(s, 0.0);
+            ((x - at.0).hypot(y - at.1), s)
+        })
+        .fold(
+            (f32::MAX, 0.0),
+            |best, now| if now.0 < best.0 { now } else { best },
+        )
+        .1
 }
 
 /// A follower: moves its value toward a target with a time constant of `up` or `down` seconds.
@@ -366,5 +368,52 @@ mod tests {
         let s = nearest_start(layout);
         let (x, y) = centre(s, 0.0);
         assert!((x - layout.0).hypot(y - layout.1) < 40.0, "{x},{y}");
+    }
+
+    #[test]
+    fn the_centre_bounds_are_the_safe_area_less_half_the_group() {
+        assert_eq!(centre_bounds(), ((440.0, 1480.0), (294.0, 786.0)));
+    }
+
+    #[test]
+    fn the_centre_follows_the_two_sines_and_the_lift_shrinks_the_vertical_swing() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-2;
+        // A quarter of the first period: the horizontal swing is at its end.
+        let (x, y) = centre(PERIOD.0 / 4.0, 0.0);
+        assert!(near(x, 960.0 + 520.0), "{x}");
+        assert!(near(
+            y,
+            540.0 + 246.0 * ((2.0 * PI * PERIOD.0 / 4.0 / PERIOD.1) + PI / 3.0).sin()
+        ));
+        // At 0 with a lift of -30 (up): the swing is 216 and the whole is moved up by 30.
+        let (x, y) = centre(0.0, -30.0);
+        assert!(near(x, 960.0), "{x}");
+        assert!(near(y, 540.0 + 216.0 * (PI / 3.0).sin() - 30.0), "{y}");
+        // A lift beyond 60 counts as 60.
+        assert_eq!(centre(3.0, 500.0), centre(3.0, 60.0));
+    }
+
+    #[test]
+    fn the_nearest_start_finds_a_point_on_the_path() {
+        for s in [0.0, 13.25, 200.5, 1_000.0] {
+            let found = nearest_start(centre(s, 0.0));
+            let (x, y) = (centre(found, 0.0), centre(s, 0.0));
+            assert!((x.0 - y.0).hypot(x.1 - y.1) < 4.0, "{s}: {found}");
+        }
+    }
+
+    #[test]
+    fn a_step_walks_the_path_forward_and_the_speed_is_what_moved() {
+        let mut dancer = Dancer::new(0.0);
+        let (s0, x0) = (dancer.s, dancer.at.0);
+        dancer.step(1.0, 0.0, 0.5);
+        assert!(dancer.s > s0, "{} {}", dancer.s, s0);
+        assert!((dancer.vx - (dancer.at.0 - x0) / 1.0).abs() < 1e-3);
+        assert!(dancer.vx.abs() > 1.0, "{}", dancer.vx);
+        // No time, no speed (and no division by zero).
+        let mut still = Dancer::new(5.0);
+        still.step(0.0, 1.0, 0.5);
+        assert_eq!(still.vx, 0.0);
+        assert!(still.lean().is_finite());
     }
 }
