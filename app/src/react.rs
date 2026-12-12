@@ -720,6 +720,19 @@ mod tests {
     }
 
     #[test]
+    fn the_sway_has_a_fixed_side_per_beat_and_the_share_moves_it_toward_the_next_one() {
+        // Beats every 500 ms from 4.0 s; at 8.0 s the ninth is counted (8 beats since the first), the
+        // ramp is full. The side is part of the look: the cover leans left on this beat.
+        let s = sway_at(Intensity::Lively, &[8_000, 8_125, 8_500, 8_625]);
+        let near = |got: f32, want: f32| (got - want).abs() < 0.01;
+        assert!(near(s[0], -0.75), "on the beat: {s:?}");
+        // A quarter of the way to the next beat: 0.75 cos(pi / 4), still on the same side.
+        assert!(near(s[1], -0.530_33), "a quarter on: {s:?}");
+        assert!(near(s[2], 0.75), "the next beat, the other side: {s:?}");
+        assert!(near(s[3], 0.530_33), "{s:?}");
+    }
+
+    #[test]
     fn the_sway_is_half_as_wide_in_subtle_and_none_when_off() {
         let lively = sway_at(Intensity::Lively, &[8_000])[0].abs();
         let subtle = sway_at(Intensity::Subtle, &[8_000])[0].abs();
