@@ -2,7 +2,7 @@
 //!
 //! The configuration lives in a small JSON file (production path:
 //! `/media/internal/takt.json`). `server`, `player_name`, `client_id`,
-//! `client_secret`, `auto_open` and `output_delay_ms` are serialized; the source path is
+//! `client_secret`, `auto_open`, `output_delay_ms` and `beat_reaction` are serialized; the source path is
 //! kept separately so [`Config::save`] can write back to the file it was loaded from
 //! without exposing the path in the JSON.
 //!
@@ -53,6 +53,28 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Attempts to create a fresh temp file before giving up on name collisions.
 const TEMP_FILE_ATTEMPTS: usize = 16;
 
+/// How strongly the native screen reacts to the beat; the daemon only stores and reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BeatReaction {
+    Off,
+    #[default]
+    Subtle,
+    Lively,
+}
+
+impl BeatReaction {
+    /// Parses the wire name; `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::Off),
+            "subtle" => Some(Self::Subtle),
+            "lively" => Some(Self::Lively),
+            _ => None,
+        }
+    }
+}
+
 /// Persisted daemon configuration.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -78,6 +100,10 @@ pub struct Config {
     /// `0..=MAX_OUTPUT_DELAY_MS` on load, and [`Config::save`] clamps again before writing.
     #[serde(default, deserialize_with = "deserialize_output_delay")]
     pub output_delay_ms: u16,
+    /// How strongly the native screen reacts to the beat. A missing or unknown value reads as
+    /// [`BeatReaction::Subtle`] instead of failing the whole file.
+    #[serde(default, deserialize_with = "deserialize_beat_reaction")]
+    pub beat_reaction: BeatReaction,
     /// Where this config was loaded from; not part of the JSON document.
     #[serde(skip)]
     path: PathBuf,
@@ -93,6 +119,7 @@ impl fmt::Debug for Config {
             .field("client_secret", &"<redacted>")
             .field("auto_open", &self.auto_open)
             .field("output_delay_ms", &self.output_delay_ms)
+            .field("beat_reaction", &self.beat_reaction)
             .field("path", &self.path)
             .finish()
     }
@@ -163,6 +190,7 @@ impl Config {
             client_secret,
             auto_open: default_auto_open(),
             output_delay_ms: 0,
+            beat_reaction: BeatReaction::default(),
             path,
         };
         config.save().context("failed to persist default config")?;
@@ -309,6 +337,19 @@ where
     Ok(Config::clamp_output_delay_ms(requested.max(0) as u64))
 }
 
+/// Deserializes the beat reaction; anything but a known name is the default, because a typo is no
+/// reason to regenerate the identity.
+fn deserialize_beat_reaction<'de, D>(deserializer: D) -> Result<BeatReaction, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(BeatReaction::parse)
+        .unwrap_or_default())
+}
+
 /// Deserializes a string field, mapping JSON `null` to an empty string.
 ///
 /// A missing `client_secret` (old config) or an explicit `null` is treated as invalid
@@ -348,6 +389,15 @@ fn set_private_permissions(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_beat_reaction_names_parse_each_to_their_own_level() {
+        assert_eq!(BeatReaction::parse("off"), Some(BeatReaction::Off));
+        assert_eq!(BeatReaction::parse("subtle"), Some(BeatReaction::Subtle));
+        assert_eq!(BeatReaction::parse("lively"), Some(BeatReaction::Lively));
+        assert_eq!(BeatReaction::parse("Subtle"), None);
+        assert_eq!(BeatReaction::parse(""), None);
+    }
     use std::path::Component;
 
     /// The temp file of a config sits next to it, so the final rename stays on one filesystem.
