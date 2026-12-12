@@ -84,7 +84,7 @@ const steps = {
         .split("\n")
         .filter(Boolean);
     const old = pids();
-    ssh(`luna-send -n 1 -f luna://com.webos.applicationManager/closeByAppId '${id}'`);
+    ssh(`sleep 2 | luna-send -n 1 -f luna://com.webos.applicationManager/closeByAppId '${id}'`);
     for (let i = 0; i < 10 && pids().some((p) => old.includes(p)); i++) await sleep(1);
     const left = pids().filter((p) => old.includes(p));
     if (left.length) {
@@ -92,7 +92,7 @@ const steps = {
       ssh(`kill -9 ${left.join(" ")}`);
       await sleep(1);
     }
-    ssh(`luna-send -n 1 -f luna://com.webos.applicationManager/launch '${id}'`);
+    ssh(`sleep 2 | luna-send -n 1 -f luna://com.webos.applicationManager/launch '${id}'`);
     for (let i = 0; i < 15 && !pids().length; i++) await sleep(1);
     await sleep(5);
     const now = pids();
