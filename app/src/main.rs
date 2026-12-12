@@ -8,6 +8,7 @@ mod calib;
 mod client;
 mod control;
 mod dance;
+mod dither;
 mod dock;
 mod dock_draw;
 mod draw;
