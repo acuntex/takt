@@ -63,6 +63,11 @@ pub struct View {
     pub player: String,
     /// The TV audio delay the daemon reports, in milliseconds; 0 if unknown.
     pub output_delay_ms: u16,
+    /// The TV's volume (0 to 100) and mute state as the daemon last reported them.
+    pub volume: Option<u8>,
+    pub muted: bool,
+    /// How many statuses have arrived; the volume chip tells a fresh report from a held one.
+    pub status_seq: u64,
 }
 
 #[derive(PartialEq)]
@@ -80,6 +85,7 @@ struct Key {
 
 pub struct Screen {
     online: bool,
+    status_seq: u64,
     status: Option<Status>,
     /// When `status` arrived, for the position between two statuses.
     at: Instant,
@@ -105,6 +111,7 @@ impl Screen {
     pub fn new() -> Self {
         Self {
             online: false,
+            status_seq: 0,
             status: None,
             at: Instant::now(),
             palette: Palette::resolve(None),
@@ -129,7 +136,10 @@ impl Screen {
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
             }
-            Event::Status(status) => self.take_status(*status, now),
+            Event::Status(status) => {
+                self.status_seq += 1;
+                self.take_status(*status, now)
+            }
             Event::Artwork { revision, image } => self.take_artwork(revision, image),
         }
         let lost = !self.online || self.fault;
@@ -311,6 +321,9 @@ impl Screen {
             server,
             player,
             output_delay_ms: self.status.as_ref().map_or(0, |s| s.output_delay_ms),
+            status_seq: self.status_seq,
+            volume: self.status.as_ref().and_then(|s| s.volume),
+            muted: self.status.as_ref().is_some_and(|s| s.muted),
             mode: self.mode(now),
             title,
             artist,
@@ -617,6 +630,16 @@ mod tests {
         assert!(!view.playing);
         screen.apply(Event::Online, now + Duration::from_secs(6));
         assert_eq!(mode_at(&screen, now, 6.0), "playing", "recovery is at once");
+    }
+
+    #[test]
+    fn every_status_gets_the_next_sequence_number() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        assert_eq!(screen.view(now).status_seq, 0);
+        feed(&mut screen, status("One", 0), now);
+        assert_eq!(screen.view(now).status_seq, 1);
+        feed(&mut screen, status("One", 0), now);
+        assert_eq!(screen.view(now).status_seq, 2);
     }
 
     #[test]
