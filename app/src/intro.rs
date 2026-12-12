@@ -10,6 +10,14 @@
 
 use crate::figure::pop;
 
+/// The room's colour before any light: the screen of the OS splash and of the first frame.
+pub const BACKGROUND: [u8; 3] = [8, 8, 12];
+/// The figure's box on the 1920 x 1080 screen (left, top, side) while the intro plays.
+pub const BOX: (f32, f32, f32) = (810.0, 360.0, 300.0);
+/// The stroke's colour (the logo's light) and the dot's (the neon).
+pub const STROKE: [u8; 3] = [253, 240, 185];
+pub const DOT: [u8; 3] = [184, 53, 192];
+
 /// The anticipation half-bar ends here, the dot being on beat 4 (phase 3).
 const RISE_MS: f32 = 375.0;
 /// The dot lands on beat 1 here, ending the bar.
@@ -137,5 +145,30 @@ mod tests {
         assert!((hand_over(1_800.0) - 0.5).abs() < 1e-6);
         assert_eq!(hand_over(2_100.0), 1.0);
         assert_eq!(hand_over(5_000.0), 1.0);
+    }
+
+    /// The OS splash is the app's own frame 0 (see `scripts/app-splash.py`): the flat room colour
+    /// everywhere outside the figure's box, the stroke and the dot inside it.
+    #[test]
+    fn the_os_splash_is_the_first_frame_flat_outside_the_figure() {
+        let bytes = include_bytes!("../../packaging/splash.png");
+        let splash = crate::pixels::decode(bytes).expect("the splash decodes");
+        assert_eq!((splash.width, splash.height), (1920, 1080));
+        let (left, top, side) = BOX;
+        let mut figure = 0;
+        let (mut stroke_seen, mut dot_seen) = (false, false);
+        for (i, pixel) in splash.data.chunks(4).enumerate() {
+            let (x, y) = ((i % 1920) as f32, (i / 1920) as f32);
+            let rgb = [pixel[0], pixel[1], pixel[2]];
+            if x >= left && x < left + side && y >= top && y < top + side {
+                figure += usize::from(rgb != BACKGROUND);
+                stroke_seen |= rgb == STROKE;
+                dot_seen |= rgb == DOT;
+            } else {
+                assert_eq!(rgb, BACKGROUND, "pixel ({x}, {y}) is flat");
+            }
+        }
+        assert!(figure > 5_000, "the figure is there: {figure} pixels");
+        assert!(stroke_seen && dot_seen, "both colours at full strength");
     }
 }

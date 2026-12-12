@@ -135,7 +135,11 @@ fn colour_report([red, green, blue, alpha]: [i32; 4]) -> String {
     }
 }
 
+/// When the process began: the first frame is timed from here.
+static LAUNCHED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
 fn main() -> ExitCode {
+    LAUNCHED.get_or_init(Instant::now);
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -219,6 +223,24 @@ fn run() -> Result<(), String> {
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
     let renderer = Renderer::new(gl)?;
+    // The first frame goes out before anything else is built: the OS splash shows the same picture,
+    // so the screen does not change at the switch. Fonts, textures and the daemon come after.
+    let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
+    draw_intro(&renderer, &figure, 0.0);
+    if let Some(path) = &shot {
+        // TAKT_SHOT_INTRO_MS shows the intro at that time on a fixed clock, without waiting.
+        if let Some(ms) = std::env::var("TAKT_SHOT_INTRO_MS")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            draw_intro(&renderer, &figure, ms);
+            return pixels::save_png(&renderer.read_frame(), path);
+        }
+    }
+    // SAFETY: the window and its context are alive.
+    unsafe { (sdl.SDL_GL_SwapWindow)(window) };
+    let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
+    eprintln!("takt-app: first frame at {launched} ms");
     // A flat test pattern instead of the screen, to judge the display chain: the env var, or on
     // the TV (where an app gets no environment) the existence of this file.
     let gradient = std::env::var_os("TAKT_GRADIENT_TEST").is_some()
@@ -692,10 +714,31 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
-            eprintln!("takt-app: first frame");
+            eprintln!("takt-app: first screen");
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
+}
+
+/// The start intro at `ms` after launch: the room's colour with the figure and its dot, nothing
+/// else (no room pass and no dither, so the first frame equals the OS splash).
+fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, ms: f32) {
+    renderer.clear(intro::BACKGROUND);
+    let (left, top, side) = intro::BOX;
+    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
+    figure.draw(
+        renderer,
+        draw::Rect {
+            x: left,
+            y: top,
+            w: side,
+            h: side,
+        },
+        intro::phase(ms),
+        intro::dot_pop(ms),
+        (colour(intro::STROKE), colour(intro::DOT)),
+        &intro::trail(ms),
+    );
 }
 
 /// The scene with the idle look: the cover and text block shrunk and hopping, the progress line
