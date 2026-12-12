@@ -68,4 +68,7 @@ exclude_re = [
   # the later of two path seconds that sit on the same point.
   '^src/dance\.rs:\d+:\d+: replace > with >= in follow',
   '^src/dance\.rs:\d+:\d+: replace < with <= in nearest_start',
+  # `ms < 6_400.0` in `caption_alpha` meets the fade-out at 1.0 on both sides (both curves are at
+  # their end there), so `<` and `<=` give the same value.
+  '^src/motion\.rs:\d+:\d+: replace < with <= in caption_alpha',
 ]
