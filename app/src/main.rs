@@ -63,12 +63,42 @@ const SETTINGS_OUT_MS: f32 = 350.0;
 const SHOT_WAIT: Duration = Duration::from_secs(3);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
+/// `SDL_GLattr` red, green, blue and alpha sizes.
+const SDL_GL_RED_SIZE: i32 = 0;
+const SDL_GL_GREEN_SIZE: i32 = 1;
+const SDL_GL_BLUE_SIZE: i32 = 2;
+const SDL_GL_ALPHA_SIZE: i32 = 3;
+const GL_RED_BITS: u32 = 0x0D52;
 const SDL_GL_CONTEXT_MAJOR_VERSION: i32 = 17;
 const SDL_GL_CONTEXT_MINOR_VERSION: i32 = 18;
 const SDL_GL_CONTEXT_PROFILE_MASK: i32 = 21;
 const SDL_GL_CONTEXT_PROFILE_ES: i32 = 4;
 const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
+
+/// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
+fn log_line(line: &str) {
+    eprintln!("takt-app: {line}");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/takt-app.log")
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// The colour depth of the window as a log line; fewer than 8 bits per colour is a warning, since
+/// every gradient then bands.
+fn colour_report([red, green, blue, alpha]: [i32; 4]) -> String {
+    let line = format!("GL bits r{red} g{green} b{blue} a{alpha}");
+    if red >= 8 && green >= 8 && blue >= 8 {
+        line
+    } else {
+        format!("{line}: fewer than 8 bits per colour, gradients will band")
+    }
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -105,6 +135,16 @@ fn run() -> Result<(), String> {
         (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
         // Desktop SDL defaults to 2.1, which GLX refuses for ES.
         (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+        // Without a request SDL picks the config that differs least from 3/3/2 bits: on the TV
+        // that may be RGB565, which bands every gradient. The window is opaque: no alpha.
+        for (attribute, bits) in [
+            (SDL_GL_RED_SIZE, 8),
+            (SDL_GL_GREEN_SIZE, 8),
+            (SDL_GL_BLUE_SIZE, 8),
+            (SDL_GL_ALPHA_SIZE, 0),
+        ] {
+            (sdl.SDL_GL_SetAttribute)(attribute, bits);
+        }
         let window = (sdl.SDL_CreateWindow)(
             c"Takt".as_ptr(),
             SDL_WINDOWPOS_CENTERED,
@@ -120,6 +160,13 @@ fn run() -> Result<(), String> {
             return Err(failed("GL context"));
         }
         (sdl.SDL_GL_SetSwapInterval)(1);
+        // What the TV really gave: the log is the only way to know, since the window may be
+        // converted by the compositor and is not the app's to see.
+        let mut bits = [0_i32; 4];
+        for (i, slot) in bits.iter_mut().enumerate() {
+            (gl.glGetIntegerv)(GL_RED_BITS + i as u32, slot);
+        }
+        log_line(&colour_report(bits));
         window
     };
 
@@ -843,4 +890,19 @@ fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Inst
         "seek" => dock.key(Key::Up, playing, now),
         _ => Do::Nothing,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_bits_per_colour_are_reported_plainly_and_fewer_as_a_warning() {
+        assert_eq!(colour_report([8, 8, 8, 0]), "GL bits r8 g8 b8 a0");
+        assert_eq!(colour_report([10, 10, 10, 2]), "GL bits r10 g10 b10 a2");
+        let rgb565 = colour_report([5, 6, 5, 0]);
+        assert!(rgb565.starts_with("GL bits r5 g6 b5 a0"), "{rgb565}");
+        assert!(rgb565.contains("will band"));
+        assert!(colour_report([8, 8, 7, 0]).contains("will band"));
+    }
 }
