@@ -95,6 +95,8 @@ pub struct AppState {
     ///
     /// The UI reads it back after every write; zero is the default and means none.
     pub output_delay_ms: u16,
+    /// How strongly the native screen reacts to the beat; the app reads it back after every write.
+    pub beat_reaction: crate::config::BeatReaction,
 }
 
 impl AppState {
@@ -121,6 +123,7 @@ impl AppState {
             server: config.server.clone(),
             player_name: config.player_name.clone(),
             output_delay_ms: config.output_delay_ms,
+            beat_reaction: config.beat_reaction,
         }
     }
 }

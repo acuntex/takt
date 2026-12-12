@@ -12,14 +12,15 @@ again.
 
 ## Fields
 
-| Field             | Meaning                                                               |
-| ----------------- | --------------------------------------------------------------------- |
-| `server`          | Music Assistant Sendspin address, `host:port` (default `.local` name) |
-| `player_name`     | Name shown in Music Assistant                                         |
-| `client_id`       | Public half of the client keypair, base64url                          |
-| `client_secret`   | Private half, base64url — never leaves the TV                         |
-| `auto_open`       | Bring the TV UI to the front when playback starts (default on)        |
-| `output_delay_ms` | Delay after the TV's audio port, for external receivers (0–5000 ms)   |
+| Field             | Meaning                                                                         |
+| ----------------- | ------------------------------------------------------------------------------- |
+| `server`          | Music Assistant Sendspin address, `host:port` (default `.local` name)           |
+| `player_name`     | Name shown in Music Assistant                                                   |
+| `client_id`       | Public half of the client keypair, base64url                                    |
+| `client_secret`   | Private half, base64url — never leaves the TV                                   |
+| `auto_open`       | Bring the TV UI to the front when playback starts (default on)                  |
+| `output_delay_ms` | Delay after the TV's audio port, for external receivers (0–5000 ms)             |
+| `beat_reaction`   | How strongly the screen reacts to the beat: `off`, `subtle` (default), `lively` |
 
 ## Connection
 
@@ -57,7 +58,7 @@ daemon-side groundwork.
 | `GET /api/foreground`     | The TV's foreground app and whether it means "left"                                                                                           |
 | `GET /api/pin`            | The boot PIN; loopback only                                                                                                                   |
 | `POST /api/transport`     | `play`, `pause`, `next`, `prev`, `seek` (`position_ms`), `seek_relative` (`offset_ms`); PIN required                                          |
-| `POST /api/config`        | `server`, `player_name`, `output_delay_ms`; PIN required                                                                                      |
+| `POST /api/config`        | `server`, `player_name`, `output_delay_ms`, `beat_reaction` (`off`, `subtle`, `lively`; others get 400, applied live); PIN required           |
 
 `GET /api/artwork` derives `Content-Type` from the image it holds (`image/jpeg` for the advertised
 channel, `image/png` if a future configuration asks for it) and answers with

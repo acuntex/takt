@@ -1235,3 +1235,95 @@ async fn serve_answers_requests_on_the_listener_it_was_given() {
     assert!(!server.is_finished(), "the server keeps running");
     server.abort();
 }
+
+#[tokio::test]
+async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
+    let fixture = fixture();
+    let post = |body: serde_json::Value| request("POST", "/api/config", Some(body));
+
+    let forbidden = send(
+        &fixture.router,
+        post(json!({"pin": "0000", "beat_reaction": "lively"})),
+    )
+    .await;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        Config::load(&fixture.config_path)
+            .expect("load")
+            .beat_reaction,
+        config::BeatReaction::Subtle
+    );
+
+    let wrong = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "beat_reaction": "loud"})),
+    )
+    .await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    let number = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "beat_reaction": 2})),
+    )
+    .await;
+    assert_eq!(number.status(), StatusCode::BAD_REQUEST);
+    let null = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "output_delay_ms": 10, "beat_reaction": null})),
+    )
+    .await;
+    assert_eq!(null.status(), StatusCode::BAD_REQUEST, "null is no value");
+    assert_eq!(
+        Config::load(&fixture.config_path)
+            .expect("load")
+            .output_delay_ms,
+        0,
+        "a rejected request writes nothing"
+    );
+    assert_eq!(
+        Config::load(&fixture.config_path)
+            .expect("load")
+            .beat_reaction,
+        config::BeatReaction::Subtle,
+        "the rejected values left the reaction alone"
+    );
+    assert_eq!(
+        fixture
+            .shared_state
+            .read()
+            .expect("state lock")
+            .beat_reaction,
+        config::BeatReaction::Subtle
+    );
+
+    let response = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "beat_reaction": "lively"})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["beat_reaction"], "lively");
+    assert_eq!(body["restart_required"], false, "the reaction is live");
+    let persisted = Config::load(&fixture.config_path).expect("load");
+    assert_eq!(persisted.beat_reaction, config::BeatReaction::Lively);
+    assert_eq!(persisted.player_name, "Takt", "only the reaction changed");
+    assert_eq!(
+        fixture
+            .shared_state
+            .read()
+            .expect("state lock")
+            .beat_reaction,
+        config::BeatReaction::Lively
+    );
+
+    let status = send(&fixture.router, request("GET", "/api/status", None)).await;
+    assert_eq!(json_body(status).await["beat_reaction"], "lively");
+
+    // A payload without the field leaves it alone.
+    let other = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "output_delay_ms": 10})),
+    )
+    .await;
+    assert_eq!(json_body(other).await["beat_reaction"], "lively");
+}

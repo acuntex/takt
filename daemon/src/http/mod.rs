@@ -31,7 +31,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 
-use crate::config::Config;
+use crate::config::{BeatReaction, Config};
 use crate::foreground::{leave_verdict, ForegroundCache, LeaveVerdict};
 use crate::state::{AppState, SharedAppState};
 use crate::visual::{AudioVisual, SharedAudioVisual};
@@ -395,6 +395,14 @@ async fn transport(
     Json(json!({ "ok": true })).into_response()
 }
 
+/// Keeps an explicit JSON `null` as `Some(Null)`, so it is told apart from an absent field.
+fn present_value<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct ConfigRequest {
     pin: Option<String>,
@@ -402,6 +410,9 @@ struct ConfigRequest {
     player_name: Option<String>,
     /// Requested post-port delay in milliseconds; clamped to the config's range.
     output_delay_ms: Option<u64>,
+    /// `off`, `subtle` or `lively`; anything else, `null` included, is a 400. Applied live.
+    #[serde(default, deserialize_with = "present_value")]
+    beat_reaction: Option<serde_json::Value>,
 }
 
 /// Writes any subset of the persisted settings and applies the delay to the live sink.
@@ -422,7 +433,14 @@ async fn update_config(
         return *response;
     }
     let restart_required = payload.server.is_some() || payload.player_name.is_some();
-    if !restart_required && payload.output_delay_ms.is_none() {
+    let reaction = match payload.beat_reaction.as_ref() {
+        None => None,
+        Some(value) => match value.as_str().and_then(BeatReaction::parse) {
+            Some(reaction) => Some(reaction),
+            None => return error_response(StatusCode::BAD_REQUEST, "unknown beat_reaction"),
+        },
+    };
+    if !restart_required && payload.output_delay_ms.is_none() && reaction.is_none() {
         return error_response(StatusCode::BAD_REQUEST, "no writable fields");
     }
 
@@ -436,6 +454,9 @@ async fn update_config(
         }
         if let Some(requested) = payload.output_delay_ms {
             config.output_delay_ms = Config::clamp_output_delay_ms(requested);
+        }
+        if let Some(reaction) = reaction {
+            config.beat_reaction = reaction;
         }
         config.save()?;
         Ok(config)
@@ -458,6 +479,7 @@ async fn update_config(
         app_state.server = config.server.clone();
         app_state.player_name = config.player_name.clone();
         app_state.output_delay_ms = config.output_delay_ms;
+        app_state.beat_reaction = config.beat_reaction;
     }
     if previous_delay != applied_delay {
         println!("[takt] output delay {} ms", config.output_delay_ms);
@@ -469,6 +491,7 @@ async fn update_config(
         "server": config.server,
         "player_name": config.player_name,
         "output_delay_ms": config.output_delay_ms,
+        "beat_reaction": config.beat_reaction,
         "restart_required": restart_required
     }))
     .into_response()
