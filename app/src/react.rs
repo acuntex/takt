@@ -1951,6 +1951,165 @@ mod tests {
     }
 
     #[test]
+    fn an_onsets_nod_rises_in_35_ms_and_is_gone_in_a_quarter_second() {
+        assert_eq!(onset_nod_at(-10.0), 0.0);
+        assert_eq!(onset_nod_at(0.0), 0.0);
+        assert!(
+            (onset_nod_at(17.5) - 0.5).abs() < 1e-5,
+            "{}",
+            onset_nod_at(17.5)
+        );
+        assert!((onset_nod_at(8.75) - 0.15625).abs() < 1e-5);
+        assert!((onset_nod_at(35.0) - 1.0).abs() < 1e-5);
+        assert!((onset_nod_at(115.0) - (-1.0f32).exp()).abs() < 1e-5);
+        assert!(onset_nod_at(300.0) < 0.05);
+    }
+
+    #[test]
+    fn the_settings_share_of_an_onset_effect_is_0_then_half_then_seven_tenths() {
+        assert_eq!(onset_setting(0.0), 0.0);
+        assert!((onset_setting(0.25) - 0.25).abs() < 1e-6);
+        assert!((onset_setting(0.5) - 0.5).abs() < 1e-6);
+        assert!((onset_setting(0.75) - 0.6).abs() < 1e-6);
+        assert!((onset_setting(1.0) - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_dots_pop_reaches_1_15_and_in_lively_1_25_times_the_strength() {
+        let t0 = Instant::now();
+        let pop = |intensity, strength| {
+            let mut engine = Engine::new(intensity, t0);
+            engine.onset_pop = Some((t0, strength));
+            engine.onset_pop(at(t0, 35))
+        };
+        assert!((pop(Intensity::Subtle, 1.0) - 1.15).abs() < 1e-4);
+        assert!((pop(Intensity::Lively, 1.0) - 1.25).abs() < 1e-4);
+        assert!((pop(Intensity::Lively, 0.5) - 1.125).abs() < 1e-4);
+        assert_eq!(Engine::new(Intensity::Lively, t0).onset_pop(t0), 1.0);
+    }
+
+    #[test]
+    fn the_newest_ring_wins_and_an_onsets_is_scaled_by_its_gain() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        engine.last = at(t0, 1_000);
+        assert_eq!(engine.last_ring(1.0, 1.0), (0.0, 0.0), "none at all");
+        engine.onset_ring = Some((at(t0, 400), 0.8));
+        let (ms, peak) = engine.last_ring(0.0, 0.5);
+        assert!(
+            (ms - 600.0).abs() < 1e-2 && (peak - 0.4).abs() < 1e-5,
+            "{ms} {peak}"
+        );
+        // Where the beats count for more, the onset's ring is not drawn.
+        engine.ring = Some((at(t0, 100), 1.0));
+        let (ms, peak) = engine.last_ring(1.0, 0.5);
+        assert!(
+            (ms - 900.0).abs() < 1e-2 && (peak - 1.0).abs() < 1e-5,
+            "{ms} {peak}"
+        );
+        // Both count: the newer is shown, a beat's at its ramp, an onset's at its gain.
+        let (ms, peak) = engine.last_ring(0.2, 0.5);
+        assert!(
+            (ms - 600.0).abs() < 1e-2 && (peak - 0.4).abs() < 1e-5,
+            "{ms} {peak}"
+        );
+        engine.ring = Some((at(t0, 700), 1.0));
+        let (ms, peak) = engine.last_ring(0.2, 0.5);
+        assert!(
+            (ms - 300.0).abs() < 1e-2 && (peak - 0.2).abs() < 1e-5,
+            "{ms} {peak}"
+        );
+        // At the same moment the beat's ring is the one that stays.
+        engine.ring = Some((at(t0, 400), 1.0));
+        let (_, peak) = engine.last_ring(0.2, 0.5);
+        assert!((peak - 0.2).abs() < 1e-5, "{peak}");
+    }
+
+    /// A low onset 100 ms before `now` on an engine that heard `with` already.
+    fn fire_one(engine: &mut Engine, t0: Instant, ms: u64, strength: f32, band: Band) {
+        engine.push(vec![onset(t0, ms, strength, band)]);
+        engine.fire_onsets(at(t0, ms + 10));
+    }
+
+    #[test]
+    fn an_onset_is_dropped_when_late_or_in_silence_and_a_ring_keeps_its_distance() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        // 150 ms late: dropped.
+        engine.push(vec![onset(t0, 1_000, 0.9, Band::Low)]);
+        engine.fire_onsets(at(t0, 1_150));
+        assert!(engine.fired_onsets.is_empty() && engine.onset_ring.is_none());
+        // On time: fired and ringing.
+        fire_one(&mut engine, t0, 2_000, 0.9, Band::Low);
+        assert_eq!(engine.fired_onsets.len(), 1);
+        assert_eq!(engine.onset_ring.map(|r| r.0), Some(at(t0, 2_000)));
+        // 100 ms later: fired, but no new ring.
+        fire_one(&mut engine, t0, 2_100, 0.9, Band::Low);
+        assert_eq!(engine.fired_onsets.len(), 2);
+        assert_eq!(engine.onset_ring.map(|r| r.0), Some(at(t0, 2_000)));
+        // 400 ms after the first: a new ring.
+        fire_one(&mut engine, t0, 2_400, 0.9, Band::Low);
+        assert_eq!(engine.onset_ring.map(|r| r.0), Some(at(t0, 2_400)));
+        // A beat's ring keeps the onset's away too.
+        engine.ring = Some((at(t0, 2_500), 1.0));
+        fire_one(&mut engine, t0, 2_600, 0.9, Band::Low);
+        assert_eq!(engine.onset_ring.map(|r| r.0), Some(at(t0, 2_400)));
+        // In silence nothing fires, however fresh.
+        let mut quiet = Engine::new(Intensity::Lively, t0);
+        quiet.quiet.step(0.0, (0.5, 0.75), 2.0);
+        assert!(quiet.silent());
+        fire_one(&mut quiet, t0, 3_000, 0.9, Band::Low);
+        assert!(quiet.fired_onsets.is_empty() && quiet.onset_ring.is_none());
+    }
+
+    #[test]
+    fn the_nod_and_the_ring_of_an_onset_follow_its_strength_and_the_setting() {
+        let peak = |intensity, strength| {
+            let run = onset_run(intensity, strength, Band::Low).2;
+            let late: Vec<_> = run.iter().filter(|(ms, _)| *ms > 10_000).collect();
+            (
+                late.iter().fold(0.0f32, |m, (_, r)| m.max(r.nod)),
+                late.iter().fold(0.0f32, |m, (_, r)| m.max(r.ring_peak)),
+            )
+        };
+        let (nod_full, ring_full) = peak(Intensity::Lively, 1.0);
+        let (nod_half, _) = peak(Intensity::Lively, 0.5);
+        let (nod_subtle, ring_subtle) = peak(Intensity::Subtle, 1.0);
+        assert!((nod_full - 0.7).abs() < 0.05, "{nod_full}");
+        assert!((nod_half - 0.35).abs() < 0.04, "{nod_half}");
+        assert!((nod_subtle - 0.5).abs() < 0.05, "{nod_subtle}");
+        assert!(
+            (ring_full / ring_subtle - 1.4).abs() < 0.1,
+            "{ring_full} {ring_subtle}"
+        );
+        // Off: the ring is not even timed.
+        let off = onset_run(Intensity::Off, 1.0, Band::Low).2;
+        assert!(off
+            .iter()
+            .all(|(_, r)| r.ring_ms == 0.0 && r.ring_peak == 0.0));
+    }
+
+    #[test]
+    fn the_glow_kick_follows_the_strength_and_waits_for_the_pulse() {
+        let (_, _, run) = onset_run(Intensity::Lively, 0.9, Band::Low);
+        // The first onset comes before anything counts as a pulse: the glow hardly moves.
+        let early = run.iter().find(|(ms, _)| *ms == 4_020).unwrap().1.glow;
+        let before = run.iter().find(|(ms, _)| *ms == 4_010).unwrap().1.glow;
+        assert!((early - before).abs() < 0.02, "{early} {before}");
+        // Late, a kick of 0.15 x 0.9 x 0.7 decays over 300 ms.
+        let kick = |k: u64| {
+            run.iter()
+                .find(|(ms, _)| *ms == 4_000 + 400 * 20 + k)
+                .unwrap()
+                .1
+                .glow
+        };
+        let delta = kick(20) - kick(380);
+        let want = 0.15 * 0.9 * 0.7 * ((-20.0f32 / 300.0).exp() - (-380.0f32 / 300.0).exp());
+        assert!((delta - want).abs() < 0.2 * want, "{delta} vs {want}");
+    }
+
+    #[test]
     fn a_clear_voids_the_onsets_announced_ahead() {
         let t0 = Instant::now();
         let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);

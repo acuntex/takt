@@ -74,4 +74,10 @@ exclude_re = [
   # `target > self.c` in `Confidence::step` picks the follower's time constant: at `target == c` the
   # step `(target - c) * ...` is 0 whichever constant is used.
   '^src/onsets\.rs:\d+:\d+: replace > with >= in Confidence::step',
+  # An onset is dropped at `> 100 ms` late, not `>= 100 ms`: they differ at exactly 100.0 ms of f32
+  # time, which no clock produces twice. Likewise `< NOD_OVER_MS` only bounds how long a fired onset
+  # is kept (its nod is under 1e-4 long before), and `ms < 35.0` in `onset_nod_at` meets the next
+  # branch at 1.0 either way.
+  '^src/react\.rs:\d+:\d+: replace > with >= in Engine::fire_onsets',
+  '^src/react\.rs:\d+:\d+: replace < with <= in (Engine::fire_onsets|onset_nod_at)',
 ]
