@@ -127,6 +127,10 @@ pub struct Scene {
     figure: Option<(FigureArt, Rect)>,
     /// The idle dancer beside the cover: the same figure, drawn for the idle scale.
     idle_figure: Option<FigureArt>,
+    /// The caption under the idle cover after a track change: title, artist. Their rectangles are
+    /// offsets from the cover's bottom centre, because a caption is moved with the group but never
+    /// scaled or turned.
+    caption: Vec<Part>,
     acc: [u8; 3],
     pri: [u8; 3],
     /// The palette's text colour, for the figure's stroke.
@@ -148,6 +152,27 @@ fn idle_figure_area() -> Rect {
         h: side,
     }
 }
+
+/// Where the caption hangs: the cover's bottom centre as the idle block moves it.
+fn caption_anchor(block: Option<Block>) -> (f32, f32) {
+    let point = Rect {
+        x: COVER_X + COVER / 2.0,
+        y: COVER_Y + COVER,
+        w: 0.0,
+        h: 0.0,
+    };
+    let at = block.map_or(point, |block| block.apply(point));
+    (at.x, at.y)
+}
+
+/// The caption's width: that of the idle cover.
+fn caption_width() -> i32 {
+    (COVER * crate::idle::SCALE) as i32
+}
+
+/// The caption's lines sit this far under the cover and this far apart.
+const CAPTION_GAP: f32 = 24.0;
+const CAPTION_LINE_GAP: f32 = 6.0;
 
 /// Where the status figure goes: `FIGURE` px square, `FIGURE_GAP` after the state word, centred on
 /// its line.
@@ -207,6 +232,7 @@ impl Scene {
             },
             figure: None,
             idle_figure: None,
+            caption: Vec::new(),
             halo: None,
             sheen: None,
             acc: clear,
@@ -350,6 +376,35 @@ impl Scene {
         if !scene.offline {
             let side = (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32;
             scene.idle_figure = Some(FigureArt::build(renderer, side));
+        }
+        if !scene.offline {
+            let width = caption_width();
+            let title_text = view.title.to_uppercase();
+            let title = wrap::ellipsize(&title_text, width, &|s: &str| {
+                fonts.width(Face::Display, 36, s)
+            });
+            let artist = wrap::ellipsize(&view.artist, width, &|s: &str| {
+                fonts.width(Face::Sans, 24, s)
+            });
+            let mut y = CAPTION_GAP;
+            for line in [
+                fonts.line(Face::Display, 36, &title, rgba(p.text))?,
+                fonts.line(Face::Sans, 24, &artist, rgba(mix(p.text, p.bg, 0.25)))?,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let texture = renderer.upload(&line);
+                let (w, h) = (texture.width as f32, texture.height as f32);
+                let rect = Rect {
+                    x: -w / 2.0,
+                    y,
+                    w,
+                    h,
+                };
+                y += h + CAPTION_LINE_GAP;
+                scene.caption.push(Part { texture, rect });
+            }
         }
         let cover_rect = Rect {
             x: COVER_X,
@@ -794,6 +849,25 @@ impl Scene {
         );
     }
 
+    /// The caption under the idle cover at `alpha`, moved with `block` but drawn at the screen's
+    /// own scale.
+    pub fn caption(&self, renderer: &Renderer, block: Option<Block>, alpha: f32) {
+        if alpha <= 0.0 || self.caption.is_empty() {
+            return;
+        }
+        let (x, y) = caption_anchor(block);
+        renderer.set_block(None);
+        for part in &self.caption {
+            let rect = Rect {
+                x: x + part.rect.x,
+                y: y + part.rect.y,
+                ..part.rect
+            };
+            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, alpha]);
+        }
+        renderer.set_block(block);
+    }
+
     /// The progress line, the one thing that moves between rebuilds.
     pub fn progress(&self, renderer: &Renderer, progress: f32, alpha: f32) {
         if !self.track || alpha <= 0.0 {
@@ -1217,6 +1291,11 @@ impl Stage {
                     scene.status_figure(renderer, react);
                 }
                 scene.idle_figure(renderer, react);
+                scene.caption(
+                    renderer,
+                    block,
+                    motion::caption_alpha(ms) * renderer.idle_figure(),
+                );
             }
         }
         renderer.set_block(None);
@@ -1549,6 +1628,21 @@ mod tests {
             shown(1),
             "PAUSED"
         ));
+    }
+
+    #[test]
+    fn the_caption_hangs_from_the_covers_bottom_centre_and_moves_with_the_block() {
+        assert_eq!(caption_anchor(None), (450.0, 790.0));
+        let block = crate::draw::Block {
+            scale: 0.5,
+            dx: 100.0,
+            dy: -50.0,
+            alpha: 1.0,
+        };
+        let (x, y) = caption_anchor(Some(block));
+        assert!((x - (960.0 + (450.0 - 960.0) * 0.5 + 100.0)).abs() < 1e-3);
+        assert!((y - (540.0 + (790.0 - 540.0) * 0.5 - 50.0)).abs() < 1e-3);
+        assert_eq!(caption_width(), 372, "the idle cover's width");
     }
 
     #[test]
