@@ -57,6 +57,75 @@ pub fn disc(diameter: u32) -> Rgba {
     ring(diameter, diameter as f32 / 2.0)
 }
 
+/// A white picture with no coverage at all.
+fn blank(width: u32, height: u32) -> Rgba {
+    let data = [255, 255, 255, 0].repeat((width * height) as usize);
+    Rgba {
+        width,
+        height,
+        data,
+    }
+}
+
+/// The halo of a hit: a 4 px outline just outside a rounded square of `side` pixels (corner
+/// `radius`), and a soft glow around that (8 px spread, 60 px blur), in a picture `margin` pixels
+/// wider on every side. Nothing inside the square, where the cover lies.
+pub fn halo(side: u32, margin: u32, radius: f32) -> Rgba {
+    let size = side + 2 * margin;
+    let half = side as f32 / 2.0;
+    let mut image = blank(size, size);
+    for y in 0..size {
+        for x in 0..size {
+            let (px, py) = (
+                x as f32 + 0.5 - size as f32 / 2.0,
+                y as f32 + 0.5 - size as f32 / 2.0,
+            );
+            let (qx, qy) = (px.abs() - (half - radius), py.abs() - (half - radius));
+            let outside =
+                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+            let alpha = halo_alpha(outside);
+            image.data[((y * size + x) * 4) as usize + 3] = (alpha * 255.0).round() as u8;
+        }
+    }
+    image
+}
+
+/// The treble's sheen: a soft white band across a rounded square of `side` pixels, slanted at
+/// 115 degrees (the mockup's gradient: nothing before 35 % of the way, 0.55 at 50 %, nothing from
+/// 65 %), with the corners cut by `radius`.
+pub fn sheen(side: u32, radius: f32) -> Rgba {
+    let (sin, cos) = (115.0_f32.to_radians().sin(), 115.0_f32.to_radians().cos());
+    let size = side as f32;
+    let length = size * (sin.abs() + cos.abs());
+    let mut image = blank(side, side);
+    for y in 0..side {
+        for x in 0..side {
+            let (px, py) = (x as f32 + 0.5 - size / 2.0, y as f32 + 0.5 - size / 2.0);
+            let along = 0.5 + (px * sin - py * cos) / length;
+            let band = (1.0 - (along - 0.5).abs() / 0.15).clamp(0.0, 1.0) * 0.55;
+            let (qx, qy) = (
+                px.abs() - (size / 2.0 - radius),
+                py.abs() - (size / 2.0 - radius),
+            );
+            let corner = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - radius;
+            let cut = (0.5 - corner).clamp(0.0, 1.0);
+            image.data[((y * side + x) * 4) as usize + 3] = (band * cut * 255.0).round() as u8;
+        }
+    }
+    image
+}
+
+/// The halo's alpha `distance` pixels outside the square: a 4 px outline, and a logistic
+/// stand-in for the blur's falloff around it (half way at the 8 px spread, 30 px sigma).
+fn halo_alpha(distance: f32) -> f32 {
+    if distance <= 0.0 {
+        return 0.0;
+    }
+    let outline = (4.5 - distance).clamp(0.0, 1.0);
+    let glow = 1.0 - 1.0 / (1.0 + (-1.702 * (distance - 8.0) / 30.0).exp());
+    outline.max(glow)
+}
+
 /// A circle outline `thickness` pixels wide; a thickness of the radius or more is a disc.
 pub fn ring(diameter: u32, thickness: f32) -> Rgba {
     let r = diameter as f32 / 2.0;
@@ -209,6 +278,60 @@ pub fn icon(icon: Icon, side: u32) -> Rgba {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod halo_tests {
+    use super::*;
+
+    #[test]
+    fn the_halo_is_empty_inside_solid_just_outside_and_gone_far_out() {
+        assert_eq!(halo_alpha(-5.0), 0.0);
+        assert_eq!(halo_alpha(0.0), 0.0);
+        assert_eq!(halo_alpha(2.0), 1.0, "the outline");
+        assert!(
+            halo_alpha(6.0) > 0.5 && halo_alpha(6.0) < 0.6,
+            "the glow takes over"
+        );
+        assert!(
+            (halo_alpha(8.0) - 0.5).abs() < 1e-5,
+            "half way at the spread"
+        );
+        assert!(halo_alpha(90.0) < 0.03);
+        let mut last = 1.0;
+        for d in 5..100 {
+            let a = halo_alpha(d as f32);
+            assert!(a <= last + 1e-6, "it only fades outwards");
+            last = a;
+        }
+    }
+
+    #[test]
+    fn the_sheen_is_a_slanted_band_through_the_middle_with_cut_corners() {
+        let image = sheen(100, 10.0);
+        let alpha = |x: u32, y: u32| image.data[((y * 100 + x) * 4) as usize + 3];
+        assert!(
+            alpha(50, 50) >= 130,
+            "the band's middle is 0.55: {}",
+            alpha(50, 50)
+        );
+        assert_eq!(alpha(2, 97), 0, "far from the band");
+        assert_eq!(alpha(97, 2), 0);
+        assert!(alpha(5, 50) < alpha(50, 50), "it fades towards its edges");
+        assert!(alpha(50, 50) < 145);
+        assert_eq!(alpha(0, 0), 0, "the corner is cut");
+    }
+
+    #[test]
+    fn the_halo_picture_has_the_cover_empty_and_the_rim_lit() {
+        let image = halo(100, 40, 10.0);
+        assert_eq!((image.width, image.height), (180, 180));
+        let alpha = |x: u32, y: u32| image.data[((y * 180 + x) * 4) as usize + 3];
+        assert_eq!(alpha(90, 90), 0, "the middle");
+        assert_eq!(alpha(45, 90), 0, "just inside the left edge");
+        assert!(alpha(38, 90) > 200, "just outside the left edge");
+        assert!(alpha(0, 0) < 70, "the far corner");
+    }
 }
 
 #[cfg(test)]
