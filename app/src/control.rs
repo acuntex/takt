@@ -65,6 +65,8 @@ pub enum Command {
     Transport(Transport),
     /// Jump to this position, in milliseconds.
     Seek(u64),
+    /// Set the TV audio delay, in milliseconds (the daemon clamps it).
+    Delay(u16),
 }
 
 impl From<Transport> for Command {
@@ -78,6 +80,15 @@ impl Command {
         match self {
             Command::Transport(transport) => transport.command(),
             Command::Seek(_) => "seek",
+            Command::Delay(_) => "delay",
+        }
+    }
+
+    /// Where the command goes.
+    fn path(self) -> &'static str {
+        match self {
+            Command::Delay(_) => "/api/config",
+            _ => "/api/transport",
         }
     }
 
@@ -86,6 +97,7 @@ impl Command {
         match self {
             Command::Transport(transport) => format!(r#""cmd":"{}""#, transport.command()),
             Command::Seek(position) => format!(r#""cmd":"seek","position_ms":{position}"#),
+            Command::Delay(ms) => format!(r#""output_delay_ms":{ms}"#),
         }
     }
 }
@@ -125,6 +137,11 @@ impl Control {
         }
     }
 
+    /// Asks the daemon to set the TV audio delay; never blocks.
+    pub fn set_delay(&mut self, ms: u16) {
+        let _ = self.commands.send(Command::Delay(ms));
+    }
+
     /// Asks the daemon to jump to `position_ms`; never blocks.
     pub fn seek(&mut self, position_ms: u64) {
         let _ = self.commands.send(Command::Seek(position_ms));
@@ -161,9 +178,9 @@ fn run(addr: &str, command: impl Into<Command>, timeout: Duration) -> Result<(),
     let pin = fetch_pin(addr, timeout)?;
     let pin = serde_json::to_string(&pin).map_err(|e| e.to_string())?;
     let json = format!(r#"{{"pin":{pin},{}}}"#, command.body());
-    let head = http::post(addr, "/api/transport", &json, timeout)?;
+    let head = http::post(addr, command.path(), &json, timeout)?;
     if head.status != 200 {
-        return Err(format!("transport: status {}", head.status));
+        return Err(format!("{}: status {}", command.name(), head.status));
     }
     Ok(())
 }
@@ -240,6 +257,20 @@ mod tests {
     }
 
     #[test]
+    fn a_delay_posts_to_the_config_with_a_fresh_pin() {
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        control.set_delay(120);
+        let requests = wait_for(&seen, 2);
+        assert!(requests[0].starts_with("GET /api/pin "), "{requests:?}");
+        assert!(requests[1].starts_with("POST /api/config "), "{requests:?}");
+        assert!(
+            requests[1].contains(r#"{"pin":"4711","output_delay_ms":120}"#),
+            "{requests:?}"
+        );
+    }
+
+    #[test]
     fn a_seek_posts_its_target_with_a_fresh_pin() {
         let (addr, seen) = daemon(ok);
         let mut control = Control::spawn(addr);
@@ -268,6 +299,13 @@ mod tests {
         let requests = wait_for(&seen, 2);
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(seen.lock().unwrap().len(), 2, "{requests:?}");
+    }
+
+    #[test]
+    fn a_failed_command_is_named_for_the_log() {
+        assert_eq!(Command::from(Transport::Next).name(), "next");
+        assert_eq!(Command::Seek(5).name(), "seek");
+        assert_eq!(Command::Delay(40).name(), "delay");
     }
 
     #[test]
