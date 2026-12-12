@@ -6,7 +6,6 @@ mod discovery;
 mod foreground;
 mod http;
 mod luna;
-#[allow(dead_code)] // the sink uses it from the next layer
 mod onset;
 mod pulse;
 #[allow(dead_code)]
@@ -312,8 +311,10 @@ async fn main() -> Result<()> {
     }
 
     let (command_sender, command_receiver) = tokio::sync::mpsc::unbounded_channel();
-    let visual: SharedAudioVisual = Arc::new(RwLock::new(AudioVisual::default()));
     let viz: viz::SharedViz = Arc::new(RwLock::new(viz::VizQueue::new(viz::CAPACITY)));
+    let visual: SharedAudioVisual = Arc::new(RwLock::new(
+        AudioVisual::default().with_viz(Arc::clone(&viz)),
+    ));
     // The sink reads this on every client/state and clock burst, so an HTTP config write applies
     // without a reconnect. The config is the seed; a change is logged by the handler.
     let output_delay = Arc::new(AtomicU64::new(u64::from(config.output_delay_ms)));

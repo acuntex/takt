@@ -33,7 +33,6 @@ pub enum Data {
     Peak(u8),
     /// An onset the daemon found in the audio itself (not the server's `Peak`): strength in
     /// thousandths (0 to 1000) and the band with most of its flux.
-    #[allow(dead_code)] // the sink feeds it from the next layer
     Onset {
         strength: u16,
         band: crate::onset::Band,
@@ -101,6 +100,12 @@ pub struct VizQueue {
     stream_epoch: u64,
     clears: VecDeque<(u64, Clear)>,
     clear_epoch: u64,
+}
+
+impl std::fmt::Debug for VizQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VizQueue").finish_non_exhaustive()
+    }
 }
 
 /// What one connection has already been told.

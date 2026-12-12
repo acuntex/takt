@@ -16,8 +16,12 @@ use std::time::Duration;
 #[path = "../src/sink/mod.rs"]
 mod sink;
 
+#[path = "../src/onset.rs"]
+mod onset;
 #[path = "../src/visual.rs"]
 mod visual;
+#[path = "../src/viz.rs"]
+mod viz;
 
 use sink::process::{Sink, SinkError};
 use visual::{AudioVisual, SharedAudioVisual};
@@ -673,6 +677,54 @@ async fn player_pump_publishes_pcm_levels_to_the_shared_visual() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}
+
+#[tokio::test]
+async fn player_pump_reports_the_onsets_of_the_pcm_into_the_viz_queue() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare("file", "cat");
+    // Two seconds of silence with a loud noise burst one second in.
+    let mut mono = vec![0i16; 96_000];
+    let mut seed = 99u32;
+    for (i, sample) in mono[48_000..48_000 + 64].iter_mut().enumerate() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+        *sample = (noise * 26_000.0 * (1.0 - i as f32 / 64.0)) as i16;
+    }
+    let pcm: Vec<u8> = mono
+        .iter()
+        .flat_map(|s| [s.to_le_bytes(), s.to_le_bytes()].concat())
+        .collect();
+    std::fs::write(&env.gst_pcm, pcm).expect("write pcm");
+
+    let queue: viz::SharedViz = Arc::new(RwLock::new(viz::VizQueue::new(viz::CAPACITY)));
+    let visual: SharedAudioVisual = Arc::new(RwLock::new(
+        AudioVisual::default().with_viz(Arc::clone(&queue)),
+    ));
+    let sink = Sink::start_with_binaries_and_visual(
+        &fixture("fake-gst.sh"),
+        &fixture("fake-pacat.sh"),
+        Some(visual),
+    )
+    .await
+    .expect("start sink");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while queue.read().expect("viz lock").len() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the burst was never reported as an onset"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        queue.read().expect("viz lock").len(),
+        1,
+        "one burst, one onset"
+    );
 
     sink.stop().await.expect("stop sink");
     env.cleanup();

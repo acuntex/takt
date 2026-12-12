@@ -28,9 +28,20 @@ pub struct VisualLevels {
 pub struct AudioVisual {
     levels: VisualLevels,
     updated_at: Option<Instant>,
+    /// Where the sink reports the onsets it finds in the audio.
+    viz: Option<crate::viz::SharedViz>,
 }
 
 impl AudioVisual {
+    pub fn with_viz(mut self, viz: crate::viz::SharedViz) -> Self {
+        self.viz = Some(viz);
+        self
+    }
+
+    pub fn viz(&self) -> Option<crate::viz::SharedViz> {
+        self.viz.clone()
+    }
+
     pub fn update(&mut self, levels: VisualLevels) {
         self.update_at(levels, Instant::now());
     }
