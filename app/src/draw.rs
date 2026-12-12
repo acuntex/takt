@@ -67,8 +67,9 @@ void main() {
   gl_FragColor = vec4(c.rgb, c.a * inside);
 }";
 
-/// The room in one pass: the picture, the tint, the vignette and the dim, then a fixed noise of
-/// plus or minus one level (triangular, from two decorrelated noises, so that its power does not
+/// The room in one pass: the picture, the tint, the vignette and the dim, then the floor under the
+/// darkest colour (`dither::floor`, gone as the dim reaches black), then a fixed noise of
+/// `dither` levels in cells of `dither.x` pixels (triangular, from two decorrelated noises, so that its power does not
 /// pulse with the level), so that no gradient steps in whole levels. The noise is a function
 /// of the pixel only: it never moves, so nothing shimmers. `shade` is the vignette strength, the
 /// dim and the alpha of the whole pass. The vignette is `art::vignette_alpha`.
@@ -81,7 +82,7 @@ varying vec2 v; varying vec2 bw; varying float vig;
 uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
 uniform vec4 box; uniform float depth;
 uniform vec4 glow; uniform vec3 glow_c; uniform vec4 light; uniform vec3 light_c; uniform float lift;
-uniform vec3 band_hi; uniform float band_k;
+uniform vec3 band_hi; uniform float band_k; uniform vec2 dither;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
   c *= (1.0 - vig * shade.x) * (1.0 - shade.y);
@@ -96,9 +97,14 @@ void main() {
   vec2 s = (v - box.xy) / box.zw;
   vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
   c *= 1.0 - depth * e.x * e.y;
-  float n1 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  float n2 = fract(52.9829189 * fract(dot(gl_FragCoord.xy + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
-  gl_FragColor = vec4(c + (n1 + n2 - 1.0) / 255.0, shade.z);
+  float m = max(c.r, max(c.g, c.b)) * 255.0;
+  float g = m <= 12.0 ? 16.0 : (m < 20.0 ? m + (20.0 - m) * (20.0 - m) / 16.0 : m);
+  vec3 lifted = m > 0.001 ? c * (g / m) : vec3(16.0 / 255.0);
+  c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, shade.y));
+  vec2 cell = floor(gl_FragCoord.xy / dither.x);
+  float n1 = fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715))));
+  float n2 = fract(52.9829189 * fract(dot(cell + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
+  gl_FragColor = vec4(c + (n1 + n2 - 1.0) * dither.y / 255.0, shade.z);
 }";
 
 /// A rectangle in screen pixels, from the top left.
@@ -224,6 +230,8 @@ pub struct Renderer {
     tint: c_int,
     room: RoomProgram,
     tilt: TiltProgram,
+    /// How the room's noise is laid, read once at start.
+    dither: crate::dither::Mode,
     white: Texture,
     block: std::cell::Cell<Option<Block>>,
 }
@@ -254,6 +262,7 @@ impl Renderer {
                 bands: (gl.glGetUniformLocation)(room_program, c"bands".as_ptr()),
                 band_high: (gl.glGetUniformLocation)(room_program, c"band_hi".as_ptr()),
                 band_alpha: (gl.glGetUniformLocation)(room_program, c"band_k".as_ptr()),
+                dither: (gl.glGetUniformLocation)(room_program, c"dither".as_ptr()),
             };
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
@@ -291,6 +300,7 @@ impl Renderer {
             tint,
             room,
             tilt,
+            dither: crate::dither::Mode::read(),
             white,
             block: std::cell::Cell::new(None),
         })
@@ -461,6 +471,8 @@ impl Renderer {
             let [r, g, b] = lights.bands_high;
             (self.gl.glUniform3f)(self.room.band_high, r, g, b);
             (self.gl.glUniform1f)(self.room.band_alpha, lights.bands_alpha);
+            let (cell, levels) = self.dither.cell_and_levels();
+            (self.gl.glUniform2f)(self.room.dither, cell, levels);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
@@ -539,6 +551,7 @@ struct RoomProgram {
     bands: c_int,
     band_high: c_int,
     band_alpha: c_int,
+    dither: c_int,
 }
 
 /// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.
