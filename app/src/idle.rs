@@ -113,6 +113,9 @@ pub struct Look {
     /// The cover's luminance: 1 at rest, 0.85 while a playing screen idles, down to 0.70 after
     /// 30 minutes (it never dims the screen, so nothing static stays bright).
     pub cover_lum: f32,
+    /// The cover's lean into its direction of travel, in degrees (clockwise positive): 0 at rest
+    /// and in the empty states, whose column only moves.
+    pub lean: f32,
 }
 
 impl Look {
@@ -126,6 +129,7 @@ impl Look {
         text: 1.0,
         figure: 0.0,
         cover_lum: 1.0,
+        lean: 0.0,
     };
 
     /// The black overlay's alpha that brings a screen already darkened by `own` to `self.dim`.
@@ -149,6 +153,7 @@ impl Look {
             text: mix(self.text, to.text),
             figure: mix(self.figure, to.figure),
             cover_lum: mix(self.cover_lum, to.cover_lum),
+            lean: mix(self.lean, to.lean),
         }
     }
 }
@@ -363,8 +368,19 @@ impl Idle {
             },
             figure: if kind == Kind::Empty { 0.0 } else { enter },
             cover_lum,
+            lean: if kind == Kind::Empty {
+                0.0
+            } else {
+                self.dancer.lean() * enter
+            },
         }
     }
+}
+
+/// The cover's rotation in degrees: the beat's sway plus the idle lean (which needs the sway
+/// setting on: `on` is 0 when it is off), together at most 1.5 degrees either way.
+pub fn cover_sway(sway: f32, lean: f32, on: f32) -> f32 {
+    (sway + lean * on.clamp(0.0, 1.0)).clamp(-1.5, 1.5)
 }
 
 #[cfg(test)]
@@ -924,5 +940,49 @@ mod tests {
         let back = idle.look(s(t0, 41.0), Kind::Playing).dim;
         assert!((from - back).abs() < 1e-4, "{from} {back}");
         assert!(idle.look(s(t0, 43.0), Kind::Playing).dim < 1e-4);
+    }
+
+    #[test]
+    fn a_moving_idle_block_leans_its_cover_and_an_empty_screen_or_rest_does_not() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        assert_eq!(idle.look(t0, Kind::Paused).lean, 0.0, "at rest");
+        idle.update(s(t0, 15.0), Kind::Paused);
+        dance(&mut idle, t0, 15.0, 120.0, 1.0);
+        let mut widest = 0.0f32;
+        for k in 0..600 {
+            idle.dance(s(t0, 135.0 + k as f32 / 30.0), 1.0, 0.5);
+            let lean = idle.look(s(t0, 135.0 + k as f32 / 30.0), Kind::Paused).lean;
+            widest = widest.max(lean.abs());
+            assert_eq!(
+                lean,
+                idle.dancer.lean(),
+                "the dancer's lean, once on the path"
+            );
+            assert_eq!(
+                idle.look(s(t0, 135.0 + k as f32 / 30.0), Kind::Empty).lean,
+                0.0
+            );
+        }
+        assert!(widest > 0.25 && widest <= 1.0 + 1e-3, "{widest}");
+    }
+
+    #[test]
+    fn the_cover_sways_by_the_beat_plus_the_lean_within_one_and_a_half_degrees() {
+        assert_eq!(cover_sway(0.0, 0.8, 1.0), 0.8, "no beats: the lean alone");
+        assert!((cover_sway(0.35, 0.5, 1.0) - 0.85).abs() < 1e-6, "they add");
+        assert_eq!(cover_sway(0.75, 1.0, 1.0), 1.5, "clamped");
+        assert_eq!(cover_sway(-0.75, -1.0, 1.0), -1.5);
+        assert_eq!(
+            cover_sway(0.3, 1.0, 0.0),
+            0.3,
+            "the sway setting off: no lean"
+        );
+        assert_eq!(cover_sway(0.0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn at_rest_the_look_has_no_lean() {
+        assert_eq!(Look::REST.lean, 0.0);
     }
 }

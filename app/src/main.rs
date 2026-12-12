@@ -907,13 +907,19 @@ fn draw_scene(
                 alpha: 1.0 - 0.78 * behind,
             })
         });
+    // Only the cover turns (with its ring and sheen): the figure, the text and the caption move
+    // but never rotate, a rotated text shimmers.
+    let leaning = react::Reaction {
+        sway: idle::cover_sway(react.sway, look.lean, react.on),
+        ..*react
+    };
     stage.draw(
         renderer,
         view.progress,
         line * look.chrome,
         now,
         block,
-        react,
+        &leaning,
     );
     renderer.set_veil(0.0);
     renderer.set_text(1.0);
