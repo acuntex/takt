@@ -11,7 +11,12 @@ const OUT: Bezier = Bezier::new(0.2, 0.8, 0.2, 1.0);
 const AFTER_PLAYING: Duration = Duration::from_secs(30);
 const AFTER_OTHER: Duration = Duration::from_secs(15);
 const SHRINK_MS: f32 = 600.0;
-const SCALE: f32 = 0.62;
+pub const SCALE: f32 = 0.62;
+/// The idle dancer's size on screen and its gap to the cover (the group's left part).
+pub const FIGURE: f32 = 160.0;
+pub const FIGURE_GAP: f32 = 48.0;
+/// The cover as the scene lays it out at rest (left, top, side), the figure's reference.
+const COVER_BOX: (f32, f32, f32) = (150.0, 190.0, 600.0);
 const DIM_MS: f32 = 1400.0;
 const COVER_PLAYING: f32 = 0.85;
 const COVER_SETTLE_MS: f32 = 1200.0;
@@ -26,11 +31,17 @@ const ENTER_MS: f32 = 1200.0;
 const RETURN_MS: f32 = 840.0;
 /// The rest position of the group's centre, where the dance starts.
 const REST_CENTRE: (f32, f32) = (960.0, 540.0);
-/// How much of the path's sideways swing the block takes: the scene is much wider than the
-/// group the path was sized for (cover left of centre, a text column to the right), so the full
-/// swing would push the cover or a long title past the 96 px side margins. The figure and the
-/// group's own layout replace this.
-const SWING_X: f32 = 0.6;
+
+/// Where the group's centre (the figure, the gap and the shrunk cover) sits on screen while the
+/// block is at its idle scale and not moved: the dance path's centre is carried onto it.
+fn group_centre() -> (f32, f32) {
+    let on_screen = |v: f32, c: f32| c + (v - c) * SCALE;
+    let (x, y, side) = COVER_BOX;
+    let left = on_screen(x - (FIGURE_GAP + FIGURE) / SCALE, REST_CENTRE.0);
+    let right = on_screen(x + side, REST_CENTRE.0);
+    let middle = on_screen(y + side / 2.0, REST_CENTRE.1);
+    ((left + right) / 2.0, middle)
+}
 /// A frame that comes late moves the dancer by at most this long.
 const MAX_DT: f32 = 0.1;
 
@@ -78,6 +89,8 @@ pub struct Look {
     pub chrome: f32,
     /// The text's opacity: 1 at rest, 0 when idle (the cover, the figure and a caption stay).
     pub text: f32,
+    /// The idle dancer's opacity: 0 at rest, 1 once the block has eased onto the path.
+    pub figure: f32,
     /// The cover's luminance: 1 at rest, 0.85 while a playing screen idles, down to 0.70 after
     /// 30 minutes (it never dims the screen, so nothing static stays bright).
     pub cover_lum: f32,
@@ -92,6 +105,7 @@ impl Look {
         dim: 0.0,
         chrome: 1.0,
         text: 1.0,
+        figure: 0.0,
         cover_lum: 1.0,
     };
 
@@ -114,6 +128,7 @@ impl Look {
             dim: mix(self.dim, to.dim),
             chrome: mix(self.chrome, to.chrome),
             text: mix(self.text, to.text),
+            figure: mix(self.figure, to.figure),
             cover_lum: mix(self.cover_lum, to.cover_lum),
         }
     }
@@ -311,12 +326,13 @@ impl Idle {
         let (cx, cy) = self.dancer.centre();
         Look {
             scale: 1.0 + (SCALE - 1.0) * shrink,
-            dx: (cx - REST_CENTRE.0) * SWING_X * enter,
-            dy: (cy - REST_CENTRE.1) * enter,
+            dx: (cx - group_centre().0) * enter,
+            dy: (cy - group_centre().1) * enter,
             alpha: 1.0,
             dim,
             chrome: 1.0 - shrink,
             text: 1.0 - shrink,
+            figure: enter,
             cover_lum,
         }
     }
@@ -423,8 +439,18 @@ mod tests {
         );
         assert!((look.dim - 0.45).abs() < 1e-3, "after 1.4 s: {}", look.dim);
         assert!(look.chrome < 0.01);
-        // Not stepped yet: the block sits where the path is nearest to rest.
-        assert!(look.dx.hypot(look.dy) < 15.0, "{} {}", look.dx, look.dy);
+        // It has eased onto the path by now: the group's centre is the dancer's.
+        let (cx, cy) = idle.dancer.centre();
+        assert!(
+            (look.dx - (cx - group_centre().0)).abs() < 1.0,
+            "{}",
+            look.dx
+        );
+        assert!(
+            (look.dy - (cy - group_centre().1)).abs() < 1.0,
+            "{}",
+            look.dy
+        );
         assert_eq!(look.alpha, 1.0);
     }
 
@@ -485,12 +511,17 @@ mod tests {
         let on = idle.look(s(t0, 16.2), Kind::Paused);
         let (cx, cy) = idle.dancer.centre();
         assert!(
-            (on.dx - (cx - 960.0) * SWING_X).abs() < 0.5,
+            (on.dx - (cx - group_centre().0)).abs() < 0.5,
             "{} vs {}",
             on.dx,
             cx
         );
-        assert!((on.dy - (cy - 540.0)).abs() < 0.5, "{} vs {}", on.dy, cy);
+        assert!(
+            (on.dy - (cy - group_centre().1)).abs() < 0.5,
+            "{} vs {}",
+            on.dy,
+            cy
+        );
         // Expo out: most of the way is done early.
         let half = {
             let mut i = Idle::new(t0);
@@ -498,15 +529,16 @@ mod tests {
             dance(&mut i, t0, 15.0, 0.3, 0.5);
             let (hx, hy) = i.dancer.centre();
             let look = i.look(s(t0, 15.3), Kind::Paused);
-            (look.dx / (hx - 960.0 + 1e-6), look.dy / (hy - 540.0 + 1e-6))
+            let (gx, gy) = group_centre();
+            (look.dx / (hx - gx + 1e-6), look.dy / (hy - gy + 1e-6))
         };
         assert!(half.0 > 0.5 || (half.1 > 0.5), "{half:?}");
     }
 
     #[test]
-    fn the_drawn_block_stays_inside_the_safe_area_along_the_whole_path() {
-        // The cover (x 150..750 at rest) and the widest text column (to x 1824), shrunk about the
-        // centre and moved: neither may cross the 96 px side margins.
+    fn the_dancing_group_stays_inside_the_safe_area_along_the_whole_path() {
+        // The figure (left) and the cover (right), shrunk about the centre and moved: the group
+        // keeps the 96 px side and 54 px top and bottom margins.
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
         idle.update(s(t0, 15.0), Kind::Paused);
@@ -521,23 +553,39 @@ mod tests {
                 dy: look.dy,
                 alpha: 1.0,
             };
-            let rect = |x: f32, w: f32| {
-                block.apply(crate::draw::Rect {
-                    x,
-                    y: 190.0,
-                    w,
-                    h: 600.0,
-                })
-            };
-            let left = rect(150.0, 600.0).x;
-            let right = rect(870.0, 954.0);
-            assert!(left >= 96.0, "the cover reaches {left} at {at}");
+            let (x, y, side) = COVER_BOX;
+            let cover = block.apply(crate::draw::Rect {
+                x,
+                y,
+                w: side,
+                h: side,
+            });
+            let figure_left = cover.x - FIGURE_GAP - FIGURE;
+            let (top, bottom) = (cover.y, cover.y + cover.h);
             assert!(
-                right.x + right.w <= 1824.0,
-                "the text reaches {}",
-                right.x + right.w
+                figure_left >= 96.0 - 0.5,
+                "the figure reaches {figure_left} at {at}"
             );
+            assert!(
+                cover.x + cover.w <= 1824.5,
+                "the cover reaches {}",
+                cover.x + cover.w
+            );
+            assert!(top >= 54.0 && bottom <= 1026.0, "{top}..{bottom} at {at}");
         }
+    }
+
+    #[test]
+    fn the_idle_dancer_fades_in_with_the_block_and_is_gone_at_rest() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        assert_eq!(idle.look(t0, Kind::Paused).figure, 0.0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        assert_eq!(idle.look(s(t0, 15.0), Kind::Paused).figure, 0.0);
+        let mid = idle.look(s(t0, 15.3), Kind::Paused).figure;
+        assert!(mid > 0.3 && mid < 1.0, "{mid}");
+        assert!(idle.look(s(t0, 16.3), Kind::Paused).figure > 0.999);
+        assert_eq!(Look::REST.figure, 0.0);
     }
 
     #[test]
@@ -545,9 +593,11 @@ mod tests {
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
         idle.update(s(t0, 15.0), Kind::Paused);
-        let (mut prev, mut worst) = (idle.look(s(t0, 15.0), Kind::Paused), 0.0f32);
-        let mut at = 15.0;
-        while at < 15.0 + 120.0 {
+        // The ease onto the path is a move of its own (the test above); this is the drift.
+        dance(&mut idle, t0, 15.0, 1.3, 0.5);
+        let (mut prev, mut worst) = (idle.look(s(t0, 16.3), Kind::Paused), 0.0f32);
+        let mut at = 16.3;
+        while at < 16.3 + 120.0 {
             at += 1.0 / 30.0;
             idle.dance(s(t0, at), 0.5, 0.5);
             let look = idle.look(s(t0, at), Kind::Paused);

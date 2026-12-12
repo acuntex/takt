@@ -218,6 +218,8 @@ pub struct Renderer {
     veil: std::cell::Cell<f32>,
     /// How visible the scene's text is, 0 to 1: it multiplies the opacity of `Scene::texts`.
     text: std::cell::Cell<f32>,
+    /// How visible the idle dancer is, 0 to 1 (0 outside idle).
+    idle_figure: std::cell::Cell<f32>,
     program: u32,
     tint: c_int,
     room: RoomProgram,
@@ -284,6 +286,7 @@ impl Renderer {
             gl,
             veil: std::cell::Cell::new(0.0),
             text: std::cell::Cell::new(1.0),
+            idle_figure: std::cell::Cell::new(0.0),
             program,
             tint,
             room,
@@ -318,6 +321,14 @@ impl Renderer {
 
     pub fn text(&self) -> f32 {
         self.text.get()
+    }
+
+    pub fn set_idle_figure(&self, alpha: f32) {
+        self.idle_figure.set(alpha.clamp(0.0, 1.0));
+    }
+
+    pub fn idle_figure(&self) -> f32 {
+        self.idle_figure.get()
     }
 
     /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1).

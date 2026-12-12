@@ -888,6 +888,7 @@ fn draw_scene(
     // dither), not a black fill over the finished frame, which would round the frame again.
     renderer.set_veil(look.overlay(stage.level(now).dim));
     renderer.set_text(look.text);
+    renderer.set_idle_figure(look.figure);
     let block = (look != idle::Look::REST)
         .then_some(draw::Block {
             scale: look.scale,
@@ -914,6 +915,7 @@ fn draw_scene(
     );
     renderer.set_veil(0.0);
     renderer.set_text(1.0);
+    renderer.set_idle_figure(0.0);
 }
 
 /// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
