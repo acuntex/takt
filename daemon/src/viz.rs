@@ -795,6 +795,22 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_before_the_clock_is_known_is_counted_in_the_tracks_line() {
+        use syncspin_client::{Event, VisualizerData, VisualizerFrame};
+        let mut queue = VizQueue::new(512);
+        queue.begin(StreamInfo::default(), Instant::now());
+        let frame = Event::Visualizer(VisualizerFrame {
+            timestamp_us: 5,
+            data: VisualizerData::Loudness(1),
+        });
+        feed(&mut queue, &frame, |_| None);
+        feed(&mut queue, &frame, |_| None);
+        queue.set_stream(None);
+        let line = queue.take_report().expect("a line at the end");
+        assert!(line.contains("unclocked 2;"), "{line}");
+    }
+
+    #[test]
     fn all_five_types_reach_the_batch_with_their_own_keys() {
         let (mut queue, now) = (VizQueue::new(256), Instant::now());
         let mut cursor = queue.cursor();
@@ -934,11 +950,18 @@ mod tests {
         );
         queue.begin(StreamInfo::default(), t0);
         queue.ingest(t0 + Duration::from_secs(1), Data::Peak(1));
+        queue.ingest(t0 + Duration::from_secs(2), Data::Peak(1));
+        queue.ingest(t0, Data::Peak(1));
         queue.ingest(t0 - Duration::from_secs(1), Data::Peak(1));
         assert_eq!(
             queue.note_subscriber(t0),
-            "viz subscriber: stream on, 1 frames waiting"
+            "viz subscriber: stream on, 2 frames waiting",
+            "the two ahead of now wait; the one at now and the one behind do not"
         );
+        queue.note_subscriber(t0);
+        queue.set_stream(None);
+        let line = queue.take_report().expect("a line at the end");
+        assert!(line.ends_with("subscribers 2"), "{line}");
     }
 
     #[test]
