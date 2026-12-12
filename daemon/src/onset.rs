@@ -620,6 +620,27 @@ mod tests {
         );
     }
 
+    /// Prints every onset of a whole recording (`TAKT_DUMP_PCM`, 48 kHz S16LE stereo) as
+    /// `<sample> <strength> <band>` lines, for `scripts/viz/tempo.js`.
+    #[test]
+    #[ignore]
+    fn dump_onsets() {
+        let raw = std::fs::read(std::env::var("TAKT_DUMP_PCM").expect("TAKT_DUMP_PCM")).unwrap();
+        let mono: Vec<f32> = raw
+            .chunks_exact(4)
+            .map(|f| {
+                (i16::from_le_bytes([f[0], f[1]]) as f32 + i16::from_le_bytes([f[2], f[3]]) as f32)
+                    / 65_536.0
+            })
+            .collect();
+        let mut detector = Detector::new();
+        for chunk in mono.chunks(4_800) {
+            for o in detector.push(chunk) {
+                println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
+            }
+        }
+    }
+
     fn stereo(mono: &[f32]) -> Vec<u8> {
         mono.iter()
             .flat_map(|s| {

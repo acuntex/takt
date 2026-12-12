@@ -89,3 +89,22 @@ are only printed.
 - Look and feel: sizes, easing, how lively a mode reads. That is the design's call.
 - The TV's own output latency and audio delay: a slow-motion video of the TV, by a person.
 - Whether a lateness is noticed: the tolerances (45 ms late, 20 ms early) are assumptions.
+
+## Tempo and phase from the onsets
+
+How well do the daemon's onsets alone give the tempo and the phase of the music? A causal estimator
+(autocorrelation of the onsets of the last 8 s with a comb and a prior around 120 BPM, phase from
+the circular mean of the onsets) is replayed against Music Assistant's beats of the same track, so
+only tracks with beats (a second play) are scored:
+
+```sh
+cd daemon && TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release dump_onsets \
+  -- --ignored --nocapture | grep ^ONSET | cut -d' ' -f2- > <onsets.txt>
+node scripts/viz/tempo.js <dir> <onsets.txt>
+```
+
+On the three recorded runs the tempo is right (within 6 %) for 63 to 100 % of the beats on four of
+five tracks, and the phase is weak on music: a median error of 77 to 139 ms against Music
+Assistant's beats and 7 to 41 % of the beats within 50 ms. A click track gives 100 % and 22 ms. The
+onsets cluster on the strong hits, which are not always the beat (a snare on 2 and 4 against a kick
+on 1 and 3), and at most four a second leaves little to lock onto at fast tempos.
