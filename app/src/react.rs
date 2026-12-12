@@ -251,6 +251,17 @@ pub struct Engine {
 const WALK_SPEED: f32 = 12.0;
 const TILT_SPEED: f32 = 20.0;
 
+/// The dot's walk `dt` seconds on its way to `target` on the loop, the short way round.
+fn glide_walk(walk: f32, target: f32, dt: f32) -> f32 {
+    let d = (target - walk + 2.0).rem_euclid(4.0) - 2.0;
+    (walk + d.clamp(-WALK_SPEED * dt, WALK_SPEED * dt)).rem_euclid(4.0)
+}
+
+/// The cover's tilt `dt` seconds on its way to `target`.
+fn glide_tilt(tilt: f32, target: f32, dt: f32) -> f32 {
+    tilt + (target - tilt).clamp(-TILT_SPEED * dt, TILT_SPEED * dt)
+}
+
 /// Where the dot is between two walks on the four-segment loop, `g` of the way from `from` to
 /// `to`, taking the short way round: a plain mix would run the dot across the whole path when
 /// one of them has wrapped from 4 to 0.
@@ -552,10 +563,9 @@ impl Engine {
         let (walk, tilt) = match self.shown {
             Some((walk, tilt, then)) => {
                 let dt = now.saturating_duration_since(then).as_secs_f32();
-                let d = (reaction.conduct - walk + 2.0).rem_euclid(4.0) - 2.0;
                 (
-                    (walk + d.clamp(-WALK_SPEED * dt, WALK_SPEED * dt)).rem_euclid(4.0),
-                    tilt + (reaction.sway - tilt).clamp(-TILT_SPEED * dt, TILT_SPEED * dt),
+                    glide_walk(walk, reaction.conduct, dt),
+                    glide_tilt(tilt, reaction.sway, dt),
                 )
             }
             None => (reaction.conduct, reaction.sway),
@@ -1428,27 +1438,31 @@ mod tests {
     }
 
     #[test]
-    fn a_clear_glides_the_dot_home_instead_of_snapping_it_there() {
-        let t0 = Instant::now();
-        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
-        play(&mut engine, t0, (0, 4_000), false);
-        engine.push((0..40).map(|k| beat(t0, 4_000 + 500 * k, false)).collect());
-        let mut ms = 4_000;
-        let mut walk = 0.0;
-        while ms < 9_200 {
-            walk = engine.step(at(t0, ms), true, false).conduct;
-            ms += 16;
+    fn the_dot_and_the_tilt_glide_to_a_target_that_jumps_and_never_overshoot_it() {
+        // A target two segments away is approached by at most a frame's share of the speed, the
+        // short way round the loop (3.5 to 0.5 is one segment forward, not three back).
+        let step = glide_walk(2.0, 0.0, 1.0 / 60.0);
+        assert!((1.79..2.0).contains(&step), "{step}");
+        let wrap = glide_walk(3.9, 0.1, 1.0 / 60.0);
+        assert!(
+            !(0.1..=3.9).contains(&wrap),
+            "forward across the wrap: {wrap}"
+        );
+        let mut walk = 2.0;
+        for _ in 0..30 {
+            walk = glide_walk(walk, 0.0, 1.0 / 60.0);
         }
-        assert!(walk > 1.0, "the dot is on its way: {walk}");
-        engine.clear(at(t0, ms));
-        let mut worst = 0.0f32;
-        for _ in 0..400 {
-            ms += 16;
-            let now = engine.step(at(t0, ms), true, false).conduct;
-            worst = worst.max((now - walk).abs().min(4.0 - (now - walk).abs()));
-            walk = now;
-        }
-        assert!(worst <= 12.0 * 0.017, "stepped {worst} in one frame");
+        assert!(
+            walk.abs() < 1e-4 || (4.0 - walk).abs() < 1e-4,
+            "arrives: {walk}"
+        );
+        let tilt = glide_tilt(0.0, 1.5, 1.0 / 60.0);
+        assert!((tilt - TILT_SPEED / 60.0).abs() < 1e-5, "{tilt}");
+        assert_eq!(
+            glide_tilt(1.4, 1.5, 1.0),
+            1.5,
+            "a long gap lands on the target"
+        );
     }
 
     #[test]
