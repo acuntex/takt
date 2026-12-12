@@ -1,10 +1,11 @@
 //! Idle and burn-in protection: after a while without input the cover and text block shrinks,
-//! the screen dims, and the block hops to another place every few seconds. Pure; `main` feeds it
+//! the screen dims, and the block drifts along the dance path (see `dance`). Pure; `main` feeds it
 //! the input and `scene` draws the `Look`.
 
 use std::time::{Duration, Instant};
 
-use crate::motion::{Bezier, EASE_IN_OUT};
+use crate::dance::{self, Dancer};
+use crate::motion::{Bezier, EASE_IN_OUT, EXPO_OUT};
 
 const OUT: Bezier = Bezier::new(0.2, 0.8, 0.2, 1.0);
 const AFTER_PLAYING: Duration = Duration::from_secs(30);
@@ -20,17 +21,18 @@ const COVER_LONG_MS: f32 = 10.0 * 60.0 * 1000.0;
 const LONG_IDLE_MS: f32 = 20.0 * 60.0 * 1000.0;
 const LONG_DIM_MS: f32 = 10_000.0;
 const LONG_DIM: f32 = 0.75;
-const HOP_EVERY_MS: f32 = 9000.0;
-const HOP_OUT_MS: f32 = 900.0;
-const HOP_IN_MS: f32 = 1400.0;
-const RETURN_MS: f32 = 1000.0;
-/// Where the block rests after each hop, in order, from the centre of the screen.
-const HOPS: [(f32, f32); 4] = [
-    (-420.0, -220.0),
-    (460.0, 200.0),
-    (-440.0, 230.0),
-    (420.0, -210.0),
-];
+/// The block eases onto the dance path this long, and home again on input.
+const ENTER_MS: f32 = 1200.0;
+const RETURN_MS: f32 = 840.0;
+/// The rest position of the group's centre, where the dance starts.
+const REST_CENTRE: (f32, f32) = (960.0, 540.0);
+/// How much of the path's sideways swing the block takes: the scene is much wider than the
+/// group the path was sized for (cover left of centre, a text column to the right), so the full
+/// swing would push the cover or a long title past the 96 px side margins. The figure and the
+/// group's own layout replace this.
+const SWING_X: f32 = 0.6;
+/// A frame that comes late moves the dancer by at most this long.
+const MAX_DT: f32 = 0.1;
 
 /// What the screen shows while idle: it decides the dim and the cover's luminance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +144,9 @@ pub struct Idle {
     /// left playing late in a long idle.
     deep_from: Instant,
     kind: Kind,
+    /// The group's drift along the dance path, stepped once a frame while idle.
+    dancer: Dancer,
+    danced: Instant,
 }
 
 impl Idle {
@@ -153,6 +158,8 @@ impl Idle {
             dim: (0.0, 0.0, now),
             deep_from: now,
             kind: Kind::Playing,
+            dancer: Dancer::new(dance::nearest_start(REST_CENTRE)),
+            danced: now,
         }
     }
 
@@ -186,6 +193,7 @@ impl Idle {
         self.waking = None;
         self.dim = (0.0, self.kind.dim(), now);
         self.deep_from = now;
+        self.begin_dance(now);
     }
 
     /// Time passing: begins idle after 30 s without input while playing, 15 s otherwise, and
@@ -202,6 +210,7 @@ impl Idle {
             self.waking = None;
             self.dim = (0.0, kind.dim(), since);
             self.deep_from = since;
+            self.begin_dance(since);
         } else if self.since.is_some() && kind != self.kind {
             // Leaving playing starts the deepening clock afresh; between two other states it runs
             // on and only the base value tweens. Back to playing starts from what is shown.
@@ -216,6 +225,22 @@ impl Idle {
             self.dim = (from, kind.dim(), now);
         }
         self.kind = kind;
+    }
+
+    fn begin_dance(&mut self, now: Instant) {
+        self.dancer = Dancer::new(dance::nearest_start(REST_CENTRE));
+        self.danced = now;
+    }
+
+    /// Once a frame: the dancer moves with the music's `loudness` (0 to 1) and `pitch` (0 low,
+    /// 1 high). It stands still while the screen is awake.
+    pub fn dance(&mut self, now: Instant, loudness: f32, pitch: f32) {
+        if self.since.is_none() {
+            return;
+        }
+        let dt = now.saturating_duration_since(self.danced).as_secs_f32();
+        self.danced = now;
+        self.dancer.step(dt.min(MAX_DT), loudness, pitch);
     }
 
     /// The dim on screen `ms` into idle: the tween, deepened after 20 minutes without playback.
@@ -277,40 +302,16 @@ impl Idle {
         } else {
             1.0
         };
-        let (dx, dy, alpha) = Self::hop(ms);
+        let enter = EXPO_OUT.at((ms / ENTER_MS).min(1.0));
+        let (cx, cy) = self.dancer.centre();
         Look {
             scale: 1.0 + (SCALE - 1.0) * shrink,
-            dx,
-            dy,
-            alpha,
+            dx: (cx - REST_CENTRE.0) * SWING_X * enter,
+            dy: (cy - REST_CENTRE.1) * enter,
+            alpha: 1.0,
             dim,
             chrome: 1.0 - shrink,
             cover_lum,
-        }
-    }
-
-    /// The block's offset and opacity `ms` into idle: it rests, fades out, jumps while invisible
-    /// and fades in at the next place, every 9 s.
-    fn hop(ms: f32) -> (f32, f32, f32) {
-        let k = (ms / HOP_EVERY_MS).floor() as usize;
-        let into = ms - k as f32 * HOP_EVERY_MS;
-        let at = |n: usize| {
-            if n == 0 {
-                (0.0, 0.0)
-            } else {
-                HOPS[(n - 1) % HOPS.len()]
-            }
-        };
-        if k == 0 {
-            return (0.0, 0.0, 1.0);
-        }
-        if into < HOP_OUT_MS {
-            let (x, y) = at(k - 1);
-            (x, y, 1.0 - into / HOP_OUT_MS)
-        } else {
-            let (x, y) = at(k);
-            let alpha = ((into - HOP_OUT_MS) / HOP_IN_MS).clamp(0.0, 1.0);
-            (x, y, alpha)
         }
     }
 }
@@ -332,6 +333,24 @@ mod tests {
         assert!(!idle.is_idle(), "30 s count from the last hold");
         idle.update(s(t0, 51.0), Kind::Playing);
         assert!(idle.is_idle());
+    }
+
+    #[test]
+    fn every_idle_begins_the_dance_afresh_from_the_rest_centre() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        let home = idle.dancer.centre();
+        idle.start(s(t0, 5.0));
+        // It dances for half a minute, far from where it began.
+        for k in 1..=1_800 {
+            idle.dance(s(t0, 5.0 + k as f32 / 60.0), 1.0, 0.5);
+        }
+        let away = idle.dancer.centre();
+        assert!((away.0 - home.0).hypot(away.1 - home.1) > 100.0, "{away:?}");
+        // A new idle (here, the start of one) puts it back and restarts its clock.
+        idle.start(s(t0, 60.0));
+        assert_eq!(idle.dancer.centre(), home);
+        assert_eq!(idle.danced, s(t0, 60.0));
     }
 
     #[test]
@@ -398,60 +417,9 @@ mod tests {
         );
         assert!((look.dim - 0.45).abs() < 1e-3, "after 1.4 s: {}", look.dim);
         assert!(look.chrome < 0.01);
-        assert_eq!((look.dx, look.dy, look.alpha), (0.0, 0.0, 1.0));
-    }
-
-    #[test]
-    fn the_block_hops_every_nine_seconds_through_the_four_places() {
-        let t0 = Instant::now();
-        let mut idle = Idle::new(t0);
-        idle.update(s(t0, 15.0), Kind::Paused);
-        let at = |idle: &Idle, ms: f32| idle.look(s(t0, 15.0 + ms / 1000.0), Kind::Paused);
-        assert_eq!(
-            (at(&idle, 8_900.0).dx, at(&idle, 8_900.0).alpha),
-            (0.0, 1.0)
-        );
-        let fading = at(&idle, 9_450.0);
-        assert!(
-            (fading.alpha - 0.5).abs() < 0.01 && fading.dx == 0.0,
-            "fades out in place"
-        );
-        let invisible = at(&idle, 9_900.0);
-        assert!(invisible.alpha < 0.01);
-        assert_eq!(
-            (invisible.dx, invisible.dy),
-            (-420.0, -220.0),
-            "jumps while invisible"
-        );
-        assert_eq!(at(&idle, 11_400.0).alpha, 1.0);
-        assert_eq!(
-            (at(&idle, 18_000.0 + 1_000.0).dx, at(&idle, 19_000.0).dy),
-            (460.0, 200.0)
-        );
-        assert_eq!(at(&idle, 27_000.0 + 1_000.0).dx, -440.0);
-        assert_eq!(at(&idle, 36_000.0 + 1_000.0).dx, 420.0);
-        assert_eq!(at(&idle, 45_000.0 + 1_000.0).dx, -420.0, "and round again");
-    }
-
-    #[test]
-    fn every_place_has_its_own_offset_and_the_block_fades_back_in_gradually() {
-        let t0 = Instant::now();
-        let mut idle = Idle::new(t0);
-        idle.update(s(t0, 15.0), Kind::Paused);
-        let at = |ms: f32| idle.look(s(t0, 15.0 + ms / 1000.0), Kind::Paused);
-        let places = [
-            (-420.0, -220.0),
-            (460.0, 200.0),
-            (-440.0, 230.0),
-            (420.0, -210.0),
-        ];
-        for (n, place) in places.into_iter().enumerate() {
-            let look = at((n + 1) as f32 * 9_000.0 + 1_000.0);
-            assert_eq!((look.dx, look.dy), place, "hop {}", n + 1);
-        }
-        // 700 ms into the fade-in, which takes 1.4 s after the 0.9 s fade-out.
-        let mid = at(9_000.0 + 900.0 + 700.0);
-        assert!((mid.alpha - 0.5).abs() < 0.01, "{}", mid.alpha);
+        // Not stepped yet: the block sits where the path is nearest to rest.
+        assert!(look.dx.hypot(look.dy) < 15.0, "{} {}", look.dx, look.dy);
+        assert_eq!(look.alpha, 1.0);
     }
 
     #[test]
@@ -470,21 +438,136 @@ mod tests {
         assert!((look.chrome - (1.0 - shrink)).abs() < 1e-3);
     }
 
+    /// Steps the dancer once a frame for `secs` seconds with a loudness and a pitch.
+    fn dance(idle: &mut Idle, t0: Instant, from: f32, secs: f32, loud: f32) {
+        let mut at = from;
+        while at < from + secs {
+            at += 1.0 / 30.0;
+            idle.dance(s(t0, at), loud, 0.5);
+        }
+    }
+
     #[test]
-    fn waking_in_a_hopped_place_brings_the_block_home_over_a_second() {
+    fn the_block_eases_onto_the_dance_path_over_1200_ms() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        let start = idle.look(s(t0, 15.0), Kind::Paused);
+        assert_eq!((start.dx, start.dy), (0.0, 0.0), "starts at rest");
+        dance(&mut idle, t0, 15.0, 1.2, 0.5);
+        let on = idle.look(s(t0, 16.2), Kind::Paused);
+        let (cx, cy) = idle.dancer.centre();
+        assert!(
+            (on.dx - (cx - 960.0) * SWING_X).abs() < 0.5,
+            "{} vs {}",
+            on.dx,
+            cx
+        );
+        assert!((on.dy - (cy - 540.0)).abs() < 0.5, "{} vs {}", on.dy, cy);
+        // Expo out: most of the way is done early.
+        let half = {
+            let mut i = Idle::new(t0);
+            i.update(s(t0, 15.0), Kind::Paused);
+            dance(&mut i, t0, 15.0, 0.3, 0.5);
+            let (hx, hy) = i.dancer.centre();
+            let look = i.look(s(t0, 15.3), Kind::Paused);
+            (look.dx / (hx - 960.0 + 1e-6), look.dy / (hy - 540.0 + 1e-6))
+        };
+        assert!(half.0 > 0.5 || (half.1 > 0.5), "{half:?}");
+    }
+
+    #[test]
+    fn the_drawn_block_stays_inside_the_safe_area_along_the_whole_path() {
+        // The cover (x 150..750 at rest) and the widest text column (to x 1824), shrunk about the
+        // centre and moved: neither may cross the 96 px side margins.
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        let mut at = 15.0;
+        while at < 15.0 + 47.0 * 29.0 {
+            at += 1.0 / 15.0;
+            idle.dance(s(t0, at), 0.9, 0.5);
+            let look = idle.look(s(t0, at), Kind::Paused);
+            let block = crate::draw::Block {
+                scale: look.scale,
+                dx: look.dx,
+                dy: look.dy,
+                alpha: 1.0,
+            };
+            let rect = |x: f32, w: f32| {
+                block.apply(crate::draw::Rect {
+                    x,
+                    y: 190.0,
+                    w,
+                    h: 600.0,
+                })
+            };
+            let left = rect(150.0, 600.0).x;
+            let right = rect(870.0, 954.0);
+            assert!(left >= 96.0, "the cover reaches {left} at {at}");
+            assert!(
+                right.x + right.w <= 1824.0,
+                "the text reaches {}",
+                right.x + right.w
+            );
+        }
+    }
+
+    #[test]
+    fn the_block_drifts_without_hopping_or_fading() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(t0);
+        idle.update(s(t0, 15.0), Kind::Paused);
+        let (mut prev, mut worst) = (idle.look(s(t0, 15.0), Kind::Paused), 0.0f32);
+        let mut at = 15.0;
+        while at < 15.0 + 120.0 {
+            at += 1.0 / 30.0;
+            idle.dance(s(t0, at), 0.5, 0.5);
+            let look = idle.look(s(t0, at), Kind::Paused);
+            assert_eq!(look.alpha, 1.0, "never fades");
+            worst = worst.max((look.dx - prev.dx).hypot(look.dy - prev.dy));
+            prev = look;
+        }
+        assert!(worst < 6.0, "no jump: the largest step was {worst} px");
+    }
+
+    #[test]
+    fn loud_music_makes_the_block_drift_faster() {
+        let t0 = Instant::now();
+        let run = |loud: f32| {
+            let mut idle = Idle::new(t0);
+            idle.update(s(t0, 15.0), Kind::Paused);
+            let mut at = 15.0;
+            let (mut last, mut len) = (idle.look(s(t0, at), Kind::Paused), 0.0f32);
+            while at < 15.0 + 40.0 {
+                at += 1.0 / 30.0;
+                idle.dance(s(t0, at), loud, 0.5);
+                let look = idle.look(s(t0, at), Kind::Paused);
+                len += (look.dx - last.dx).hypot(look.dy - last.dy);
+                last = look;
+            }
+            len
+        };
+        assert!(run(0.9) > run(0.0) * 1.5, "{} vs {}", run(0.9), run(0.0));
+    }
+
+    #[test]
+    fn waking_brings_the_block_home_over_840_ms() {
         let t0 = Instant::now();
         let mut idle = Idle::new(t0);
         idle.update(s(t0, 30.0), Kind::Playing);
-        let t = s(t0, 30.0 + 9.0 + 3.0);
+        dance(&mut idle, t0, 30.0, 20.0, 0.5);
+        let t = s(t0, 50.0);
         let from = idle.look(t, Kind::Playing);
-        assert_eq!((from.dx, from.dy), (-420.0, -220.0));
+        assert!(from.dx.hypot(from.dy) > 20.0, "it is away from rest");
         assert!(idle.touch(t, Kind::Playing));
         let mid = idle.look(s(t, 0.3), Kind::Playing);
-        let slow = OUT.at(0.3 / 1.0);
+        let slow = OUT.at(0.3 / 0.84);
         let quick = OUT.at(300.0 / 600.0);
         assert!((mid.dx - from.dx * (1.0 - slow)).abs() < 1e-2, "{}", mid.dx);
         assert!((mid.dy - from.dy * (1.0 - slow)).abs() < 1e-2, "{}", mid.dy);
         assert!((mid.scale - (from.scale + (1.0 - from.scale) * quick)).abs() < 1e-3);
+        assert_eq!(idle.look(s(t, 0.85), Kind::Playing), Look::REST);
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub struct Bezier(f32, f32, f32, f32);
 pub const EASE_IN_OUT: Bezier = Bezier::new(0.42, 0.0, 0.58, 1.0);
 const EASE_IN: Bezier = Bezier::new(0.42, 0.0, 1.0, 1.0);
 const COVER_OUT: Bezier = Bezier::new(0.4, 0.0, 1.0, 1.0);
-const EXPO_OUT: Bezier = Bezier::new(0.16, 1.0, 0.3, 1.0);
+pub const EXPO_OUT: Bezier = Bezier::new(0.16, 1.0, 0.3, 1.0);
 
 impl Bezier {
     pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {

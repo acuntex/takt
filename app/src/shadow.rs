@@ -93,7 +93,7 @@ mod tests {
         let rest = placed(None).0;
         assert!((uv[2] - rest[2] * 0.5).abs() < 1e-6, "half as wide");
         assert!((uv[3] - rest[3] * 0.5).abs() < 1e-6);
-        // The box's centre moves like the cover's: about the screen's centre, then by the hop.
+        // The box's centre moves like the cover's: about the screen's centre, then by the drift.
         let centre = |b: [f32; 4]| ((b[0] + b[2] / 2.0) * 1920.0, (b[1] + b[3] / 2.0) * 1080.0);
         let (rx, ry) = centre(rest);
         let (x, y) = centre(uv);
