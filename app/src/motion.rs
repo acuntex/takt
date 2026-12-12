@@ -164,6 +164,15 @@ pub fn art_fade(ms: f32) -> f32 {
     EASE_IN_OUT.at(done(ms, 0.0, ART_FADE_MS))
 }
 
+/// A track change while the screen idles: the cover crossfades in place over this long, with no
+/// slide and no scale.
+pub const IDLE_FADE_MS: f32 = 600.0;
+
+/// How far the new cover has come in over the old one `ms` into an idle track change.
+pub fn idle_fade(ms: f32) -> f32 {
+    EASE_IN_OUT.at(done(ms, 0.0, IDLE_FADE_MS))
+}
+
 /// The new room fades in over the old one.
 pub fn room_alpha(ms: f32) -> f32 {
     EASE_IN_OUT.at(done(ms, 0.0, 1500.0))
@@ -337,6 +346,14 @@ pub fn text_in(group: usize, ms: f32) -> Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_idle_track_change_crossfades_the_cover_over_600_ms() {
+        assert_eq!(idle_fade(0.0), 0.0);
+        assert!((idle_fade(300.0) - 0.5).abs() < 1e-3);
+        assert_eq!(idle_fade(IDLE_FADE_MS), 1.0);
+        assert_eq!(idle_fade(9_000.0), 1.0);
+    }
 
     #[test]
     fn a_change_of_track_never_cuts_whatever_the_state_or_the_cover() {
