@@ -20,6 +20,8 @@ use crate::{empty, shapes};
 const COVER: f32 = 600.0;
 const COVER_X: f32 = 150.0;
 const COVER_Y: f32 = 190.0;
+/// How far the hit ring's halo reaches beyond the cover's edge in its picture.
+const HALO_MARGIN: f32 = 100.0;
 const COLUMN_X: f32 = 870.0;
 const COLUMN_W: i32 = 954;
 const COLUMN_BOTTOM: f32 = 710.0;
@@ -120,6 +122,9 @@ pub struct Scene {
     /// The beat lamp's colour at rest: the palette's text colour.
     lamp_rest: [u8; 3],
     track: bool,
+    /// The hit ring's halo around the cover and the treble's sheen over it.
+    halo: Option<Part>,
+    sheen: Option<Part>,
 }
 
 /// The lamp's colour (with its opacity) and how lit it is: the text colour at 0.30 at rest, the
@@ -172,6 +177,8 @@ impl Scene {
                 h: 0.0,
             },
             lamp: None,
+            halo: None,
+            sheen: None,
             acc: clear,
             pri: clear,
             lamp_rest: clear,
@@ -331,6 +338,20 @@ impl Scene {
             Cover::Sleeve => scene.sleeve(renderer, fonts, view, cover_rect)?,
         }
 
+        let margin = HALO_MARGIN;
+        scene.halo = Some(Part {
+            texture: renderer.upload(&shapes::halo(COVER as u32, margin as u32, 18.0)),
+            rect: Rect {
+                x: COVER_X - margin,
+                y: COVER_Y - margin,
+                w: COVER + 2.0 * margin,
+                h: COVER + 2.0 * margin,
+            },
+        });
+        scene.sheen = Some(Part {
+            texture: renderer.upload(&shapes::sheen(COVER as u32, 10.0)),
+            rect: cover_rect,
+        });
         scene.column(renderer, fonts, view)?;
         Ok(scene)
     }
@@ -579,6 +600,54 @@ impl Scene {
     /// The cover and what is drawn on a sleeve, moved and scaled as one about the cover's centre.
     pub fn cover(&self, renderer: &Renderer, pose: Pose, level: Level) {
         self.cover_tilted(renderer, pose, level, 0.0);
+    }
+
+    /// Draws `part` the way the cover is drawn (posed, tilted about the cover's base), scaled a
+    /// further `grow` about the cover's centre, in `colour` at `alpha`.
+    fn posed(
+        &self,
+        renderer: &Renderer,
+        part: &Part,
+        pose: Pose,
+        tilt: f32,
+        grow: f32,
+        tint: [f32; 4],
+    ) {
+        let pivot = (COVER_X + COVER / 2.0, COVER_Y + COVER / 2.0);
+        let scale = pose.scale * grow;
+        let rect = Rect {
+            x: pivot.0 + (part.rect.x - pivot.0) * scale + pose.dx,
+            y: pivot.1 + (part.rect.y - pivot.1) * scale + pose.dy,
+            w: part.rect.w * scale,
+            h: part.rect.h * scale,
+        };
+        let base = (
+            pivot.0 + pose.dx,
+            pivot.1 + (COVER_Y + COVER - pivot.1) * pose.scale + pose.dy,
+        );
+        renderer.draw_tilted(&part.texture, rect, (base, tilt), tint);
+    }
+
+    /// The hit ring behind the cover: the halo in the accent at `alpha`, grown by `grow`.
+    pub fn ring(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32, hit: (f32, f32)) {
+        let (alpha, grow) = hit;
+        let Some(halo) = &self.halo else { return };
+        let alpha = alpha * level.cover * pose.alpha;
+        if alpha <= 0.0 {
+            return;
+        }
+        let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
+        self.posed(renderer, halo, pose, tilt, grow, [r, g, b, alpha]);
+    }
+
+    /// The treble's sheen over the cover, at `alpha`.
+    pub fn sheen(&self, renderer: &Renderer, pose: Pose, level: Level, tilt: f32, alpha: f32) {
+        let Some(sheen) = &self.sheen else { return };
+        let alpha = alpha * level.cover * pose.alpha;
+        if alpha <= 0.0 {
+            return;
+        }
+        self.posed(renderer, sheen, pose, tilt, 1.0, [1.0, 1.0, 1.0, alpha]);
     }
 
     /// The cover and its extras, turned clockwise by `tilt` degrees about the bottom centre of the
@@ -1040,7 +1109,21 @@ impl Stage {
                     scale: 1.0 + NOD_SCALE * react.nod,
                     ..Pose::REST
                 };
+                scene.ring(
+                    renderer,
+                    nod,
+                    level,
+                    react.sway,
+                    crate::stage::ring_now(react),
+                );
                 scene.cover_tilted(renderer, nod, level, react.sway);
+                scene.sheen(
+                    renderer,
+                    nod,
+                    level,
+                    react.sway,
+                    crate::stage::sheen(react.treble, react.gate, react.lively) * react.on,
+                );
                 match &self.word {
                     Some((old, fade)) => {
                         let f = fade.value(now);
