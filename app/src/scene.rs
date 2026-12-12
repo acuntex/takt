@@ -104,7 +104,8 @@ pub struct Scene {
     paused: bool,
     /// The link is lost: the last track stays, dimmed, with a danger dot.
     offline: bool,
-    shadow: Option<Part>,
+    /// Whether the cover's shadow lies on this room.
+    shadow: bool,
     cover: Vec<Part>,
     /// Text parts with their group: 0 state line, 1 title, 2 artist, 3 album.
     texts: Vec<(usize, Part)>,
@@ -158,7 +159,7 @@ impl Scene {
             tint: clear,
             paused: false,
             offline: false,
-            shadow: None,
+            shadow: false,
             cover: Vec::new(),
             texts: Vec::new(),
             glyph: None,
@@ -304,15 +305,7 @@ impl Scene {
         scene.acc = p.acc;
         scene.lamp_rest = p.text;
         scene.vignette = true;
-        scene.shadow = Some(Part {
-            texture: renderer.upload(&art::shadow(64)),
-            rect: Rect {
-                x: COVER_X - 70.0,
-                y: COVER_Y - 40.0,
-                w: COVER + 140.0,
-                h: COVER + 140.0,
-            },
-        });
+        scene.shadow = true;
         let cover_rect = Rect {
             x: COVER_X,
             y: COVER_Y,
@@ -504,7 +497,15 @@ impl Scene {
 
     /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
     /// without it the room is laid over what is there at `alpha`.
-    pub fn room(&self, renderer: &Renderer, alpha: f32, base: bool, level: Level) {
+    pub fn room(
+        &self,
+        renderer: &Renderer,
+        alpha: f32,
+        base: bool,
+        level: Level,
+        block: Option<Block>,
+    ) {
+        let (shadow_box, shadow_alpha) = crate::shadow::placed(block);
         let look = RoomLook {
             // Without a picture the room is its clear colour alone.
             tint: if self.room.is_some() {
@@ -520,6 +521,12 @@ impl Scene {
             vignette: if self.vignette { 1.0 } else { 0.0 },
             dim: level.dim,
             alpha: if base { 1.0 } else { alpha },
+            shadow: if self.shadow {
+                level.cover * shadow_alpha
+            } else {
+                0.0
+            },
+            shadow_box,
         };
         if base {
             renderer.clear(self.clear);
@@ -550,13 +557,6 @@ impl Scene {
             }
         } else {
             Level::PLAYING
-        }
-    }
-
-    pub fn shadow(&self, renderer: &Renderer, level: Level) {
-        if let Some(shadow) = &self.shadow {
-            let tint = [1.0, 1.0, 1.0, level.cover];
-            renderer.draw(&shadow.texture, shadow.rect, tint);
         }
     }
 
@@ -909,11 +909,10 @@ impl Stage {
                     } else {
                         (old.from.room, false)
                     };
-                    old.scene.room(renderer, alpha, base, level);
+                    old.scene.room(renderer, alpha, base, level, block);
                 }
-                scene.room(renderer, motion::room_alpha(ms), false, level);
+                scene.room(renderer, motion::room_alpha(ms), false, level, block);
                 renderer.set_block(block);
-                scene.shadow(renderer, level);
                 for old in leaving {
                     old.scene.cover(renderer, old.cover(now), level);
                 }
@@ -927,14 +926,19 @@ impl Stage {
                 if entry.kind == Kind::Swap {
                     for (i, old) in leaving.iter().enumerate() {
                         let alpha = if i == 0 { 1.0 } else { old.from.room };
-                        old.scene.room(renderer, alpha, i == 0, level);
+                        old.scene.room(renderer, alpha, i == 0, level, block);
                     }
-                    scene.room(renderer, motion::swap_room(entry.kind, ms), false, level);
+                    scene.room(
+                        renderer,
+                        motion::swap_room(entry.kind, ms),
+                        false,
+                        level,
+                        block,
+                    );
                 } else {
-                    scene.room(renderer, 1.0, true, level);
+                    scene.room(renderer, 1.0, true, level, block);
                 }
                 renderer.set_block(block);
-                scene.shadow(renderer, level);
                 let own = Pose {
                     alpha: motion::swap_in(entry.kind, ms),
                     ..Pose::REST
@@ -949,10 +953,9 @@ impl Stage {
                 scene.texts(renderer, &[own; 4]);
             }
             ([old, ..], Kind::Fade) => {
-                old.scene.room(renderer, 1.0, true, level);
-                scene.room(renderer, motion::room_alpha(ms), false, level);
+                old.scene.room(renderer, 1.0, true, level, block);
+                scene.room(renderer, motion::room_alpha(ms), false, level, block);
                 renderer.set_block(block);
-                scene.shadow(renderer, level);
                 let fade = |alpha| Pose {
                     alpha,
                     ..Pose::REST
@@ -963,9 +966,8 @@ impl Stage {
                 scene.texts(renderer, &rest);
             }
             _ => {
-                scene.room(renderer, 1.0, true, level);
+                scene.room(renderer, 1.0, true, level, block);
                 renderer.set_block(block);
-                scene.shadow(renderer, level);
                 let nod = Pose {
                     scale: 1.0 + NOD_SCALE * react.nod,
                     ..Pose::REST

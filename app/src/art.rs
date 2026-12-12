@@ -259,30 +259,6 @@ pub fn gradient_strip(steps: u32) -> Rgba {
     }
 }
 
-/// A soft black square for behind the cover: full 0.75 in the middle, fading to nothing at the edge.
-pub fn shadow(side: u32) -> Rgba {
-    let smooth = |u: f32| {
-        let t = (u * 4.0).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    let mut data = Vec::with_capacity((side * side * 4) as usize);
-    for y in 0..side {
-        for x in 0..side {
-            let (u, v) = (
-                (x as f32 + 0.5) / side as f32,
-                (y as f32 + 0.5) / side as f32,
-            );
-            let alpha = 0.75 * smooth(u.min(1.0 - u)) * smooth(v.min(1.0 - v));
-            data.extend([0, 0, 0, (alpha * 255.0).round() as u8]);
-        }
-    }
-    Rgba {
-        width: side,
-        height: side,
-        data,
-    }
-}
-
 /// A right-pointing triangle filling the picture, edges antialiased by 4x4 sampling.
 pub fn triangle(width: u32, height: u32, color: [u8; 3]) -> Rgba {
     let inside = |x: f32, y: f32| {
@@ -485,13 +461,6 @@ mod tests {
         assert_eq!((g.width, g.height), (12, 1));
         assert_eq!(pixel(&g, 0, 0), [11, 13, 18, 255]);
         assert_eq!(pixel(&g, 11, 0), [23, 22, 28, 255]);
-    }
-
-    #[test]
-    fn the_shadow_is_densest_in_the_middle() {
-        let s = shadow(32);
-        assert!(pixel(&s, 16, 16)[3] > 150);
-        assert_eq!(pixel(&s, 0, 0)[3], 0);
     }
 
     #[test]
