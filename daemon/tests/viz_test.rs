@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/onset.rs"]
+mod onset;
 #[path = "../src/viz.rs"]
 mod viz;
 

@@ -31,6 +31,13 @@ pub enum Data {
     Spectrum(Vec<u16>),
     /// An onset and its strength.
     Peak(u8),
+    /// An onset the daemon found in the audio itself (not the server's `Peak`): strength in
+    /// thousandths (0 to 1000) and the band with most of its flux.
+    #[allow(dead_code)] // the sink feeds it from the next layer
+    Onset {
+        strength: u16,
+        band: crate::onset::Band,
+    },
 }
 
 impl Data {
@@ -42,6 +49,7 @@ impl Data {
             Data::FPeak { .. } => 2,
             Data::Spectrum(_) => 3,
             Data::Peak(_) => 4,
+            Data::Onset { .. } => 5,
         }
     }
 }
@@ -75,9 +83,9 @@ struct Frame {
 struct Tally {
     started: Option<Instant>,
     asked: Option<StreamInfo>,
-    count: [u32; 5],
-    first: [Option<Instant>; 5],
-    last: [Option<Instant>; 5],
+    count: [u32; 6],
+    first: [Option<Instant>; 6],
+    last: [Option<Instant>; 6],
     unclocked: u32,
     clears: u32,
     subscribers: u32,
@@ -113,6 +121,7 @@ pub struct Batch {
     f_peak: Vec<(i64, u16, u16)>,
     spectrum: Vec<(i64, Vec<u16>)>,
     peaks: Vec<(i64, u8)>,
+    onsets: Vec<(i64, u16, crate::onset::Band)>,
 }
 
 fn signed_ms(at: Instant, now: Instant) -> i64 {
@@ -300,6 +309,7 @@ impl VizQueue {
             f_peak: Vec::new(),
             spectrum: Vec::new(),
             peaks: Vec::new(),
+            onsets: Vec::new(),
         };
         for frame in self
             .frames
@@ -313,6 +323,7 @@ impl VizQueue {
                 Data::FPeak { hz, amp } => batch.f_peak.push((in_ms, *hz, *amp)),
                 Data::Spectrum(bins) => batch.spectrum.push((in_ms, bins.clone())),
                 Data::Peak(strength) => batch.peaks.push((in_ms, *strength)),
+                Data::Onset { strength, band } => batch.onsets.push((in_ms, *strength, *band)),
             }
         }
         cursor.next_seq = self.next_seq;
@@ -324,7 +335,8 @@ impl VizQueue {
             || !batch.loudness.is_empty()
             || !batch.f_peak.is_empty()
             || !batch.spectrum.is_empty()
-            || !batch.peaks.is_empty();
+            || !batch.peaks.is_empty()
+            || !batch.onsets.is_empty();
         news.then_some(batch)
     }
 
@@ -415,6 +427,16 @@ impl Batch {
                 .map(|(in_ms, strength)| json!({"in_ms": in_ms, "strength": strength}))
                 .collect();
             map.insert("peaks".into(), Value::Array(frames));
+        }
+        if !self.onsets.is_empty() {
+            let frames: Vec<Value> = self
+                .onsets
+                .iter()
+                .map(|(in_ms, strength, band)| {
+                    json!({"in_ms": in_ms, "strength": f64::from(*strength) / 1000.0, "band": band.name()})
+                })
+                .collect();
+            map.insert("onsets".into(), Value::Array(frames));
         }
         Value::Object(map).to_string()
     }
@@ -818,6 +840,57 @@ mod tests {
         );
         assert_eq!(value["beats"][0]["in_ms"], 330);
         assert_eq!(value["loudness"][0]["level"], 7);
+    }
+
+    #[test]
+    fn an_onset_the_daemon_found_reaches_the_batch_apart_from_the_servers_peaks() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 400), Data::Peak(90));
+        queue.ingest(
+            at(now, 410),
+            Data::Onset {
+                strength: 750,
+                band: crate::onset::Band::Low,
+            },
+        );
+        queue.ingest(
+            at(now, 150),
+            Data::Onset {
+                strength: 1000,
+                band: crate::onset::Band::High,
+            },
+        );
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(
+            value["onsets"][0],
+            serde_json::json!({"in_ms": 410, "strength": 0.75, "band": "low"})
+        );
+        assert_eq!(value["onsets"][1]["band"], "high");
+        assert_eq!(
+            value["peaks"].as_array().unwrap().len(),
+            1,
+            "peaks stay the server's"
+        );
+    }
+
+    #[test]
+    fn onsets_alone_make_a_batch_and_a_flood_of_them_is_bounded() {
+        let (mut queue, now) = (VizQueue::new(8), Instant::now());
+        let mut cursor = queue.cursor();
+        for i in 0..100_u64 {
+            queue.ingest(
+                at(now, 1_000 + i),
+                Data::Onset {
+                    strength: 500,
+                    band: crate::onset::Band::Mid,
+                },
+            );
+        }
+        assert_eq!(queue.len(), 8);
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(value["onsets"].as_array().unwrap().len(), 8);
+        assert!(value.get("beats").is_none());
     }
 
     #[test]
