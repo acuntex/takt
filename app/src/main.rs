@@ -141,6 +141,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             heard |= matches!(event, Event::Artwork { .. });
             screen.apply(event, started);
         }
+        screen.tick(started);
         let view = screen.view(started);
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
@@ -208,14 +209,22 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             // A screenshot waits for what the daemon has to say, but not forever; with
             // TAKT_SHOT_AT_MS it waits for a track change and shows the frame that long into it.
             let waited = began.elapsed();
+            let shot_min = Duration::from_millis(
+                std::env::var("TAKT_SHOT_MIN_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+            );
             let at = match shot_at {
                 Some(ms) => stage
                     .started()
                     .filter(|_| stage.in_transition())
                     .map(|since| since + Duration::from_millis(ms)),
-                None => (heard && !stage.in_transition()).then_some(started),
+                // TAKT_SHOT_MIN_MS keeps the shot back, e.g. until a lost link shows as offline.
+                None => (heard && !stage.in_transition() && waited >= shot_min).then_some(started),
             };
-            let Some(at) = at.or_else(|| (waited >= SHOT_WAIT.max(shot_wait)).then_some(started))
+            let Some(at) = at
+                .or_else(|| (waited >= SHOT_WAIT.max(shot_wait).max(shot_min)).then_some(started))
             else {
                 std::thread::sleep(FRAME);
                 continue;
