@@ -150,7 +150,9 @@ mod tests {
     }
 
     /// A locked 500 ms pulse with beats on 1.0 s + k x 0.5 s, announced every 250 ms.
-    fn run(t0: Instant, until_ms: u64, drift_ms: u64) -> (Tempo, Vec<(u64, Option<(f32, f32)>)>) {
+    type Run = Vec<(u64, Option<(f32, f32)>)>;
+
+    fn run(t0: Instant, until_ms: u64, drift_ms: u64) -> (Tempo, Run) {
         let mut tempo = Tempo::new();
         let mut out = Vec::new();
         let mut ms = 0;
