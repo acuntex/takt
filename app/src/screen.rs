@@ -311,6 +311,11 @@ impl Screen {
 
     fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>, now: Instant) {
         self.latest = self.latest.max(revision);
+        if revision > self.boundary && bytes == self.bytes {
+            // The same image again (an album's cover under a new url): it is the one on the screen,
+            // now as this revision.
+            self.image_rev = revision;
+        }
         if revision <= self.boundary || bytes == self.bytes {
             eprintln!(
                 "artwork {revision} dropped: boundary {} same bytes {}",
@@ -607,6 +612,22 @@ mod tests {
             third + Duration::from_secs(1),
         );
         assert!(!is_sleeve(&screen, third + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn the_same_cover_arriving_again_under_a_new_url_is_the_one_the_daemon_binds() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, bound(status("One", 1), 1), now);
+        artwork(&mut screen, 1, Some(png(10)), now);
+        // The same image comes again as revision 2 before the next title.
+        let later = now + Duration::from_secs(200);
+        artwork(&mut screen, 2, Some(png(10)), later);
+        let change = later + Duration::from_secs(5);
+        screen.apply(Event::Status(Box::new(bound(status("Two", 2), 2))), change);
+        assert!(
+            !is_sleeve(&screen, change),
+            "revision 2 is the one on the screen"
+        );
     }
 
     #[test]

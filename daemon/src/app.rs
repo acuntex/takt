@@ -521,9 +521,16 @@ impl App {
                 // A clear is a change too: the UI must drop the image it is showing.
                 match channel {
                     0 => {
+                        let has_image = image.is_some();
                         state.artwork = image.map(Arc::new);
                         state.artwork_revision = state.artwork_revision.wrapping_add(1);
-                        if state.artwork_awaited {
+                        if !has_image {
+                            // A clear is no cover: nothing is bound to it, and what was bound
+                            // to the image it drops waits for the next one.
+                            state.artwork_pending = 0;
+                            state.artwork_bound_revision = 0;
+                            state.artwork_awaited = state.artwork_url.is_some();
+                        } else if state.artwork_awaited {
                             state.artwork_bound_revision = state.artwork_revision;
                             state.artwork_awaited = false;
                         } else {
