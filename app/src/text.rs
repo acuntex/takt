@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::ffi::{Color, Sdl, Ttf};
 use crate::pixels::{self, Rgba};
 
-/// The display face travels inside the binary (SIL OFL 1.1, `web/fonts/OFL.txt`).
-const ANTON: &[u8] = include_bytes!("../../web/fonts/anton.ttf");
+/// The display face travels inside the binary (SIL OFL 1.1, `assets/OFL.txt`).
+const ANTON: &[u8] = include_bytes!("../assets/anton.ttf");
 /// The TV's own face, then what a host has.
 pub const SANS: [&str; 2] = [
     "/usr/share/fonts/LG_Display-Regular.ttf",
