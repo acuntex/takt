@@ -56,6 +56,55 @@ function onsets(pcm, chunks) {
   return out;
 }
 
+// The onset strength of the audio per 10 ms window, for the low band (a one-pole filter at 150 Hz)
+// and for the whole signal: how far a window's level rises above the loudest of the three before it.
+function strengths(pcm, chunks) {
+  const hop = WINDOW;
+  const n = Math.floor(pcm.length / FRAME / hop);
+  const alpha = 1 - Math.exp((-2 * Math.PI * 150) / RATE);
+  const low = new Float64Array(n);
+  const full = new Float64Array(n);
+  let y = 0;
+  for (let w = 0; w < n; w++) {
+    let sl = 0;
+    let sf = 0;
+    for (let i = 0; i < hop; i++) {
+      const at = (w * hop + i) * FRAME;
+      const v = (pcm.readInt16LE(at) + pcm.readInt16LE(at + 2)) / 2;
+      y += alpha * (v - y);
+      sl += y * y;
+      sf += v * v;
+    }
+    low[w] = Math.sqrt(sl / hop);
+    full[w] = Math.sqrt(sf / hop);
+  }
+  const rise = (e) => {
+    const out = new Float64Array(n);
+    for (let i = 3; i < n; i++) out[i] = Math.max(0, e[i] - Math.max(e[i - 1], e[i - 2], e[i - 3]));
+    return out;
+  };
+  const times = Float64Array.from({ length: n }, (_, w) => byteTime(chunks, w * hop * FRAME));
+  return { bands: [rise(low), rise(full)], times, n };
+}
+
+// The shift of the beats against the audio (beat minus onset, ms) at which the beats sit on the
+// strongest onsets of the whole signal, searched over -400..400 ms. Null below 8 beats.
+function xcorr(beats, s) {
+  if (beats.length < 8 || s.n === 0) return null;
+  const start = s.times.find((t) => t !== null && !Number.isNaN(t));
+  if (start === undefined) return null;
+  let best = [-1, null];
+  for (let d = -400; d <= 400; d += 10) {
+    let sum = 0;
+    for (const b of beats) {
+      const w = Math.round((b - d - start) / 10);
+      if (w >= 0 && w < s.n) sum += s.bands[1][w] + s.bands[0][w];
+    }
+    if (sum > best[0]) best = [sum, d];
+  }
+  return best[1];
+}
+
 function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
@@ -91,6 +140,7 @@ function tracksOf(events) {
 
 function analyze({ events, chunks, pcm }) {
   const all = onsets(pcm, chunks);
+  const s = strengths(pcm, chunks);
   const list = tracksOf(events);
   return list.map((track, i) => {
     // The daemon ends the old player when the next stream opens: the next start is the bound.
@@ -113,6 +163,7 @@ function analyze({ events, chunks, pcm }) {
       onsets: hits.length,
       matched: deltas.length,
       medianMs: deltas.length ? percentile(deltas, 0.5) : null,
+      xcorrMs: xcorr(beats, s),
       spreadMs: deltas.length ? percentile(deltas, 0.9) - percentile(deltas, 0.1) : null,
       afterLastOnset:
         lastOnset === null ? null : beats.filter((b) => b > lastOnset + MATCH_MS).length,
@@ -141,6 +192,7 @@ function table(rows) {
     "matched",
     "median ms",
     "spread ms",
+    "xcorr ms",
     "after last onset",
     "after quiet",
     "after end",
@@ -156,6 +208,7 @@ function table(rows) {
         r.matched,
         cell(r.medianMs),
         cell(r.spreadMs),
+        cell(r.xcorrMs),
         cell(r.afterLastOnset),
         cell(r.afterQuiet),
         cell(r.afterEnd),
