@@ -1,9 +1,10 @@
 //! The tempo and phase of the music, from the spectral flux of the audio the daemon plays: a
 //! continuous onset-strength curve (the flux minus its 0.5 s moving average), its autocorrelation
-//! over the last 16 s with a comb and a tempo prior around 120 BPM, folded into 70 to 140 BPM, and a
-//! phase from the curve itself. A gate (peak ratio, ambiguity, phase jitter) says when the estimate
-//! may be believed. Pure: it takes one flux value per hop and says where the next beat is in the
-//! stream; the caller dates it.
+//! over the last 16 s with a comb and a tempo prior around 120 BPM, whose peak is folded into 70 to
+//! 140 BPM, and the phase as the argmax of the curve on the beat grid. A gate (peak ratio,
+//! ambiguity, phase jitter and the contrast of the grid against the half-beat points) says when the
+//! estimate may be believed. Pure: it takes one flux value per hop and says where the next beat is
+//! in the stream; the caller dates it.
 
 use std::collections::VecDeque;
 
@@ -37,10 +38,10 @@ const JITTER_OF: usize = 16;
 const LOCK_UPDATES: usize = 4;
 const UNLOCK_UPDATES: usize = 8;
 /// The folded periods, in hops (70 to 140 BPM), and how far the autocorrelation is needed: four
-/// of the longest.
+/// of the longest (60/70 s is 80.4 hops).
 const FOLD_MIN: f32 = 60.0 / 140.0;
 const FOLD_MAX: f32 = 60.0 / 70.0;
-const ACF_MAX: usize = 4 * 72 + 2;
+const ACF_MAX: usize = 4 * 81 + 2;
 /// The beat grid must stand out from the half-beat points this much to lock, and below the lower
 /// one for 2 s it unlocks; the best candidate must beat the second by the same kind of margins.
 const CONTRAST_LOCK: f32 = 1.30;
