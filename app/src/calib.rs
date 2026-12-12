@@ -169,10 +169,10 @@ impl Default for Bands {
     }
 }
 
-/// The dance's energy from the calibrated loudness: a smoothstep from 0.15 to 0.85.
+/// The dance's energy from the calibrated loudness: the loudness itself, which the range already
+/// places between 0 and 1 (a curve on top of it only pinned the energy at its ends).
 pub fn energy(level: f32) -> f32 {
-    let t = ((level - 0.15) / 0.70).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    level.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -390,13 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn the_dance_energy_is_a_smoothstep_from_015_to_085() {
+    fn the_dance_energy_is_the_calibrated_loudness_itself() {
         assert_eq!(energy(0.0), 0.0);
-        assert_eq!(energy(0.15), 0.0);
-        assert!((energy(0.5) - 0.5).abs() < 1e-6);
-        assert_eq!(energy(0.85), 1.0);
+        assert_eq!(energy(0.12), 0.12, "no dead zone at the bottom");
+        assert_eq!(energy(0.3), 0.3);
+        assert_eq!(energy(0.9), 0.9, "no dead zone at the top");
         assert_eq!(energy(1.0), 1.0);
-        assert!(energy(0.3) < 0.2 && energy(0.7) > 0.8);
+        assert_eq!(energy(1.5), 1.0, "clamped");
+        assert_eq!(energy(-0.2), 0.0, "clamped");
     }
 
     fn close(a: f32, b: f32) -> bool {
