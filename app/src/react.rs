@@ -16,6 +16,17 @@ use crate::viz::{Data, Frame};
 /// How far ahead of `now` the caller takes frames from the queue: the nod starts its dip 120 ms
 /// before its beat.
 pub const LEAD: Duration = Duration::from_millis(120);
+
+/// How much earlier than their date beats are scheduled, in ms: Music Assistant dates them about
+/// 120 ms after the audible onset (measured with `scripts/viz`, spec 7.4b). 0 until a second track
+/// and a slow-motion check on the TV confirm it; then 105, a little under the measurement so a beat
+/// is never early. Re-measure on every Music Assistant upgrade.
+pub const BEAT_LEAD_MS: u64 = 0;
+
+/// `at` moved `lead_ms` earlier (the start of time at most).
+fn led(at: Instant, lead_ms: u64) -> Instant {
+    at.checked_sub(Duration::from_millis(lead_ms)).unwrap_or(at)
+}
 /// The spectrum bins the daemon is asked for.
 pub const BANDS: usize = 16;
 
@@ -297,7 +308,7 @@ impl Engine {
         for frame in frames {
             match frame.data {
                 Data::Beat { downbeat } => self.beats.push(Beat {
-                    at: frame.at,
+                    at: led(frame.at, BEAT_LEAD_MS),
                     downbeat,
                     fired: false,
                 }),
@@ -738,6 +749,21 @@ mod tests {
             ms += 30;
         }
         last
+    }
+
+    #[test]
+    fn a_beat_is_moved_earlier_by_the_lead() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        assert_eq!(led(t0, 105), t0 - Duration::from_millis(105));
+        assert_eq!(led(t0, 0), t0);
+        // It does not run off the start of the clock.
+        let now = Instant::now();
+        assert!(led(now, u64::MAX / 4_000_000) <= now);
+    }
+
+    #[test]
+    fn the_lead_ships_off_until_it_is_confirmed() {
+        assert_eq!(BEAT_LEAD_MS, 0);
     }
 
     #[test]

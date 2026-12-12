@@ -2,9 +2,6 @@
 //! loudness range is learnt slowly, never per track; the quiet rule; a slow gain per spectrum
 //! band; and the dance's energy from the calibrated loudness. Pure numbers.
 
-// The wiring into the reaction engine comes with the next piece.
-#![allow(dead_code)]
-
 use crate::react::BANDS;
 
 /// Where the loudness range starts (a 2.10 server's usual p5 and p95) and how fast it follows.
