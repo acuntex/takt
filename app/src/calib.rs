@@ -4,9 +4,9 @@
 
 use crate::react::BANDS;
 
-/// Where the loudness range starts (a 2.10 server's usual p5 and p95) and how fast it follows.
-const LO_START: f32 = 0.50;
-const HI_START: f32 = 0.76;
+/// Where the loudness range starts (measured p5 and p95 over recordings of the 2.10 release candidate) and how fast it follows.
+const LO_START: f32 = 0.46;
+const HI_START: f32 = 0.80;
 const RATE: f32 = 0.02;
 const MIN_SPAN: f32 = 0.15;
 /// Below this a frame is silence: it says nothing about the range.
@@ -105,12 +105,13 @@ const BAND_TAU: f32 = 120.0;
 const BAND_FLOOR: f32 = 0.05;
 const GAIN: (f32, f32) = (0.6, 1.6);
 
-/// The level each band is steered toward on average: bass about twice the treble.
+/// The level each band is steered toward on average: bass about twice the mids, the top three bins lower still.
 fn target(band: usize) -> f32 {
     match band {
         0..=2 => 0.44,
         3..=9 => 0.44 - (band as f32 - 2.0) / 8.0 * 0.22,
-        _ => 0.22,
+        10..=12 => 0.22,
+        _ => 0.17,
     }
 }
 
@@ -186,10 +187,10 @@ mod tests {
 
     #[test]
     fn the_range_starts_where_a_stable_server_sits() {
-        assert_eq!(Loudness::new().bounds(), (0.50, 0.76));
+        assert_eq!(Loudness::new().bounds(), (0.46, 0.80));
         let cal = Loudness::new();
-        assert_eq!(cal.level(0.50), 0.0);
-        assert_eq!(cal.level(0.76), 1.0);
+        assert_eq!(cal.level(0.46), 0.0);
+        assert_eq!(cal.level(0.80), 1.0);
         assert!((cal.level(0.63) - 0.5).abs() < 1e-6);
         assert_eq!(cal.level(0.1), 0.0, "clamped below");
         assert_eq!(cal.level(1.0), 1.0, "clamped above");
@@ -229,7 +230,7 @@ mod tests {
     fn silence_does_not_move_the_range() {
         let mut cal = Loudness::new();
         run(&mut cal, 0.05, 300.0);
-        assert_eq!(cal.bounds(), (0.50, 0.76));
+        assert_eq!(cal.bounds(), (0.46, 0.80));
     }
 
     #[test]
@@ -244,9 +245,9 @@ mod tests {
     fn a_reset_goes_back_to_the_start() {
         let mut cal = Loudness::new();
         run(&mut cal, 0.9, 60.0);
-        assert_ne!(cal.bounds(), (0.50, 0.76));
+        assert_ne!(cal.bounds(), (0.46, 0.80));
         cal.reset();
-        assert_eq!(cal.bounds(), (0.50, 0.76));
+        assert_eq!(cal.bounds(), (0.46, 0.80));
     }
 
     fn quiet_run(q: &mut Quiet, x: f32, secs: f32) {
@@ -309,7 +310,7 @@ mod tests {
     fn a_frame_just_above_silence_still_moves_the_range() {
         let mut cal = Loudness::new();
         run(&mut cal, 0.09, 300.0);
-        assert!(cal.bounds().0 < 0.50, "{:?}", cal.bounds());
+        assert!(cal.bounds().0 < 0.46, "{:?}", cal.bounds());
     }
 
     #[test]
@@ -328,7 +329,9 @@ mod tests {
         assert_eq!(target(2), 0.44);
         assert!((target(6) - 0.33).abs() < 1e-6);
         assert!((target(10) - 0.22).abs() < 1e-6);
-        assert_eq!(target(15), 0.22);
+        assert_eq!(target(12), 0.22);
+        assert_eq!(target(13), 0.17, "the treble of a 2.10 server sits lower");
+        assert_eq!(target(15), 0.17);
     }
 
     #[test]
@@ -406,18 +409,18 @@ mod tests {
         let mut cal = Loudness::new();
         cal.step(0.6, 2.0);
         let (lo, hi) = cal.bounds();
-        assert!(close(lo, 0.502), "lo {lo}");
-        assert!(close(hi, 0.758), "hi {hi}");
+        assert!(close(lo, 0.462), "lo {lo}");
+        assert!(close(hi, 0.798), "hi {hi}");
     }
 
     #[test]
     fn a_frame_exactly_on_a_bound_is_not_outside_it() {
         let mut cal = Loudness::new();
-        cal.step(0.50, 1.0); // exactly lo: not below
-        assert!(close(cal.bounds().0, 0.501), "lo {}", cal.bounds().0);
+        cal.step(0.46, 1.0); // exactly lo: not below
+        assert!(close(cal.bounds().0, 0.461), "lo {}", cal.bounds().0);
         let mut cal = Loudness::new();
-        cal.step(0.76, 1.0); // exactly hi: not above
-        assert!(close(cal.bounds().1, 0.759), "hi {}", cal.bounds().1);
+        cal.step(0.80, 1.0); // exactly hi: not above
+        assert!(close(cal.bounds().1, 0.799), "hi {}", cal.bounds().1);
     }
 
     #[test]

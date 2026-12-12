@@ -17,11 +17,14 @@ const T0 = 1_000_000;
 const c = currentConstants();
 
 // The constants come from app/src/calib.rs, not from a copy.
-assert.strictEqual(c.loStart, 0.5);
-assert.strictEqual(c.hiStart, 0.76);
+assert.strictEqual(c.loStart, 0.46);
+assert.strictEqual(c.hiStart, 0.8);
 assert.strictEqual(c.quietHold, 0.3);
 assert.ok(
-  Math.abs(bandTarget(6) - 0.33) < 1e-9 && bandTarget(15) === 0.22 && bandTarget(0) === 0.44
+  Math.abs(bandTarget(6) - 0.33) < 1e-9 &&
+    bandTarget(12) === 0.22 &&
+    bandTarget(15) === 0.17 &&
+    bandTarget(0) === 0.44
 );
 
 // 120 s of a click every 500 ms; the server dates each beat `late` ms after the click.
@@ -63,7 +66,7 @@ assert.ok(
 );
 assert.deepStrictEqual(row.bandMeans.slice(0, 3), [0.44, 0.44, 0.44]);
 
-// A track at 0.2 sits far below the start range (0.435 is the quiet limit): it is quiet only while
+// A track at 0.2 sits far below the start range (0.375 is the quiet limit): it is quiet only while
 // the range catches up (about ten seconds), and the report says so.
 const low = derive(tracksOf(clickRun({ late: 25, level: 0.2 }).events)[0], rec.onsets, c);
 assert.ok(low.quietShare > 0.03 && low.quietShare < 0.15, `quiet ${low.quietShare}`);
@@ -93,7 +96,7 @@ assert.ok(first.quietShare > 0.03, `cold start ${first.quietShare}`);
 assert.ok(second.quietShare < first.quietShare / 4, `learnt range ${second.quietShare}`);
 
 const text = report([rec], c);
-assert.ok(/LO_START 0.5 -> 0.6/.test(text), text);
+assert.ok(/LO_START 0.46 -> 0.6/.test(text), text);
 assert.ok(/inside the 45 ms tolerance/.test(text), "a 25 ms late beat needs no lead");
 assert.ok(/Not measurable here/.test(text) && /slow-motion/.test(text));
 console.log("viz calibrate: ok");
