@@ -17,7 +17,14 @@ const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_FLOAT: u32 = 0x1406;
 const GL_RGBA: u32 = 0x1908;
+const GL_NEAREST: c_int = 0x2600;
 const GL_LINEAR: c_int = 0x2601;
+const GL_REPEAT: c_int = 0x2901;
+const GL_TEXTURE0: u32 = 0x84C0;
+const GL_TEXTURE1: u32 = 0x84C1;
+const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
@@ -67,22 +74,23 @@ void main() {
   gl_FragColor = vec4(c.rgb, c.a * inside);
 }";
 
-/// The room in one pass: the picture, the tint, the vignette and the dim, then the floor under the
-/// darkest colour (`dither::floor`, gone as the dim reaches black), then a fixed noise of
-/// `dither` levels in cells of `dither.x` pixels (triangular, from two decorrelated noises, so that its power does not
-/// pulse with the level), so that no gradient steps in whole levels. The noise is a function
-/// of the pixel only: it never moves, so nothing shimmers. `shade` is the vignette strength, the
-/// dim and the alpha of the whole pass. The vignette is `art::vignette_alpha`.
+/// The room's field in one pass at a fraction of the frame (`field::Size`): the picture, the tint,
+/// the vignette and the dim, then the floor under the darkest colour (`dither::floor`, gone as the
+/// dim reaches black), then a fixed noise of `dither` levels from the noise texture (triangular,
+/// from two of its independent channels, so that its power does not pulse with the level), one
+/// texel of noise to one texel of the field, so that no gradient steps in whole levels. The noise
+/// is a function of the texel only: it never moves, so nothing shimmers. `shade` is the vignette
+/// strength, the dim and the alpha of the pass. The vignette is `art::vignette_alpha`.
 const ROOM: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 varying vec2 v; varying vec2 bw; varying float vig;
-uniform sampler2D image; uniform vec4 mixc; uniform vec3 shade;
+uniform sampler2D image; uniform sampler2D noise; uniform vec4 mixc; uniform vec3 shade;
 uniform vec4 box; uniform float depth;
 uniform vec4 glow; uniform vec3 glow_c; uniform vec4 light; uniform vec3 light_c; uniform float lift;
-uniform vec3 band_hi; uniform float band_k; uniform vec2 dither;
+uniform vec3 band_hi; uniform float band_k; uniform float dither;
 void main() {
   vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
   c *= (1.0 - vig * shade.x) * (1.0 - shade.y);
@@ -101,10 +109,20 @@ void main() {
   float g = m <= 12.0 ? 16.0 : (m < 20.0 ? m + (20.0 - m) * (20.0 - m) / 16.0 : m);
   vec3 lifted = m > 0.001 ? c * (g / m) : vec3(16.0 / 255.0);
   c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, shade.y));
-  vec2 cell = floor(gl_FragCoord.xy / dither.x);
-  float n1 = fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715))));
-  float n2 = fract(52.9829189 * fract(dot(cell + vec2(37.0, 17.0), vec2(0.00583715, 0.06711056))));
-  gl_FragColor = vec4(c + (n1 + n2 - 1.0) * dither.y / 255.0, shade.z);
+  vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
+  gl_FragColor = vec4(c + (n.r + n.g - 1.0) * dither / 255.0, shade.z);
+}";
+
+/// The field stretched over the frame: the field as it is (its texels are the blocks of the
+/// dither), a fresh noise of `shade.y` levels at every pixel of the frame from the other two
+/// channels of the noise texture, and the room's alpha (`shade.x`). The field is stored upside
+/// down (a texture drawn into starts at the bottom), hence the flip.
+const COMPOSE: &CStr = c"precision mediump float; varying vec2 v;
+uniform sampler2D image; uniform sampler2D noise; uniform vec2 shade;
+void main() {
+  vec3 c = texture2D(image, vec2(v.x, 1.0 - v.y)).rgb;
+  vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
+  gl_FragColor = vec4(c + (n.b + n.a - 1.0) * shade.y / 255.0, shade.x);
 }";
 
 /// A rectangle in screen pixels, from the top left.
@@ -153,9 +171,13 @@ fn mesh(r: Rect) -> Vec<f32> {
     out
 }
 
+static TEXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// A texture on the GPU, deleted when dropped. It must not outlive the GL context.
 pub struct Texture {
     id: u32,
+    /// Which picture this is: unlike the GL name, which is reused, it is never given twice.
+    serial: u64,
     pub width: u32,
     pub height: u32,
     delete: unsafe extern "C" fn(c_int, *const u32),
@@ -197,7 +219,7 @@ fn between_pixels(rect: Rect) -> bool {
 }
 
 /// How the room is composed; see [`ROOM`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoomLook {
     /// This colour is mixed over the picture by `tint_amount`.
     pub tint: [f32; 3],
@@ -229,6 +251,13 @@ pub struct Renderer {
     program: u32,
     tint: c_int,
     room: RoomProgram,
+    compose: ComposeProgram,
+    /// The room's field and the inputs it was last worked out from: it is drawn again only when
+    /// they change.
+    field: Field,
+    field_key: std::cell::Cell<Option<RoomKey>>,
+    /// The noise the dither reads, on texture unit 1 for good.
+    _noise: Texture,
     tilt: TiltProgram,
     /// How the room's noise is laid, read once at start.
     dither: crate::dither::Mode,
@@ -242,7 +271,7 @@ impl Renderer {
     /// Needs a current GL context; it and every texture stay on this thread.
     pub fn new(gl: Gl) -> Result<Self, String> {
         // SAFETY: the caller made a context current; all pointers are live for their call.
-        let (program, tint, room, tilt) = unsafe {
+        let (program, tint, room, compose, tilt) = unsafe {
             let tilt_program = link(&gl, TILT)?;
             let tilt = TiltProgram {
                 id: tilt_program,
@@ -266,6 +295,16 @@ impl Renderer {
                 band_alpha: (gl.glGetUniformLocation)(room_program, c"band_k".as_ptr()),
                 dither: (gl.glGetUniformLocation)(room_program, c"dither".as_ptr()),
             };
+            let compose_program = link(&gl, COMPOSE)?;
+            let compose = ComposeProgram {
+                id: compose_program,
+                shade: (gl.glGetUniformLocation)(compose_program, c"shade".as_ptr()),
+            };
+            // Both programs read the noise from texture unit 1, bound below.
+            for id in [room_program, compose_program] {
+                (gl.glUseProgram)(id);
+                (gl.glUniform1i)((gl.glGetUniformLocation)(id, c"noise".as_ptr()), 1);
+            }
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
             (gl.glEnableVertexAttribArray)(0);
@@ -282,6 +321,7 @@ impl Renderer {
                 program,
                 (gl.glGetUniformLocation)(program, c"tint".as_ptr()),
                 room,
+                compose,
                 tilt,
             )
         };
@@ -293,6 +333,22 @@ impl Renderer {
                 data: vec![255; 4],
             },
         );
+        let noise = texture_with(
+            &gl,
+            crate::field::NOISE_SIDE as u32,
+            crate::field::NOISE_SIDE as u32,
+            crate::field::noise_bytes().as_ptr().cast(),
+            GL_NEAREST,
+            GL_REPEAT,
+        );
+        // SAFETY: plain GL state calls; the noise stays bound to unit 1, the rest to unit 0.
+        unsafe {
+            (gl.glActiveTexture)(GL_TEXTURE1);
+            (gl.glBindTexture)(GL_TEXTURE_2D, noise.id);
+            (gl.glActiveTexture)(GL_TEXTURE0);
+        }
+        let (field_width, field_height) = crate::field::Size::read().of(WIDTH, HEIGHT);
+        let field = Field::new(&gl, field_width, field_height)?;
         Ok(Self {
             gl,
             veil: std::cell::Cell::new(0.0),
@@ -301,6 +357,10 @@ impl Renderer {
             program,
             tint,
             room,
+            compose,
+            field,
+            field_key: std::cell::Cell::new(None),
+            _noise: noise,
             tilt,
             dither: crate::dither::Mode::read(),
             layers: crate::layers::Layers::read(),
@@ -421,7 +481,8 @@ impl Renderer {
         }
     }
 
-    /// Draws the room over the whole frame in one pass from `texture`.
+    /// Draws the room over the whole frame from `texture`: the field, worked out again only if
+    /// something it depends on changed, stretched by one quad.
     pub fn room(&self, texture: &Texture, look: RoomLook) {
         let (rect, alpha) = match self.block.get() {
             Some(block) => (
@@ -443,16 +504,52 @@ impl Renderer {
                 look.alpha,
             ),
         };
-        let corners = mesh(rect);
+        let key = RoomKey::new(texture.serial, look, self.veil.get());
+        if self.field_key.get() != Some(key) {
+            self.field_key.set(Some(key));
+            self.work_out_field(texture, key.look);
+        }
+        let corners = vertices(rect);
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
-        let [r, g, b] = look.tint;
         // SAFETY: `corners` lives until glDrawArrays has read it; the other program is put back.
         unsafe {
+            (self.gl.glUseProgram)(self.compose.id);
+            (self.gl.glBindTexture)(GL_TEXTURE_2D, self.field.texture.id);
+            (self.gl.glUniform2f)(self.compose.shade, alpha, self.dither.quad_levels());
+            let position: *const c_void = corners.as_ptr().cast();
+            let uv: *const c_void = corners[2..].as_ptr().cast();
+            (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
+            (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
+            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.glUseProgram)(self.program);
+        }
+    }
+
+    /// Draws the room's field into its texture: `look` is the key's, whole and opaque, with the
+    /// veil in its dim already.
+    fn work_out_field(&self, texture: &Texture, look: RoomLook) {
+        let corners = mesh(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: WIDTH as f32,
+            h: HEIGHT as f32,
+        });
+        let stride = 4 * std::mem::size_of::<f32>() as c_int;
+        let [r, g, b] = look.tint;
+        // SAFETY: `corners` lives until glDrawArrays has read it; the frame buffer, the viewport
+        // and the other program are put back.
+        unsafe {
+            (self.gl.glBindFramebuffer)(GL_FRAMEBUFFER, self.field.fbo);
+            (self.gl.glViewport)(
+                0,
+                0,
+                self.field.texture.width as c_int,
+                self.field.texture.height as c_int,
+            );
             (self.gl.glUseProgram)(self.room.id);
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
             (self.gl.glUniform4f)(self.room.mixc, r, g, b, look.tint_amount);
-            let dim = combined_dim(look.dim, self.veil.get());
-            (self.gl.glUniform3f)(self.room.shade, look.vignette, dim, alpha);
+            (self.gl.glUniform3f)(self.room.shade, look.vignette, look.dim, look.alpha);
             let [bx, by, bw, bh] = look.shadow_box;
             (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
             (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
@@ -474,8 +571,7 @@ impl Renderer {
             let [r, g, b] = lights.bands_high;
             (self.gl.glUniform3f)(self.room.band_high, r, g, b);
             (self.gl.glUniform1f)(self.room.band_alpha, lights.bands_alpha);
-            let (cell, levels) = self.dither.cell_and_levels();
-            (self.gl.glUniform2f)(self.room.dither, cell, levels);
+            (self.gl.glUniform1f)(self.room.dither, self.dither.field_levels());
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
@@ -487,6 +583,8 @@ impl Renderer {
                     ROW_VERTICES as c_int,
                 );
             }
+            (self.gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
+            (self.gl.glViewport)(0, 0, WIDTH as c_int, HEIGHT as c_int);
             (self.gl.glUseProgram)(self.program);
         }
     }
@@ -545,6 +643,87 @@ struct TiltProgram {
     half: c_int,
 }
 
+struct ComposeProgram {
+    id: u32,
+    shade: c_int,
+}
+
+/// What the room's field was worked out from: the picture and the look, opaque and with the veil
+/// in the dim (the alpha, the block and the veil's own changes outside the dim only touch the
+/// quad). Equal keys give the same field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RoomKey {
+    picture: u64,
+    look: RoomLook,
+}
+
+impl RoomKey {
+    fn new(picture: u64, look: RoomLook, veil: f32) -> Self {
+        Self {
+            picture,
+            look: RoomLook {
+                alpha: 1.0,
+                dim: combined_dim(look.dim, veil),
+                ..look
+            },
+        }
+    }
+}
+
+/// The room's field: a texture drawn into, and the frame buffer that draws into it.
+struct Field {
+    fbo: u32,
+    texture: Texture,
+    delete: unsafe extern "C" fn(c_int, *const u32),
+}
+
+impl Field {
+    /// Needs a current GL context.
+    fn new(gl: &Gl, width: u32, height: u32) -> Result<Self, String> {
+        let texture = texture_with(
+            gl,
+            width,
+            height,
+            std::ptr::null(),
+            GL_NEAREST,
+            GL_CLAMP_TO_EDGE,
+        );
+        let mut fbo = 0;
+        // SAFETY: plain GL calls on the context's thread; the texture lives as long as the field.
+        let status = unsafe {
+            (gl.glGenFramebuffers)(1, &mut fbo);
+            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, fbo);
+            (gl.glFramebufferTexture2D)(
+                GL_FRAMEBUFFER,
+                GL_COLOR_ATTACHMENT0,
+                GL_TEXTURE_2D,
+                texture.id,
+                0,
+            );
+            let status = (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER);
+            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
+            status
+        };
+        if status != GL_FRAMEBUFFER_COMPLETE {
+            return Err(format!(
+                "the room's field {width}x{height}: frame buffer status {status:#x}"
+            ));
+        }
+        Ok(Self {
+            fbo,
+            texture,
+            delete: gl.glDeleteFramebuffers,
+        })
+    }
+}
+
+impl Drop for Field {
+    fn drop(&mut self) {
+        // SAFETY: the id came from glGenFramebuffers on this thread.
+        unsafe { (self.delete)(1, &self.fbo) }
+    }
+}
+
 struct RoomProgram {
     id: u32,
     mixc: c_int,
@@ -595,17 +774,37 @@ fn upload(gl: &Gl, image: &Rgba) -> Texture {
         image.data.len(),
         image.width as usize * image.height as usize * 4
     );
+    // Sizes are not powers of two: ES 2 then needs clamping and no mipmaps.
+    texture_with(
+        gl,
+        image.width,
+        image.height,
+        image.data.as_ptr().cast(),
+        GL_LINEAR,
+        GL_CLAMP_TO_EDGE,
+    )
+}
+
+/// A texture of RGBA bytes read from `data` (null leaves it unwritten, to be drawn into), with
+/// `filter` for both magnifying and minifying and `wrap` on both axes.
+fn texture_with(
+    gl: &Gl,
+    width: u32,
+    height: u32,
+    data: *const c_void,
+    filter: c_int,
+    wrap: c_int,
+) -> Texture {
     let mut id = 0;
-    // SAFETY: the assert above guarantees GL reads inside `image.data`.
+    // SAFETY: the callers pass null or `width * height * 4` bytes that live through the call.
     unsafe {
         (gl.glGenTextures)(1, &mut id);
         (gl.glBindTexture)(GL_TEXTURE_2D, id);
-        // Sizes are not powers of two: ES 2 then needs clamping and no mipmaps.
         for (name, value) in [
-            (GL_TEXTURE_MIN_FILTER, GL_LINEAR),
-            (GL_TEXTURE_MAG_FILTER, GL_LINEAR),
-            (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE),
-            (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
+            (GL_TEXTURE_MIN_FILTER, filter),
+            (GL_TEXTURE_MAG_FILTER, filter),
+            (GL_TEXTURE_WRAP_S, wrap),
+            (GL_TEXTURE_WRAP_T, wrap),
         ] {
             (gl.glTexParameteri)(GL_TEXTURE_2D, name, value);
         }
@@ -613,18 +812,19 @@ fn upload(gl: &Gl, image: &Rgba) -> Texture {
             GL_TEXTURE_2D,
             0,
             GL_RGBA as c_int,
-            image.width as c_int,
-            image.height as c_int,
+            width as c_int,
+            height as c_int,
             0,
             GL_RGBA,
             GL_UNSIGNED_BYTE,
-            image.data.as_ptr().cast(),
+            data,
         );
     }
     Texture {
         id,
-        width: image.width,
-        height: image.height,
+        serial: TEXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        width,
+        height,
         delete: gl.glDeleteTextures,
     }
 }
@@ -676,6 +876,69 @@ mod tests {
     }
 
     use super::*;
+
+    fn look() -> RoomLook {
+        RoomLook {
+            tint: [0.2, 0.3, 0.4],
+            tint_amount: 0.5,
+            vignette: 1.0,
+            dim: 0.25,
+            alpha: 1.0,
+            shadow: 0.5,
+            shadow_box: [0.3, 0.3, 0.4, 0.4],
+            lights: crate::stage::Lights::OFF,
+        }
+    }
+
+    #[test]
+    fn the_field_is_worked_out_again_only_when_what_it_is_made_of_changed() {
+        let key = |serial, look, veil| Some(RoomKey::new(serial, look, veil));
+        let base = key(7, look(), 0.0);
+        assert_eq!(base, key(7, look(), 0.0), "the same inputs");
+        // The quad's own inputs do not touch it: the alpha, and the veil where the dim is the same.
+        let faded = RoomLook {
+            alpha: 0.4,
+            ..look()
+        };
+        assert_eq!(base, key(7, faded, 0.0), "the alpha is the quad's");
+        let veiled = RoomLook { dim: 0.0, ..look() };
+        assert_eq!(key(7, veiled, 0.25), base, "a veil is a dim");
+        // Everything else does.
+        assert_ne!(base, key(8, look(), 0.0), "another picture");
+        assert_ne!(base, key(7, look(), 0.1), "a veil");
+        assert_ne!(
+            base,
+            key(
+                7,
+                RoomLook {
+                    vignette: 0.0,
+                    ..look()
+                },
+                0.0
+            )
+        );
+        assert_ne!(
+            base,
+            key(
+                7,
+                RoomLook {
+                    shadow: 0.6,
+                    ..look()
+                },
+                0.0
+            )
+        );
+        let mut lights = crate::stage::Lights::OFF;
+        lights.bands[3] = 0.1;
+        assert_ne!(base, key(7, RoomLook { lights, ..look() }, 0.0), "a band");
+        let mut lights = crate::stage::Lights::OFF;
+        lights.light[0] = 1.0;
+        assert_ne!(
+            base,
+            key(7, RoomLook { lights, ..look() }, 0.0),
+            "the light"
+        );
+    }
 
     #[test]
     fn two_dims_leave_what_the_two_leave() {
