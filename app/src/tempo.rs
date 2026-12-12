@@ -117,6 +117,11 @@ impl Tempo {
         Some((phase, self.gain * (1.0 - others.clamp(0.0, 1.0))))
     }
 
+    /// The beat period in ms.
+    pub fn period_ms(&self) -> f32 {
+        self.period * 1000.0
+    }
+
     /// The gain of the locked pulse alone (what the onset accents give way for).
     pub fn locked_gain(&self) -> f32 {
         self.gain
