@@ -3,6 +3,11 @@
 //! floor), peak picking and a refractory period, so at most four a second. Pure: it takes samples
 //! and reports where in the stream each onset is; the caller dates it.
 
+// The tempo of the music, from the flux this detector computes: a module of its own file, declared
+// here so that every crate that includes this file gets it too.
+#[path = "tempo.rs"]
+pub mod tempo;
+
 /// The window and the hop, in samples at 48 kHz.
 const WINDOW: usize = 1024;
 const HOP: usize = 512;
@@ -47,6 +52,8 @@ pub struct Detector {
     fluxes: Vec<(u64, f32, [f32; 3])>,
     last_fired: Option<u64>,
     refractory: u64,
+    /// The flux of the hops the last `push` completed: `(centre sample, sum over the bands)`.
+    pub last_flux: Vec<(u64, f32)>,
     window: Vec<f32>,
     twiddle: Vec<(f32, f32)>,
 }
@@ -77,6 +84,7 @@ impl Detector {
             fluxes: Vec::new(),
             last_fired: None,
             refractory: REFRACTORY,
+            last_flux: Vec::new(),
             window: (0..WINDOW)
                 .map(|i| 0.5 - 0.5 * (tau * i as f32 / WINDOW as f32).cos())
                 .collect(),
@@ -100,6 +108,7 @@ impl Detector {
     /// is reported one hop after its peak, once the next window shows the flux falling.
     pub fn push(&mut self, mono: &[f32]) -> Vec<Onset> {
         self.pending.extend_from_slice(mono);
+        self.last_flux.clear();
         let mut found = Vec::new();
         while self.pending.len() >= WINDOW {
             let magnitudes = self.magnitudes();
@@ -107,6 +116,7 @@ impl Detector {
             let flux = self.flux(&magnitudes);
             self.previous = Some(magnitudes);
             self.fluxes.push((centre, flux.iter().sum(), flux));
+            self.last_flux.push((centre, flux.iter().sum()));
             if self.fluxes.len() > HISTORY + 3 {
                 self.fluxes.remove(0);
             }
@@ -221,6 +231,11 @@ pub const LEAD: Duration = Duration::from_millis(500);
 /// Below this loudness (the 0 to 1 scale of `VisualLevels::level`) nothing is reported.
 pub const LEVEL_FLOOR: f32 = 0.08;
 
+/// A value 0 to 1 in thousandths.
+fn thousandths_of(value: f32) -> u16 {
+    (value.clamp(0.0, 1.0) * 1000.0).round() as u16
+}
+
 /// An onset dated for the clients: when it is heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timed {
@@ -242,6 +257,22 @@ pub struct Tap {
     detector: Detector,
     /// Mono samples fed so far.
     fed: u64,
+    tempo: tempo::Tempo,
+    /// The newest estimate of `tempo` that `take_pulse` has not handed out yet, with the stream
+    /// sample of the hop it came with.
+    pulse: Option<(u64, tempo::Estimate)>,
+}
+
+/// The music's pulse dated for the clients: `at` is when the hop it was estimated on is heard and
+/// `beat_at` when the next beat is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimedPulse {
+    pub at: Instant,
+    pub beat_at: Instant,
+    pub period_ms: u32,
+    /// In thousandths (0 to 1000).
+    pub confidence: u16,
+    pub locked: bool,
 }
 
 impl Default for Tap {
@@ -255,6 +286,8 @@ impl Tap {
         Self {
             detector: Detector::new(),
             fed: 0,
+            tempo: tempo::Tempo::new(),
+            pulse: None,
         }
     }
 
@@ -265,6 +298,11 @@ impl Tap {
         let mono: Vec<f32> = pcm.as_chunks::<4>().0.iter().map(mono_sample).collect();
         self.fed += mono.len() as u64;
         let found = self.detector.push(&mono);
+        for &(centre, flux) in &self.detector.last_flux {
+            if let Some(estimate) = self.tempo.push(centre, flux) {
+                self.pulse = Some((centre, estimate));
+            }
+        }
         if level < LEVEL_FLOOR {
             return Vec::new();
         }
@@ -279,6 +317,32 @@ impl Tap {
                 }
             })
             .collect()
+    }
+
+    /// The newest pulse estimate since the last call, dated like the onsets, or none when the
+    /// stream is below the loudness floor or the estimator has nothing new.
+    pub fn take_pulse(&mut self, level: f32, now: Instant) -> Option<TimedPulse> {
+        let (centre, estimate) = self.pulse.take()?;
+        if level < LEVEL_FLOOR || estimate.next_beat == 0 {
+            return None;
+        }
+        let heard = |sample: u64| {
+            let offset = (sample as f64 - self.fed as f64) / 48_000.0;
+            let base = now + LEAD;
+            if offset >= 0.0 {
+                base + Duration::from_secs_f64(offset)
+            } else {
+                base.checked_sub(Duration::from_secs_f64(-offset))
+                    .unwrap_or(now)
+            }
+        };
+        Some(TimedPulse {
+            at: heard(centre),
+            beat_at: heard(estimate.next_beat),
+            period_ms: (estimate.period * 1000.0).round() as u32,
+            confidence: thousandths_of(estimate.confidence),
+            locked: estimate.locked,
+        })
     }
 
     /// The stream restarts (a flush): nothing of the old audio carries over.
@@ -650,11 +714,22 @@ mod tests {
             .unwrap_or(REFRACTORY);
         let mut detector = Detector::new().with_refractory(refractory);
         let flux = std::env::var("TAKT_DUMP_FLUX").is_ok();
+        let mut tempo = tempo::Tempo::new();
         // One hop at a time, so that each push adds at most one flux value.
         for chunk in mono.chunks(if flux { HOP } else { 4_800 }) {
             let seen = detector.fluxes.last().map(|f| f.0);
             for o in detector.push(chunk) {
                 println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
+            }
+            if std::env::var("TAKT_DUMP_PULSE").is_ok() {
+                for &(centre, flux) in &detector.last_flux {
+                    if let Some(e) = tempo.push(centre, flux) {
+                        println!(
+                            "PULSE {centre} {} {:.4} {:.3} {}",
+                            e.next_beat, e.period, e.confidence, e.locked
+                        );
+                    }
+                }
             }
             if let Some((at, _, bands)) = detector.fluxes.last().filter(|f| Some(f.0) != seen) {
                 if flux {
@@ -717,6 +792,53 @@ mod tests {
         assert_eq!(mono(16_384, -16_384), 0.0, "opposite channels cancel");
         assert_eq!(mono(-32_768, 0), -0.5);
         assert_eq!(mono(32_767, 32_767), 65_534.0 / 65_536.0);
+    }
+
+    /// A 120 BPM click track (a click every 0.5 s from 0.3 s) through the tap in 100 ms chunks.
+    fn click_pulses(secs: usize, level: f32) -> (Instant, Vec<TimedPulse>) {
+        let at: Vec<usize> = (0..secs * 2).map(|k| 14_400 + k * RATE / 2).collect();
+        let samples = clicks(RATE * secs, &at, 0.8);
+        let start = Instant::now();
+        let mut tap = Tap::new();
+        let mut out = Vec::new();
+        for (i, chunk) in samples.chunks(4_800).enumerate() {
+            let now = start + Duration::from_millis(100 * (i as u64 + 1));
+            tap.feed(&stereo(chunk), level, now);
+            out.extend(tap.take_pulse(level, now));
+        }
+        (start, out)
+    }
+
+    #[test]
+    fn a_click_track_gives_a_locked_pulse_dated_to_the_clicks_heard() {
+        let (start, pulses) = click_pulses(30, 0.5);
+        assert!(pulses.len() > 50, "{}", pulses.len());
+        let last = pulses.last().unwrap();
+        assert!(last.locked && last.confidence > 800, "{last:?}");
+        assert!((last.period_ms as i32 - 500).abs() < 15, "{last:?}");
+        // A click at 0.3 s + k * 0.5 s of the audio is heard LEAD later than it was handed over
+        // (the chunk's own end is its hand-over time); the predicted beat must sit on one.
+        let heard = last.beat_at.duration_since(start).as_secs_f32() - LEAD.as_secs_f32();
+        let off = (heard - 0.3).rem_euclid(0.5);
+        let off = if off > 0.25 { off - 0.5 } else { off };
+        assert!(off.abs() < 0.06, "off by {off} s");
+        assert!(last.at > start, "dated into the heard stream");
+    }
+
+    #[test]
+    fn a_quiet_stream_gives_no_pulse() {
+        let (_, pulses) = click_pulses(15, 0.05);
+        assert!(pulses.is_empty());
+    }
+
+    #[test]
+    fn a_reset_forgets_the_pulse_too() {
+        let (_, pulses) = click_pulses(15, 0.5);
+        assert!(!pulses.is_empty());
+        let mut tap = Tap::new();
+        tap.feed(&stereo(&vec![0.3; 3_000]), 0.5, Instant::now());
+        tap.reset();
+        assert!(tap.take_pulse(0.5, Instant::now()).is_none());
     }
 
     #[test]
