@@ -235,6 +235,11 @@ impl Queue {
         }
     }
 
+    /// Drops the frames still to come; the stream layout stays.
+    pub fn flush(&mut self) {
+        self.frames.clear();
+    }
+
     /// A new connection: nothing from the old one is valid.
     pub fn reset(&mut self) {
         self.frames.clear();
@@ -392,6 +397,18 @@ mod tests {
         assert!(due[0].at < due[1].at);
         assert_eq!(queue.len(), 1, "the one at 500 waits");
         assert_eq!(queue.take_due(at(t0, 500)).len(), 1);
+    }
+
+    #[test]
+    fn a_flush_drops_the_frames_to_come_and_keeps_the_stream() {
+        let t0 = Instant::now();
+        let mut queue = Queue::default();
+        let json = r#"{"stream":{"beat":true,"downbeats":false,"loudness":false,"f_peak":false,"peak":false,"spectrum":0},"beats":[{"in_ms":500,"downbeat":false}]}"#;
+        queue.apply(Batch::parse(json, t0).unwrap());
+        assert_eq!(queue.len(), 1);
+        queue.flush();
+        assert_eq!(queue.len(), 0);
+        assert!(queue.stream().is_some_and(|s| s.beat), "the layout stays");
     }
 
     #[test]
