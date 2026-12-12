@@ -22,6 +22,13 @@ const TYPES = {
   peaks: "peak",
 };
 
+// The largest of `values` and `floor`; Math.max(...values) overflows the stack on a long recording.
+function maxOf(values, floor) {
+  let best = floor;
+  for (const v of values) if (v > best) best = v;
+  return best;
+}
+
 // The milliseconds of the sink clock at which byte `b` of the PCM is handed to the player.
 function byteTime(chunks, b) {
   for (let i = 0; i < chunks.length; i++) {
@@ -42,7 +49,7 @@ function onsets(pcm, chunks) {
     }
     rms.push(Math.sqrt(sum / WINDOW));
   }
-  const peak = Math.max(0, ...rms);
+  const peak = maxOf(rms, 0);
   const out = [];
   let last = -100;
   for (let w = 20; w < n; w++) {
@@ -155,9 +162,9 @@ function analyze({ events, chunks, pcm }) {
       if (best !== null && Math.abs(b - best) <= SYNC_MS) deltas.push(b - best);
     }
     deltas.sort((a, b) => a - b);
-    const lastOnset = hits.length ? Math.max(...hits) : null;
+    const lastOnset = hits.length ? maxOf(hits, -Infinity) : null;
     const loud = track.loud.filter(([, level]) => level >= FLOOR).map(([t]) => t);
-    const lastLoud = loud.length ? Math.max(...loud) : null;
+    const lastLoud = loud.length ? maxOf(loud, -Infinity) : null;
     return {
       beats: beats.length,
       onsets: hits.length,
@@ -232,4 +239,4 @@ if (require.main === module) {
   console.log(table(analyze({ events, chunks, pcm })));
 }
 
-module.exports = { analyze, table };
+module.exports = { analyze, table, maxOf };
