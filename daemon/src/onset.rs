@@ -826,6 +826,23 @@ mod tests {
     }
 
     #[test]
+    fn the_floor_itself_still_gives_a_pulse() {
+        let (_, pulses) = click_pulses(15, LEVEL_FLOOR);
+        assert!(!pulses.is_empty());
+    }
+
+    #[test]
+    fn thousandths_are_rounded_and_held_between_0_and_1() {
+        assert_eq!(thousandths_of(0.0), 0);
+        assert_eq!(thousandths_of(0.5), 500);
+        assert_eq!(thousandths_of(0.1234), 123);
+        assert_eq!(thousandths_of(0.1236), 124);
+        assert_eq!(thousandths_of(1.0), 1000);
+        assert_eq!(thousandths_of(7.0), 1000);
+        assert_eq!(thousandths_of(-3.0), 0);
+    }
+
+    #[test]
     fn a_quiet_stream_gives_no_pulse() {
         let (_, pulses) = click_pulses(15, 0.05);
         assert!(pulses.is_empty());

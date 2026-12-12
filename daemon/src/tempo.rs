@@ -281,6 +281,16 @@ fn centre_of(curve: &VecDeque<(u64, f32)>) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn smoothstep_eases_between_its_edges() {
+        assert_eq!(smoothstep(2.0, 6.0, 1.0), 0.0);
+        assert_eq!(smoothstep(2.0, 6.0, 9.0), 1.0);
+        assert_eq!(smoothstep(2.0, 6.0, 4.0), 0.5);
+        assert!((smoothstep(2.0, 6.0, 3.0) - 0.156_25).abs() < 1e-6);
+        assert!((smoothstep(2.0, 6.0, 5.0) - 0.843_75).abs() < 1e-6);
+        assert!((smoothstep(30.0, 70.0, 40.0) - 0.156_25).abs() < 1e-6);
+    }
+
     /// A deterministic pseudo-random value in 0..1.
     fn noise(state: &mut u32) -> f32 {
         *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
