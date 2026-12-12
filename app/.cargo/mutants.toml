@@ -28,9 +28,9 @@ exclude_re = [
   # context; what decides whether they run at all (`Label::stale`) is tested on its own.
   '^src/label\.rs:\d+:\d+: .*Label::set',
   # `target > value` against `>=`: they differ only when the two are equal, where the step is zero.
-  '^src/react\.rs:77:29: replace > with >= in Follow::step',
+  '^src/react\.rs:\d+:29: replace > with >= in Follow::step',
   # The pieces of the nod curve meet at their borders (0 at -120 ms, -0.28 at -50 ms, 1 at 35 ms), and
   # `smooth` clamps below zero, so `<` against `<=` or `==` gives the same value everywhere.
-  '^src/react\.rs:32[468]:11: replace < with (<=|==) in nod_at',
-  '^src/react\.rs:32[68]:18: replace < with <= in nod_at',
+  '^src/react\.rs:\d+:11: replace < with (<=|==) in nod_at',
+  '^src/react\.rs:\d+:18: replace < with <= in nod_at',
 ]
