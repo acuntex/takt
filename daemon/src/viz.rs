@@ -976,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pulse_in_the_past_is_not_sent_and_a_batch_without_one_has_no_pulse_key() {
+    fn a_batch_without_a_pulse_has_no_pulse_key() {
         let (mut queue, now) = (VizQueue::new(256), Instant::now());
         let mut cursor = queue.cursor();
         queue.ingest(at(now, 100), beat());
