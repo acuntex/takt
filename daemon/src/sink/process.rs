@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -50,7 +50,9 @@ use tokio::sync::{watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use super::bridge::Bridge;
+use crate::onset::Tap;
 use crate::visual::{AudioAnalyzer, SharedAudioVisual};
+use crate::viz::Data;
 
 /// Default decoder binary. The TV has `gst-launch-1.0`; the brief's `gst-launch` is
 /// shorthand.
@@ -568,6 +570,8 @@ async fn pump_bridge_to_player(
     }
 
     let mut analyzer = AudioAnalyzer::default();
+    let viz = visual.as_ref().and_then(|visual| visual.read().ok()?.viz());
+    let mut tap = Tap::new();
     let mut buf = vec![0u8; PLAYER_WRITE_BUF];
     // Underrun bookkeeping: `delivered` says audio reached the player since the bridge last
     // went empty, so a single idle period counts once instead of once per loop iteration.
@@ -586,6 +590,7 @@ async fn pump_bridge_to_player(
                 // result of that flush, not an underrun.
                 epoch = io.epoch;
                 delivered = false;
+                tap.reset();
             }
             if io.flushing {
                 flush_notified.as_mut().enable();
@@ -625,6 +630,22 @@ async fn pump_bridge_to_player(
             let levels = analyzer.analyze(&buf[..n]);
             if let Ok(mut visual) = visual.write() {
                 visual.update(levels);
+            }
+            if let Some(viz) = &viz {
+                let found = tap.feed(&buf[..n], levels.level, Instant::now());
+                if !found.is_empty() {
+                    if let Ok(mut queue) = viz.write() {
+                        for onset in found {
+                            queue.ingest(
+                                onset.at,
+                                Data::Onset {
+                                    strength: (onset.strength * 1000.0).round() as u16,
+                                    band: onset.band,
+                                },
+                            );
+                        }
+                    }
+                }
             }
         }
 

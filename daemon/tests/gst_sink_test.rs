@@ -9,8 +9,12 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/onset.rs"]
+mod onset;
 #[path = "../src/sink/mod.rs"]
 mod sink;
+#[path = "../src/viz.rs"]
+mod viz;
 
 #[path = "../src/visual.rs"]
 mod visual;

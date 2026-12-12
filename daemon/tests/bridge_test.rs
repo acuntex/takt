@@ -4,9 +4,13 @@
 //! instead of adding a library target just for tests. The buffer is pure (no I/O, no
 //! async runtime), so every case runs synchronously.
 
+#[path = "../src/onset.rs"]
+mod onset;
 #[allow(dead_code)]
 #[path = "../src/sink/mod.rs"]
 mod sink;
+#[path = "../src/viz.rs"]
+mod viz;
 
 #[allow(dead_code)]
 #[path = "../src/visual.rs"]
