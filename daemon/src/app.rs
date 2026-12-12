@@ -475,10 +475,21 @@ impl App {
                         url.as_deref()
                     )
                 );
+                let new_url = url.is_some() && state.artwork_url != url;
                 state.title = none_if_empty(title);
                 state.artist = none_if_empty(artist);
                 state.album = none_if_empty(album);
                 state.artwork_url = url;
+                if new_url {
+                    // The cover that came before this metadata is its cover; without one the
+                    // metadata waits for the next image.
+                    state.artwork_bound_revision = state.artwork_pending;
+                    state.artwork_awaited = state.artwork_pending == 0;
+                    state.artwork_pending = 0;
+                } else if state.artwork_url.is_none() {
+                    state.artwork_bound_revision = 0;
+                    state.artwork_awaited = false;
+                }
                 state.progress_ms = progress_ms;
                 state.duration_ms = duration_ms;
                 // MA's metadata role reports the speed in per mille; the UI interpolates with it.
@@ -512,6 +523,12 @@ impl App {
                     0 => {
                         state.artwork = image.map(Arc::new);
                         state.artwork_revision = state.artwork_revision.wrapping_add(1);
+                        if state.artwork_awaited {
+                            state.artwork_bound_revision = state.artwork_revision;
+                            state.artwork_awaited = false;
+                        } else {
+                            state.artwork_pending = state.artwork_revision;
+                        }
                     }
                     1 => {
                         state.artist_artwork = image.map(Arc::new);
