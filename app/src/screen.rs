@@ -85,8 +85,9 @@ struct Key {
 
 pub struct Screen {
     online: bool,
-    /// The beats and levels the daemon announced, waiting for their moment (step 7b reads them).
+    /// The beats and levels the daemon announced, waiting for their moment.
     viz: crate::viz::Queue,
+    react: crate::react::Engine,
     status_seq: u64,
     status: Option<Status>,
     /// When `status` arrived, for the position between two statuses.
@@ -114,6 +115,7 @@ impl Screen {
         Self {
             online: false,
             viz: crate::viz::Queue::default(),
+            react: crate::react::Engine::new(crate::react::Intensity::Subtle, Instant::now()),
             status_seq: 0,
             status: None,
             at: Instant::now(),
@@ -154,6 +156,13 @@ impl Screen {
             _ => {}
         }
         self.refresh(now);
+    }
+
+    /// What the music makes of the screen at `now`. `moving` is true while the layout moves the
+    /// cover (a track change), when the nod gives way.
+    pub fn react(&mut self, now: Instant, playing: bool, moving: bool) -> crate::react::Reaction {
+        self.react.push(self.viz.take_due(now + crate::react::LEAD));
+        self.react.step(now, playing, moving)
     }
 
     /// Time passing: the flicker guard of a lost link runs out without any event.
@@ -802,5 +811,37 @@ mod tests {
         });
         feed(&mut screen, s, now);
         assert_ne!(screen.view(now).palette, brand);
+    }
+
+    #[test]
+    fn announced_beats_reach_the_cover_and_a_lost_link_forgets_them() {
+        let now = Instant::now();
+        let after = |ms: u64| now + Duration::from_millis(ms);
+        let beat_at = |ms: u64| {
+            let json = format!(r#"{{"beats":[{{"in_ms":{ms},"downbeat":false}}]}}"#);
+            Event::Viz(Box::new(crate::viz::Batch::parse(&json, now).expect("viz")))
+        };
+        let mut screen = Screen::new();
+        screen.apply(beat_at(400), now);
+        assert!(
+            screen.react(after(0), true, false).nod.abs() < 0.01,
+            "not yet"
+        );
+        assert!(
+            screen.react(after(360), true, false).nod < 0.0,
+            "the dip before it"
+        );
+        assert!(
+            screen.react(after(435), true, false).nod > 0.3,
+            "the pop after it"
+        );
+
+        let mut screen = Screen::new();
+        screen.apply(beat_at(400), now);
+        screen.apply(Event::Offline, now);
+        assert!(
+            screen.react(after(435), true, false).nod.abs() < 0.01,
+            "forgotten"
+        );
     }
 }

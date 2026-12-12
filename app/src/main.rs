@@ -16,7 +16,6 @@ mod label;
 mod motion;
 mod palette;
 mod pixels;
-#[cfg_attr(not(test), expect(dead_code, reason = "drawn by the next piece"))]
 mod react;
 mod scene;
 mod screen;
@@ -341,6 +340,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
         stage.advance(started);
+        let reaction = screen.react(started, view.playing, stage.in_transition());
 
         if let Some(path) = &shot {
             // A screenshot waits for what the daemon has to say, but not forever; with
@@ -459,9 +459,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &renderer,
                 &idle,
                 &view,
-                1.0 - dock_amount,
-                behind,
+                (1.0 - dock_amount, behind),
                 at,
+                &react::Reaction::REST,
             );
             draw_settings(
                 &mut settings_art,
@@ -513,9 +513,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             &renderer,
             &idle,
             &view,
-            1.0 - dock_amount,
-            behind,
+            (1.0 - dock_amount, behind),
             started,
+            &reaction,
         );
         draw_dock(
             &mut dock_art,
@@ -564,15 +564,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
 }
 
 /// The scene with the idle look: the cover and text block shrunk and hopping, the progress line
-/// gone, and the screen dimmed to at least the idle level.
+/// gone, and the screen dimmed to at least the idle level. `(line, behind)` are how visible the
+/// progress line is and how far the Settings panel sits in front.
 fn draw_scene(
     stage: &Stage,
     renderer: &draw::Renderer,
     idle: &idle::Idle,
     view: &screen::View,
-    line: f32,
-    behind: f32,
+    (line, behind): (f32, f32),
     now: Instant,
+    react: &react::Reaction,
 ) {
     let look = idle.look(now, view.playing);
     let block = (look != idle::Look::REST)
@@ -591,7 +592,14 @@ fn draw_scene(
                 alpha: 1.0 - 0.78 * behind,
             })
         });
-    stage.draw(renderer, view.progress, line * look.chrome, now, block);
+    stage.draw(
+        renderer,
+        view.progress,
+        line * look.chrome,
+        now,
+        block,
+        react,
+    );
     let overlay = look.overlay(stage.level(now).dim);
     if overlay > 0.0 {
         let full = draw::Rect {

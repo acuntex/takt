@@ -10,6 +10,7 @@ use std::time::Instant;
 use crate::draw::{Block, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::motion::{self, Kind, Pose, Shown};
 use crate::palette::mix;
+use crate::react::Reaction;
 use crate::screen::{Cover, Empty, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
@@ -43,6 +44,10 @@ const WORD_FADE_MS: f32 = 200.0;
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
 const DANGER: [u8; 3] = [232, 84, 75];
+/// The beat lamp's diameter.
+const LAMP: u32 = 14;
+/// How far the cover grows at the peak of a beat's nod (and shrinks in its dip, by a quarter of it).
+const NOD_SCALE: f32 = 0.035;
 const ROOM_TINT: f32 = 0.52;
 const GAP: f32 = 22.0;
 const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
@@ -99,6 +104,8 @@ pub struct Scene {
     /// The state glyph: a triangle texture for playing, `None` for the two bars of paused.
     glyph: Option<Part>,
     glyph_at: Rect,
+    /// The beat lamp after the state word: a small disc that lights with the beats.
+    lamp: Option<Part>,
     acc: [u8; 3],
     track: bool,
 }
@@ -135,6 +142,7 @@ impl Scene {
                 w: 0.0,
                 h: 0.0,
             },
+            lamp: None,
             acc: clear,
             track: false,
         }
@@ -425,6 +433,21 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
+            if !self.offline && !self.paused {
+                let mut lamp = shapes::disc(LAMP);
+                for pixel in lamp.data.as_chunks_mut::<4>().0 {
+                    pixel[..3].copy_from_slice(&p.acc);
+                }
+                self.lamp = Some(Part {
+                    texture: renderer.upload(&lamp),
+                    rect: Rect {
+                        x: rect.x + rect.w + 20.0,
+                        y: rect.y + (rect.h - LAMP as f32) / 2.0,
+                        w: LAMP as f32,
+                        h: LAMP as f32,
+                    },
+                });
+            }
             self.texts.push((0, Part { texture, rect }));
             if self.offline {
                 let mut dot = shapes::disc(18);
@@ -565,6 +588,16 @@ impl Scene {
                 },
                 [r, g, b, pose.alpha],
             );
+        }
+    }
+
+    /// The beat lamp: dim while beats arrive, lit on each. `strength` is how sure the engine is that
+    /// beats arrive, `pulse` the nod of the beat (0 at rest).
+    pub fn lamp(&self, renderer: &Renderer, strength: f32, pulse: f32) {
+        let Some(lamp) = &self.lamp else { return };
+        let alpha = strength * (0.35 + 0.65 * pulse.clamp(0.0, 1.0));
+        if alpha > 0.0 {
+            renderer.draw(&lamp.texture, lamp.rect, [1.0, 1.0, 1.0, alpha]);
         }
     }
 
@@ -827,6 +860,7 @@ impl Stage {
         line: f32,
         now: Instant,
         block: Option<Block>,
+        react: &Reaction,
     ) {
         let Some(entry) = &self.shown else { return };
         let ms = Self::elapsed(entry, now);
@@ -900,7 +934,11 @@ impl Stage {
                 scene.room(renderer, 1.0, true, level);
                 renderer.set_block(block);
                 scene.shadow(renderer, level);
-                scene.cover(renderer, Pose::REST, level);
+                let nod = Pose {
+                    scale: 1.0 + NOD_SCALE * react.nod,
+                    ..Pose::REST
+                };
+                scene.cover(renderer, nod, level);
                 match &self.word {
                     Some((old, fade)) => {
                         let f = fade.value(now);
@@ -917,6 +955,7 @@ impl Stage {
                     }
                     None => scene.texts(renderer, &rest),
                 }
+                scene.lamp(renderer, react.lamp, react.nod);
             }
         }
         renderer.set_block(None);

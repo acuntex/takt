@@ -19,6 +19,10 @@ pub const BANDS: usize = 16;
 
 /// The setting: how much the screen reacts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Off and Lively come with the setting row")
+)]
 pub enum Intensity {
     Off,
     Subtle,
@@ -56,6 +60,22 @@ pub struct Reaction {
     pub lamp: f32,
 }
 
+impl Reaction {
+    /// Nothing reacts: a still frame, or a screen with no music.
+    pub const REST: Reaction = Reaction {
+        nod: 0.0,
+        ring: 0.0,
+        glow: 0.0,
+        mids: 0.0,
+        treble: 0.0,
+        loudness: 0.0,
+        bands: [0.0; BANDS],
+        light_pos: 0.0,
+        light_level: 0.0,
+        lamp: 0.0,
+    };
+}
+
 /// A value that follows its target, quicker one way than the other.
 #[derive(Clone, Copy)]
 struct Follow {
@@ -90,6 +110,10 @@ struct Beat {
     fired: bool,
 }
 
+/// A type that has sent nothing for this long is at rest: its target goes to zero.
+const STALE: Duration = Duration::from_millis(300);
+/// A frame that comes late counts as at most this long, so a stall does not jump a value.
+const MAX_DT: f32 = 0.1;
 const RING_APART: Duration = Duration::from_millis(250);
 /// A beat that has not been seen for this long no longer counts as "beats arrive".
 const BEATLESS: Duration = Duration::from_millis(1500);
@@ -105,6 +129,9 @@ pub struct Engine {
     loud_to: f32,
     bins_to: [f32; BANDS],
     light_to: (f32, f32),
+    /// When each type was last heard: loudness, spectrum, f_peak.
+    heard: [Option<Instant>; 3],
+    stale: Duration,
     loudness: Follow,
     bands: [Follow; BANDS],
     glow: Follow,
@@ -129,6 +156,8 @@ impl Engine {
             loud_to: 0.0,
             bins_to: [0.0; BANDS],
             light_to: (0.0, 0.0),
+            heard: [None; 3],
+            stale: STALE,
             loudness: Follow::new(1200.0, 1800.0),
             bands: [Follow::new(60.0, 400.0); BANDS],
             glow: Follow::new(40.0, 300.0),
@@ -144,6 +173,7 @@ impl Engine {
     }
 
     /// A change of the setting glides over 600 ms.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the setting row calls it"))]
     pub fn set_intensity(&mut self, intensity: Intensity, now: Instant) {
         self.intensity = intensity;
         self.gain.set(now, intensity.gain(), 600.0, Curve::InOut);
@@ -168,12 +198,16 @@ impl Engine {
     /// its own release. `moving` is true while the cover is moved by the layout (a track change,
     /// the dock, a panel): the nod gives way to it and comes back after.
     pub fn step(&mut self, now: Instant, playing: bool, moving: bool) -> Reaction {
-        let dt = now.saturating_duration_since(self.last).as_secs_f32();
+        let dt = now
+            .saturating_duration_since(self.last)
+            .as_secs_f32()
+            .min(MAX_DT);
         self.last = now;
         if !playing {
             self.rest(now);
         }
         self.apply_due(now);
+        self.let_stale_go(now);
         self.fire_beats(now);
         self.beats
             .retain(|beat| ms_since(now, beat.at) < NOD_OVER_MS);
@@ -254,8 +288,12 @@ impl Engine {
         let due = self.pending.partition_point(|frame| frame.at <= now);
         for frame in self.pending.drain(..due) {
             match frame.data {
-                Data::Loudness(level) => self.loud_to = f32::from(level) / 65535.0,
+                Data::Loudness(level) => {
+                    self.loud_to = f32::from(level) / 65535.0;
+                    self.heard[0] = Some(frame.at);
+                }
                 Data::Spectrum(bins) => {
+                    self.heard[1] = Some(frame.at);
                     for (i, to) in self.bins_to.iter_mut().enumerate() {
                         *to = bins
                             .get(i * bins.len() / BANDS)
@@ -263,6 +301,7 @@ impl Engine {
                     }
                 }
                 Data::FPeak { hz, amp } => {
+                    self.heard[2] = Some(frame.at);
                     if hz > 0 {
                         self.light_to.0 = log_position(hz);
                     }
@@ -275,6 +314,22 @@ impl Engine {
                 // Onsets are not used yet; the beats carry the hits.
                 Data::Peak(_) | Data::Beat { .. } => {}
             }
+        }
+    }
+
+    /// A type that has gone quiet while the music plays comes to rest on its own release.
+    fn let_stale_go(&mut self, now: Instant) {
+        let quiet = |heard: Option<Instant>| {
+            heard.is_none_or(|at| now.saturating_duration_since(at) > self.stale)
+        };
+        if quiet(self.heard[0]) {
+            self.loud_to = 0.0;
+        }
+        if quiet(self.heard[1]) {
+            self.bins_to = [0.0; BANDS];
+        }
+        if quiet(self.heard[2]) {
+            self.light_to.1 = 0.0;
         }
     }
 
@@ -358,8 +413,14 @@ mod tests {
         (a - b).abs() < 0.02
     }
 
+    /// Tests feed one frame per value and expect it to stay, so they hold values for good.
+    fn held(mut engine: Engine) -> Engine {
+        engine.stale = Duration::from_secs(3600);
+        engine
+    }
+
     fn lively(t0: Instant) -> Engine {
-        Engine::new(Intensity::Lively, t0)
+        held(Engine::new(Intensity::Lively, t0))
     }
 
     #[test]
@@ -460,7 +521,11 @@ mod tests {
         let mut engine = lively(t0);
         engine.push(vec![frame(t0, 500, Data::Loudness(65535))]);
         assert_eq!(engine.step(at(t0, 400), true, false).loudness, 0.0);
-        assert!(engine.step(at(t0, 1_700), true, false).loudness > 0.3);
+        let mut level = 0.0;
+        for step in 5..=17 {
+            level = engine.step(at(t0, step * 100), true, false).loudness;
+        }
+        assert!(level > 0.3, "{level}");
     }
 
     #[test]
@@ -528,7 +593,7 @@ mod tests {
     fn lively_follows_the_light_faster_than_subtle() {
         let t0 = Instant::now();
         let after_250 = |intensity| {
-            let mut engine = Engine::new(intensity, t0);
+            let mut engine = held(Engine::new(intensity, t0));
             engine.push(vec![frame(
                 t0,
                 0,
@@ -537,8 +602,11 @@ mod tests {
                     amp: 65535,
                 },
             )]);
-            engine.step(t0, true, false);
-            engine.step(at(t0, 250), true, false).light_pos / 1.0
+            let mut pos = 0.0;
+            for step in 0..=10 {
+                pos = engine.step(at(t0, step * 25), true, false).light_pos;
+            }
+            pos
         };
         assert!(near(after_250(Intensity::Lively), 1.0 - (-1.0f32).exp()));
         assert!(near(
@@ -569,7 +637,7 @@ mod tests {
     fn off_is_silent_and_subtle_is_half_and_a_change_glides_over_600_ms() {
         let t0 = Instant::now();
         let run = |intensity| {
-            let mut engine = Engine::new(intensity, t0);
+            let mut engine = held(Engine::new(intensity, t0));
             engine.push(vec![
                 beat(t0, 500, true),
                 frame(t0, 0, Data::Loudness(65535)),
@@ -586,7 +654,7 @@ mod tests {
 
         // A beat's pop is 1 at 35 ms after it, so the nod then shows the gain itself.
         let gain_at = |ms: u64| {
-            let mut engine = Engine::new(Intensity::Off, t0);
+            let mut engine = held(Engine::new(Intensity::Off, t0));
             engine.set_intensity(Intensity::Lively, t0);
             engine.push(vec![beat(t0, ms - 35, false)]);
             engine.step(at(t0, ms), true, false).nod
@@ -649,7 +717,7 @@ mod tests {
     fn subtle_halves_every_output_that_the_setting_scales() {
         let t0 = Instant::now();
         let run = |intensity| {
-            let mut engine = Engine::new(intensity, t0);
+            let mut engine = held(Engine::new(intensity, t0));
             let mut bins = vec![0u16; BANDS];
             bins.iter_mut().for_each(|bin| *bin = 40_000);
             engine.push(vec![
@@ -736,5 +804,58 @@ mod tests {
         assert!(near(smooth(0.5), 0.5));
         assert!(near(smooth(0.25), 0.15625));
         assert_eq!((smooth(-3.0), smooth(4.0)), (0.0, 1.0));
+    }
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::*;
+
+    fn at(t0: Instant, ms: u64) -> Instant {
+        t0 + Duration::from_millis(ms)
+    }
+
+    /// A stream that stops sending (a track end, a cleared queue) comes to rest by itself.
+    #[test]
+    fn a_type_that_goes_quiet_lets_go_after_300_ms() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        let frames = |ms: u64| Frame {
+            at: at(t0, ms),
+            data: Data::Loudness(65535),
+        };
+        engine.push((0..=10).map(|i| frames(i * 50)).collect());
+        let mut level = 0.0;
+        for step in 1..=10 {
+            level = engine.step(at(t0, step * 50), true, false).loudness;
+        }
+        assert!(level > 0.2, "while frames come: {level}");
+        // The frame at 0 still counts at 300 ms and not at 301 ms.
+        let mut inside = Engine::new(Intensity::Lively, t0);
+        inside.push(vec![frames(0)]);
+        let a = inside.step(at(t0, 250), true, false).loudness;
+        let b = inside.step(at(t0, 300), true, false).loudness;
+        assert!(b > a, "at 300 ms the frame still counts: {a} then {b}");
+        let mut outside = Engine::new(Intensity::Lively, t0);
+        outside.push(vec![frames(0)]);
+        let a = outside.step(at(t0, 250), true, false).loudness;
+        let b = outside.step(at(t0, 301), true, false).loudness;
+        assert!(b < a, "from 301 ms it is quiet: {a} then {b}");
+    }
+
+    #[test]
+    fn a_late_step_moves_a_value_by_at_most_100_ms_of_its_time_constant() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        engine.stale = Duration::from_secs(3600);
+        engine.push(vec![Frame {
+            at: t0,
+            data: Data::Loudness(65535),
+        }]);
+        let level = engine.step(at(t0, 5_000), true, false).loudness;
+        assert!(
+            (level - (1.0 - (-0.1f32 / 1.2).exp())).abs() < 1e-4,
+            "{level}"
+        );
     }
 }
