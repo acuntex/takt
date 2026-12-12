@@ -25,6 +25,7 @@ install -m 0644 packaging/appinfo.json "$STAGE/app/appinfo.json"
 install -m 0755 "$APP_BIN" "$STAGE/app/takt-app"
 install -m 0644 packaging/icon.png "$STAGE/app/icon.png"
 install -m 0644 packaging/largeIcon.png "$STAGE/app/largeIcon.png"
+install -m 0644 packaging/splash.png "$STAGE/app/splash.png"
 
 install -m 0644 packaging/services.json "$STAGE/service/services.json"
 install -m 0755 packaging/start.sh "$STAGE/service/start.sh"
