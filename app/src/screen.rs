@@ -63,6 +63,8 @@ pub struct View {
     pub player: String,
     /// The TV audio delay the daemon reports, in milliseconds; 0 if unknown.
     pub output_delay_ms: u16,
+    /// How strongly the screen reacts to the beat, as the daemon reports it.
+    pub beat_reaction: crate::react::Intensity,
     /// The TV's volume (0 to 100) and mute state as the daemon last reported them.
     pub volume: Option<u8>,
     pub muted: bool,
@@ -161,6 +163,14 @@ impl Screen {
     /// What the music makes of the screen at `now`. `moving` is true while the layout moves the
     /// cover (a track change), when the nod gives way.
     pub fn react(&mut self, now: Instant, playing: bool, moving: bool) -> crate::react::Reaction {
+        let wanted = self
+            .status
+            .as_ref()
+            .map(|s| s.beat_reaction)
+            .unwrap_or_default();
+        if self.react.intensity() != wanted {
+            self.react.set_intensity(wanted, now);
+        }
         self.react.push(self.viz.take_due(now + crate::react::LEAD));
         self.react.step(now, playing, moving)
     }
@@ -335,6 +345,11 @@ impl Screen {
             server,
             player,
             output_delay_ms: self.status.as_ref().map_or(0, |s| s.output_delay_ms),
+            beat_reaction: self
+                .status
+                .as_ref()
+                .map(|s| s.beat_reaction)
+                .unwrap_or_default(),
             status_seq: self.status_seq,
             volume: self.status.as_ref().and_then(|s| s.volume),
             muted: self.status.as_ref().is_some_and(|s| s.muted),
@@ -842,6 +857,40 @@ mod tests {
         assert!(
             screen.react(after(435), true, false).nod.abs() < 0.01,
             "forgotten"
+        );
+    }
+
+    #[test]
+    fn the_reported_beat_reaction_sets_how_far_the_cover_nods() {
+        use crate::react::Intensity;
+        let now = Instant::now();
+        let after = |ms: u64| now + Duration::from_millis(ms);
+        let nod_with = |level: &str| {
+            let mut screen = Screen::new();
+            let json = format!(r#"{{"state":"playing","beat_reaction":"{level}"}}"#);
+            screen.apply(Event::Status(Box::new(Status::parse(&json).unwrap())), now);
+            let batch = r#"{"beats":[{"in_ms":400,"downbeat":false}]}"#;
+            screen.apply(
+                Event::Viz(Box::new(crate::viz::Batch::parse(batch, now).unwrap())),
+                now,
+            );
+            // Walk to the beat so the followers and the gain glide get their time.
+            let mut nod = 0.0;
+            for ms in (0..=900).step_by(20) {
+                nod = screen.react(after(ms), true, false).nod.max(nod);
+            }
+            (nod, screen.view(now).beat_reaction)
+        };
+        let (off, off_view) = nod_with("off");
+        let (subtle, _) = nod_with("subtle");
+        let (lively, lively_view) = nod_with("lively");
+        assert_eq!((off_view, lively_view), (Intensity::Off, Intensity::Lively));
+        assert!(off < 0.01, "off does not nod: {off}");
+        assert!(subtle > 0.05 && subtle < lively, "{subtle} < {lively}");
+        assert_eq!(
+            Screen::new().view(now).beat_reaction,
+            Intensity::Subtle,
+            "no status yet"
         );
     }
 }

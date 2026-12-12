@@ -69,6 +69,8 @@ pub enum Command {
     Delay(u16),
     /// Rename the player; the daemon applies it after a restart.
     Name(String),
+    /// How strongly the screen reacts to the beat; the daemon applies it at once.
+    Reaction(crate::react::Intensity),
 }
 
 impl From<Transport> for Command {
@@ -84,13 +86,14 @@ impl Command {
             Command::Seek(_) => "seek",
             Command::Delay(_) => "delay",
             Command::Name(_) => "name",
+            Command::Reaction(_) => "reaction",
         }
     }
 
     /// Where the command goes.
     fn path(&self) -> &'static str {
         match self {
-            Command::Delay(_) | Command::Name(_) => "/api/config",
+            Command::Delay(_) | Command::Name(_) | Command::Reaction(_) => "/api/config",
             _ => "/api/transport",
         }
     }
@@ -101,6 +104,7 @@ impl Command {
             Command::Transport(transport) => format!(r#""cmd":"{}""#, transport.command()),
             Command::Seek(position) => format!(r#""cmd":"seek","position_ms":{position}"#),
             Command::Delay(ms) => format!(r#""output_delay_ms":{ms}"#),
+            Command::Reaction(level) => format!(r#""beat_reaction":"{}""#, level.name()),
             Command::Name(name) => format!(
                 r#""player_name":{}"#,
                 serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_owned())
@@ -148,6 +152,11 @@ impl Control {
     /// Asks the daemon to set the TV audio delay; never blocks.
     pub fn set_delay(&mut self, ms: u16) {
         let _ = self.commands.send(Command::Delay(ms));
+    }
+
+    /// Asks the daemon to set the beat reaction; never blocks.
+    pub fn set_reaction(&mut self, level: crate::react::Intensity) {
+        let _ = self.commands.send(Command::Reaction(level));
     }
 
     /// Asks the daemon to rename the player; never blocks.
@@ -281,6 +290,21 @@ mod tests {
             requests[1].contains(r#"{"pin":"4711","output_delay_ms":120}"#),
             "{requests:?}"
         );
+    }
+
+    #[test]
+    fn a_beat_reaction_posts_its_name_to_the_config_with_a_fresh_pin() {
+        use crate::react::Intensity;
+        let (addr, seen) = daemon(ok);
+        let mut control = Control::spawn(addr);
+        control.set_reaction(Intensity::Lively);
+        let requests = wait_for(&seen, 2);
+        assert!(requests[1].starts_with("POST /api/config "), "{requests:?}");
+        assert!(
+            requests[1].contains(r#"{"pin":"4711","beat_reaction":"lively"}"#),
+            "{requests:?}"
+        );
+        assert_eq!(Command::Reaction(Intensity::Off).name(), "reaction");
     }
 
     #[test]

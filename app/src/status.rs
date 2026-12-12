@@ -46,6 +46,8 @@ pub struct Status {
     pub server: String,
     pub player_name: String,
     pub output_delay_ms: u16,
+    /// How strongly the screen reacts to the beat; the default when the daemon does not say.
+    pub beat_reaction: crate::react::Intensity,
 }
 
 impl Status {
@@ -65,7 +67,7 @@ mod tests {
                   "accent": [255, 122, 89], "on_dark": null, "on_light": [30, 8, 20]},
         "progress_ms": 61000, "duration_ms": 227000, "playback_speed": 1000, "metadata_revision": 12,
         "seeking": false, "volume": 23, "muted": false, "server": "192.0.2.10:8927",
-        "player_name": "Living Room", "output_delay_ms": 40
+        "player_name": "Living Room", "output_delay_ms": 40, "beat_reaction": "lively"
     }"#;
 
     #[test]
@@ -77,6 +79,7 @@ mod tests {
         assert_eq!(status.duration_ms, Some(227_000));
         assert_eq!(status.volume, Some(23));
         assert_eq!(status.output_delay_ms, 40);
+        assert_eq!(status.beat_reaction, crate::react::Intensity::Lively);
         let color = status.color.unwrap();
         assert_eq!(color.accent, Some([255, 122, 89]));
         assert_eq!(color.background_light, None);
@@ -98,5 +101,19 @@ mod tests {
     fn an_unknown_state_is_an_error() {
         assert!(Status::parse(r#"{"state":"dancing"}"#).is_err());
         assert!(Status::parse("not json").is_err());
+    }
+
+    #[test]
+    fn the_beat_reaction_reads_its_three_names_and_anything_else_is_subtle() {
+        use crate::react::Intensity;
+        let read = |json: &str| Status::parse(json).unwrap().beat_reaction;
+        assert_eq!(read(r#"{"beat_reaction":"off"}"#), Intensity::Off);
+        assert_eq!(read(r#"{"beat_reaction":"subtle"}"#), Intensity::Subtle);
+        assert_eq!(read(r#"{"beat_reaction":"lively"}"#), Intensity::Lively);
+        for odd in [r#""loud""#, "3", "null", r#""""#] {
+            let json = format!(r#"{{"beat_reaction":{odd}}}"#);
+            assert_eq!(read(&json), Intensity::Subtle, "{json}");
+        }
+        assert_eq!(read(r#"{"state":"idle"}"#), Intensity::Subtle, "absent");
     }
 }
