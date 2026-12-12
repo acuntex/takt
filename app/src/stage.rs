@@ -151,9 +151,19 @@ pub fn ring(ms: f32, level: f32, gate: f32, lively: bool) -> (f32, f32) {
     (peak * shape, 1.0 + 0.14 * (1.0 - (-ms / 280.0).exp()))
 }
 
-/// Whether a hit of `level` shows at all: Lively shows every hit, Subtle only the strong ones.
-pub fn hit_shows(level: f32, lively: bool) -> bool {
-    lively || level >= 0.55
+/// The treble's sheen over the cover (Lively only).
+pub fn sheen(treble: f32, gate: f32, lively: bool) -> f32 {
+    if lively {
+        0.09 * treble.clamp(0.0, 1.0) * gate
+    } else {
+        0.0
+    }
+}
+
+/// The hit ring now, for what the engine reports: its alpha and its scale (1 when there is none).
+pub fn ring_now(react: &Reaction) -> (f32, f32) {
+    let (alpha, scale) = ring(react.ring_ms, react.ring_peak, react.gate, react.lively);
+    (alpha * react.on, scale)
 }
 
 #[cfg(test)]
@@ -338,9 +348,25 @@ mod tests {
     }
 
     #[test]
-    fn subtle_shows_only_strong_hits() {
-        assert!(hit_shows(0.1, true));
-        assert!(!hit_shows(0.54, false));
-        assert!(hit_shows(0.55, false));
+    fn the_sheen_is_lively_only_and_follows_the_treble() {
+        assert!(near(sheen(1.0, 1.0, true), 0.09));
+        assert!(near(sheen(0.5, 0.5, true), 0.09 * 0.25));
+        assert_eq!(sheen(1.0, 1.0, false), 0.0);
+        assert!(near(sheen(5.0, 1.0, true), 0.09), "clamped");
+    }
+
+    #[test]
+    fn the_ring_now_follows_the_engine_and_the_setting() {
+        let ring = |ms, peak, on| Reaction {
+            ring_ms: ms,
+            ring_peak: peak,
+            on,
+            ..loud()
+        };
+        let (alpha, scale) = ring_now(&ring(30.0, 1.0, 1.0));
+        assert!(near(alpha, 0.4) && scale > 1.0);
+        assert!(near(ring_now(&ring(30.0, 0.7, 0.5)).0, 0.4 * 0.7 * 0.5));
+        assert_eq!(ring_now(&ring(30.0, 0.0, 1.0)).0, 0.0, "no ring");
+        assert_eq!(ring_now(&ring(2_000.0, 1.0, 1.0)), (0.0, 1.0), "gone");
     }
 }
