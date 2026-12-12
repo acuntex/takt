@@ -169,3 +169,18 @@ share of the pulse locked and its tempo, onsets, clears and the artwork revision
 one. With `TV_HOST` set it appends what the app logged about beats, clears and covers
 (`takt-app: beat ...`, `takt-app: clear ...`), so the daemon's and the app's view of a play sit side
 by side.
+
+## Jumps in the figure and the cover
+
+The app's reaction engine is replayed on a recording, and the largest step of the dot's walk, the
+cover's tilt and the dot's pop between two frames at 60 Hz is measured; every step beyond a jump's
+size is listed with its time (ms from the first viz event):
+
+```sh
+cd app && TAKT_VIZ_RECORDING=<dir>/events.jsonl cargo test --locked --release \
+  a_recording_is_replayed -- --nocapture | grep -E '^(STEPS|JUMP)'
+```
+
+On two recorded sessions the dot stepped up to 1.98 segments in one frame (a clear, the handover
+from the pulse to the server's beats); with the dot and the tilt limited to 12 segments and 20
+degrees per second the largest step is 0.2 segments and 0.33 degrees.
