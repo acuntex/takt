@@ -139,3 +139,30 @@ pub fn make(fonts: &Fonts, spec: &Spec) -> Result<Plan, String> {
         state,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::Empty;
+
+    fn view(mode: Mode) -> View {
+        let mut view = crate::screen::Screen::new().view(std::time::Instant::now());
+        view.mode = mode;
+        view.title = "Harbour".into();
+        view
+    }
+
+    #[test]
+    fn the_empty_screens_have_no_spec() {
+        assert!(Spec::of(&view(Mode::Brand(Empty::Waiting))).is_none());
+    }
+
+    #[test]
+    fn paused_and_offline_set_their_own_flag() {
+        let spec = |mode| Spec::of(&view(mode)).unwrap();
+        assert!(!spec(Mode::Playing).paused && !spec(Mode::Playing).offline);
+        assert!(spec(Mode::Paused).paused && !spec(Mode::Paused).offline);
+        assert!(spec(Mode::Offline).offline && !spec(Mode::Offline).paused);
+        assert_eq!(spec(Mode::Playing).title, "Harbour");
+    }
+}

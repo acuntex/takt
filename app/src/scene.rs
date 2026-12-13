@@ -128,7 +128,12 @@ impl Fixed {
     pub fn ready(&self) -> bool {
         let mut rasters = self.rasters.borrow_mut();
         if rasters.is_none() {
-            *rasters = self.ahead.try_recv().ok();
+            match self.ahead.try_recv() {
+                Ok(made) => *rasters = Some(made),
+                // The thread is gone: `ahead` falls back to rasterising on demand.
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
         }
         rasters.is_some()
     }

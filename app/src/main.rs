@@ -99,10 +99,10 @@ const SDL_GL_CONTEXT_PROFILE_ES: i32 = 4;
 const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
 
-/// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
-/// A step of the loop that takes this long is logged: what a track change still freezes with.
+/// A scene upload that takes this long is logged: what a track change still holds the loop with.
 const SLOW: Duration = Duration::from_millis(15);
 
+/// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
 pub(crate) fn log_line(line: &str) {
     // The tests write no log (the file on a host would fill with their lines).
     if cfg!(test) {

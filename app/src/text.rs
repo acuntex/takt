@@ -39,6 +39,7 @@ pub struct Fonts {
 impl Fonts {
     pub fn open(sdl: Sdl, ttf: Ttf) -> Result<Self, String> {
         let sans = CString::new(sans_path(&SANS)?).map_err(|e| e.to_string())?;
+        let _turn = TTF_LOCK.lock();
         // SAFETY: TTF_Init takes no arguments and may be called once SDL is loaded.
         if unsafe { (ttf.TTF_Init)() } != 0 {
             return Err("TTF_Init failed".into());
