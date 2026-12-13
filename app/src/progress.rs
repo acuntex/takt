@@ -41,6 +41,8 @@ pub struct Output {
     pub position_ms: f64,
     /// How visible the fill is: 1 except while a change of track fades it.
     pub alpha: f32,
+    /// The fill is fading out after a change of track: it still shows the old track's place.
+    pub out: bool,
 }
 
 #[derive(Default)]
@@ -138,6 +140,7 @@ impl Smoother {
         Output {
             position_ms: self.shown.unwrap_or(0.0),
             alpha,
+            out: self.fade.is_some_and(|t| t < FADE_MS),
         }
     }
 }

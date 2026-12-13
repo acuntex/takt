@@ -291,6 +291,10 @@ impl Screen {
                 // The old cover stays (without a new id) until the new art comes or the hold ends.
                 if let Some(old) = self.image.take() {
                     self.held = Some(old);
+                } else if !self.hold_on(now) {
+                    // The hold of an earlier track has ended (the sleeve showed): that cover
+                    // must not come back under this title.
+                    self.held = None;
                 }
                 self.bytes = None;
             }
@@ -648,6 +652,20 @@ mod tests {
         // Art of the earlier title (revision 8 bound to nothing newer) does not count for it.
         let view = screen.view(second + ART_HOLD);
         assert!(matches!(view.cover, Cover::Sleeve));
+    }
+
+    #[test]
+    fn a_cover_held_for_an_earlier_track_does_not_come_back_after_the_sleeve() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("A", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let b = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("B", 7))), b);
+        let c = b + ART_HOLD + Duration::from_millis(500);
+        assert!(matches!(screen.view(c).cover, Cover::Sleeve));
+        screen.apply(Event::Status(Box::new(status("C", 7))), c);
+        assert!(!screen.hold_on(c), "no hold: B's hold had ended");
+        assert!(matches!(screen.view(c).cover, Cover::Sleeve));
     }
 
     #[test]
