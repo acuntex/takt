@@ -549,7 +549,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     prep.submit((view.revision, spec.clone()));
                     preparing = Some(view.revision);
                 }
-                while let Some((revision, plan)) = prep.poll() {
+                // The first scene waits for the pictures made ahead instead of freezing the intro.
+                while let Some((revision, plan)) = fixed.ready().then(|| prep.poll()).flatten() {
                     if revision == view.revision {
                         let uploading = Instant::now();
                         stage.update(
