@@ -5,6 +5,8 @@
 
 use crate::anim::{Curve, Tween};
 use crate::art;
+use crate::memo::Memo;
+use std::rc::Rc;
 use std::time::Instant;
 
 use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
@@ -73,8 +75,41 @@ const LIGHT: [u8; 3] = [253, 240, 185];
 const SAND: [u8; 3] = [182, 172, 163];
 const NEON: [u8; 3] = [184, 53, 192];
 
+/// The pictures that depend on constants only (sizes), built on first use and then shared by every
+/// scene: rasterising them anew with each track took over a second on the TV.
+pub struct Fixed {
+    figures: Memo<u32, FigureArt>,
+    halos: Memo<u32, Texture>,
+    sheens: Memo<(), Texture>,
+}
+
+impl Fixed {
+    pub fn new() -> Self {
+        Self {
+            figures: Memo::new(),
+            halos: Memo::new(),
+            sheens: Memo::new(),
+        }
+    }
+
+    fn figure(&self, renderer: &Renderer, side: u32) -> Rc<FigureArt> {
+        self.figures.get(side, || FigureArt::build(renderer, side))
+    }
+
+    fn halo(&self, renderer: &Renderer, margin: u32) -> Rc<Texture> {
+        self.halos.get(margin, || {
+            renderer.upload(&shapes::halo(COVER as u32, margin, 18.0))
+        })
+    }
+
+    fn sheen(&self, renderer: &Renderer) -> Rc<Texture> {
+        self.sheens
+            .get((), || renderer.upload(&shapes::sheen(COVER as u32, 10.0)))
+    }
+}
+
 struct Part {
-    texture: Texture,
+    texture: Rc<Texture>,
     rect: Rect,
 }
 
@@ -125,9 +160,9 @@ pub struct Scene {
     glyph: Option<Part>,
     glyph_at: Rect,
     /// The status figure after the state word: the Taktfigur, its dot conducting the beats.
-    figure: Option<(FigureArt, Rect)>,
+    figure: Option<(Rc<FigureArt>, Rect)>,
     /// The idle dancer beside the cover: the same figure, drawn for the idle scale.
-    idle_figure: Option<FigureArt>,
+    idle_figure: Option<Rc<FigureArt>>,
     /// The caption under the idle cover after a track change: title, artist. Their rectangles are
     /// offsets from the cover's bottom centre, because a caption is moved with the group but never
     /// scaled or turned.
@@ -204,10 +239,17 @@ fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
 }
 
 impl Scene {
-    pub fn build(renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<Self, String> {
+    pub fn build(
+        renderer: &Renderer,
+        fonts: &Fonts,
+        fixed: &Fixed,
+        view: &View,
+    ) -> Result<Self, String> {
         match view.mode {
             Mode::Brand(kind) => Self::brand(renderer, fonts, view, kind),
-            Mode::Playing | Mode::Paused | Mode::Offline => Self::playing(renderer, fonts, view),
+            Mode::Playing | Mode::Paused | Mode::Offline => {
+                Self::playing(renderer, fonts, fixed, view)
+            }
         }
     }
 
@@ -272,18 +314,18 @@ impl Scene {
         );
         let part = |image: Option<crate::pixels::Rgba>, rect: Rect| {
             image.map(|image| Part {
-                texture: renderer.upload(&image),
+                texture: renderer.upload(&image).into(),
                 rect,
             })
         };
         let symbol = empty::SYMBOL as u32;
         scene.brand = Some(Brand {
             symbol: Part {
-                texture: renderer.upload(&shapes::symbol(symbol)),
+                texture: renderer.upload(&shapes::symbol(symbol)).into(),
                 rect: column.symbol,
             },
             symbol_dot: Part {
-                texture: renderer.upload(&shapes::disc(19 * symbol / 100)),
+                texture: renderer.upload(&shapes::disc(19 * symbol / 100)).into(),
                 rect: Rect {
                     x: column.symbol.x + column.symbol.w * 0.405,
                     y: column.symbol.y + column.symbol.h * 0.725,
@@ -295,7 +337,9 @@ impl Scene {
             hint: part(hint, column.hint),
             identity: part(identity, column.identity),
             identity_dot: Part {
-                texture: renderer.upload(&shapes::disc(empty::IDENTITY_DOT as u32)),
+                texture: renderer
+                    .upload(&shapes::disc(empty::IDENTITY_DOT as u32))
+                    .into(),
                 rect: column.identity_dot,
             },
             neon: words.neon,
@@ -366,7 +410,12 @@ impl Scene {
         }
     }
 
-    fn playing(renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<Self, String> {
+    fn playing(
+        renderer: &Renderer,
+        fonts: &Fonts,
+        fixed: &Fixed,
+        view: &View,
+    ) -> Result<Self, String> {
         let p = &view.palette;
         let mut scene = Self::empty(p.bg);
         scene.paused = matches!(view.mode, Mode::Paused);
@@ -379,7 +428,7 @@ impl Scene {
         scene.shadow = true;
         if !scene.offline {
             let side = (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32;
-            scene.idle_figure = Some(FigureArt::build(renderer, side));
+            scene.idle_figure = Some(fixed.figure(renderer, side));
         }
         if !scene.offline {
             let width = caption_width();
@@ -407,7 +456,10 @@ impl Scene {
                     h,
                 };
                 y += h + CAPTION_LINE_GAP;
-                scene.caption.push(Part { texture, rect });
+                scene.caption.push(Part {
+                    texture: Rc::new(texture),
+                    rect,
+                });
             }
         }
         let cover_rect = Rect {
@@ -424,7 +476,7 @@ impl Scene {
                 let radius = 10.0 * square.width as f32 / COVER;
                 art::round_corners(&mut square, radius);
                 scene.cover.push(Part {
-                    texture: renderer.upload(&square),
+                    texture: renderer.upload(&square).into(),
                     rect: cover_rect,
                 });
             }
@@ -433,7 +485,7 @@ impl Scene {
 
         let margin = HALO_MARGIN;
         scene.halo = Some(Part {
-            texture: renderer.upload(&shapes::halo(COVER as u32, margin as u32, 18.0)),
+            texture: fixed.halo(renderer, margin as u32),
             rect: Rect {
                 x: COVER_X - margin,
                 y: COVER_Y - margin,
@@ -442,10 +494,10 @@ impl Scene {
             },
         });
         scene.sheen = Some(Part {
-            texture: renderer.upload(&shapes::sheen(COVER as u32, 10.0)),
+            texture: fixed.sheen(renderer),
             rect: cover_rect,
         });
-        scene.column(renderer, fonts, view)?;
+        scene.column(renderer, fonts, fixed, view)?;
         Ok(scene)
     }
 
@@ -455,7 +507,7 @@ impl Scene {
         let mut base = art::sleeve(COVER as u32, mix(p.pri, [0, 0, 0], 0.35), p.bg);
         art::round_corners(&mut base, 10.0);
         self.cover.push(Part {
-            texture: renderer.upload(&base),
+            texture: renderer.upload(&base).into(),
             rect,
         });
         let triangle = renderer.upload(&art::triangle(48, 86, p.acc));
@@ -466,12 +518,18 @@ impl Scene {
                 w: triangle.width as f32,
                 h: triangle.height as f32,
             },
-            texture: triangle,
+            texture: triangle.into(),
         });
     }
 
     /// State line, title, artist and album, stacked upward from the bottom of the column.
-    fn column(&mut self, renderer: &Renderer, fonts: &Fonts, view: &View) -> Result<(), String> {
+    fn column(
+        &mut self,
+        renderer: &Renderer,
+        fonts: &Fonts,
+        fixed: &Fixed,
+        view: &View,
+    ) -> Result<(), String> {
         let p = &view.palette;
         let upper = view.title.to_uppercase();
         let fitted = wrap::fit(
@@ -518,7 +576,13 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            scene.texts.push((group, Part { texture, rect }));
+            scene.texts.push((
+                group,
+                Part {
+                    texture: Rc::new(texture),
+                    rect,
+                },
+            ));
             y -= gap;
         };
         place(self, 3, album, COLUMN_X, 6.0);
@@ -537,7 +601,13 @@ impl Scene {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            self.texts.push((1, Part { texture, rect }));
+            self.texts.push((
+                1,
+                Part {
+                    texture: Rc::new(texture),
+                    rect,
+                },
+            ));
         }
         y -= GAP;
 
@@ -559,16 +629,22 @@ impl Scene {
                 h: texture.height as f32,
             };
             if !self.offline && !self.paused {
-                self.figure = Some((FigureArt::build(renderer, FIGURE), figure_area(rect)));
+                self.figure = Some((fixed.figure(renderer, FIGURE), figure_area(rect)));
             }
-            self.texts.push((0, Part { texture, rect }));
+            self.texts.push((
+                0,
+                Part {
+                    texture: Rc::new(texture),
+                    rect,
+                },
+            ));
             if self.offline {
                 let mut dot = shapes::disc(18);
                 for pixel in dot.data.as_chunks_mut::<4>().0 {
                     pixel[..3].copy_from_slice(&DANGER);
                 }
                 self.glyph = Some(Part {
-                    texture: renderer.upload(&dot),
+                    texture: renderer.upload(&dot).into(),
                     rect: Rect {
                         x: self.glyph_at.x + 4.0,
                         y: self.glyph_at.y + 4.0,
@@ -578,7 +654,7 @@ impl Scene {
                 });
             } else if !self.paused {
                 self.glyph = Some(Part {
-                    texture: renderer.upload(&art::triangle(26, 26, p.acc)),
+                    texture: renderer.upload(&art::triangle(26, 26, p.acc)).into(),
                     rect: self.glyph_at,
                 });
             }

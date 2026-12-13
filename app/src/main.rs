@@ -24,6 +24,7 @@ mod idle;
 mod intro;
 mod label;
 mod layers;
+mod memo;
 mod motion;
 mod onsets;
 mod palette;
@@ -307,6 +308,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
+    let fixed = scene::Fixed::new();
     let mut smoother = progress::Smoother::default();
     let mut last_fraction = 0.0_f32;
     // The window is hidden or minimised: events are still read, nothing is drawn.
@@ -522,7 +524,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
-        stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
+        stage.update(
+            &view,
+            || Scene::build(&renderer, &fonts, &fixed, &view),
+            started,
+        )?;
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
         // Without a dominant frequency the pitch is neutral, not low.
