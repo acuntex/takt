@@ -12,7 +12,10 @@ use crate::draw::{Block, Rect};
 use crate::react::{Reaction, BANDS};
 
 /// Where the glow sits: the middle of the cover (the mockup's glow circle is centred on it).
-const CENTRE: (f32, f32) = (450.0, 490.0);
+const CENTRE: (f32, f32) = (
+    crate::scene::COVER_X + crate::scene::COVER / 2.0,
+    crate::scene::COVER_Y + crate::scene::COVER / 2.0,
+);
 /// How far the glow and the light reach, in pixels, before they fade out (62 % of the way to the
 /// far corner of the mockup's 1300 px circle).
 const REACH: f32 = 570.0;

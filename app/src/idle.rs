@@ -19,7 +19,11 @@ const EMPTY_SHRINK_MS: f32 = 1000.0;
 pub const FIGURE: f32 = 160.0;
 pub const FIGURE_GAP: f32 = 48.0;
 /// The cover as the scene lays it out at rest (left, top, side), the figure's reference.
-const COVER_BOX: (f32, f32, f32) = (150.0, 190.0, 600.0);
+const COVER_BOX: (f32, f32, f32) = (
+    crate::scene::COVER_X,
+    crate::scene::COVER_Y,
+    crate::scene::COVER,
+);
 const DIM_MS: f32 = 1400.0;
 const COVER_PLAYING: f32 = 0.85;
 const COVER_SETTLE_MS: f32 = 1200.0;
