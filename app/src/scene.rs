@@ -124,6 +124,15 @@ impl Fixed {
         }
     }
 
+    /// Whether the rasters made ahead are done, so that building a scene does not wait for them.
+    pub fn ready(&self) -> bool {
+        let mut rasters = self.rasters.borrow_mut();
+        if rasters.is_none() {
+            *rasters = self.ahead.try_recv().ok();
+        }
+        rasters.is_some()
+    }
+
     /// Takes one piece out of the rasters made ahead, waiting for them if they are not done.
     fn ahead<T>(&self, pick: impl FnOnce(&mut Rasters) -> Option<T>) -> Option<T> {
         let mut rasters = self.rasters.borrow_mut();
