@@ -4,9 +4,10 @@
 //! conducting in the centre, and the trigger waits for its next beat point.
 
 use crate::anim::Curve;
-use crate::figure::pop;
+use crate::figure::{pop, Dot};
 use crate::intro;
 use crate::motion::Pose;
+use crate::react::Reaction;
 
 /// Where the room blooms from: the dot's landing point on the 1920 x 1080 screen.
 pub const ORIGIN: (f32, f32) = (960.0, 606.0);
@@ -194,6 +195,17 @@ pub fn conduct_pop(t: f32) -> f32 {
     pop(t - beat_time(beats), peak)
 }
 
+/// The dot `since` ms after the landing: the beats' own like every figure's, and until one has
+/// come the fixed conducting at 50 BPM.
+pub fn dot(since: f32, heard: bool, react: &Reaction) -> Dot {
+    Dot::follow(heard, react, || Dot {
+        phase: conduct_phase(since),
+        pop: conduct_pop(since),
+        trail: conduct_trail(since),
+        breath: breath(since),
+    })
+}
+
 /// The dot light's alpha while the scene is awaited: it breathes on each beat point.
 pub fn breath(t: f32) -> f32 {
     let beats = (conduct_phase(t) - intro::LAND_PHASE).floor().max(0.0) as u32;
@@ -332,5 +344,38 @@ mod tests {
         assert!(conduct_pop(0.0 + 35.0) > 1.39);
         assert!(conduct_pop(beat_time(3) + 600.0) < 1.05);
         assert!(breath(beat_time(10)) > 0.29 && breath(beat_time(10) + 1000.0) < 0.01);
+    }
+
+    #[test]
+    fn the_dot_follows_real_beats_when_there_are_some() {
+        use crate::react::Reaction;
+        // No beats: the fixed conducting.
+        let quiet = Reaction::REST;
+        assert!(!Dot::heard(&quiet));
+        let d = dot(1500.0, false, &quiet);
+        assert_eq!(d.phase, conduct_phase(1500.0));
+        assert_eq!(d.pop, conduct_pop(1500.0));
+        assert_eq!(d.trail, conduct_trail(1500.0));
+        assert_eq!(d.breath, breath(1500.0));
+        // A beat has come: the figure's own reaction, as the status figure does it.
+        let beat = Reaction {
+            conduct: 1.5,
+            pop: 1.25,
+            ..Reaction::REST
+        };
+        assert!(Dot::heard(&beat));
+        let d = dot(1500.0, true, &beat);
+        assert_eq!((d.phase, d.pop), (1.5, 1.25));
+        assert!(d.trail.is_empty());
+        assert!(d.breath > 0.0 && d.breath <= 0.3, "{}", d.breath);
+        // On beat 1 the dot rests at 0 but pops: still live.
+        let down = Reaction {
+            pop: 1.3,
+            ..Reaction::REST
+        };
+        assert!(Dot::heard(&down));
+        // Latched: between two beats the reaction is at rest again, the dot stays the beats'.
+        let d = dot(1500.0, true, &Reaction::REST);
+        assert_eq!((d.phase, d.pop), (0.0, 1.0));
     }
 }

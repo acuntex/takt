@@ -298,6 +298,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
     // The landed figure keeps conducting until the first screen is ready; then the dot turns the
     // room on (see `handover`) and the figure flies into its place.
+    let mut beats_heard = false;
     let mut hand = if played {
         Hand::Waiting(Instant::now())
     } else {
@@ -747,7 +748,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &react::Reaction::REST,
             );
             if let Some(ms) = flight_shot {
-                draw_flight(&renderer, &figure, ms, 0.0, stage.status_figure_target());
+                draw_flight(
+                    &renderer,
+                    &figure,
+                    ms,
+                    0.0,
+                    stage.status_figure_target(),
+                    false,
+                    &react::Reaction::REST,
+                );
             }
             draw_settings(
                 &mut layer_art,
@@ -797,6 +806,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             settings_tween.set(started, 0.0, SETTINGS_OUT_MS, anim::Curve::CoverOut);
         }
         let behind = settings_tween.value(started);
+        // Once a beat has moved the figure, the splash's dot goes with the beats to the end.
+        beats_heard |= figure::Dot::heard(&reaction);
         // The hand-over from the intro: wait for the first screen, then run it from a beat point.
         if let Hand::Waiting(landed) = hand {
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
@@ -807,7 +818,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 && (!matches!(view.mode, screen::Mode::Brand(screen::Empty::Waiting))
                     || since >= WAIT_FOR_STATUS_MS);
             if ready {
-                hand = Hand::Armed(landed, handover::next_beat(since));
+                // With beats going the dot is on one every moment: start at once; otherwise on
+                // the next beat point of the fixed conducting.
+                let at = if beats_heard {
+                    since
+                } else {
+                    handover::next_beat(since)
+                };
+                hand = Hand::Armed(landed, at);
             }
         }
         if let Hand::Armed(landed, at) = hand {
@@ -829,7 +847,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if let Hand::Waiting(landed) | Hand::Armed(landed, _) = hand {
             // No screen yet: the splash colour with the figure, conducting.
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
-            draw_waiting(&renderer, &figure, &stage, since);
+            draw_waiting(&renderer, &figure, &stage, since, beats_heard, &reaction);
         } else {
             draw_scene(
                 &stage,
@@ -842,7 +860,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             );
             if let Hand::Running(begins, at) = hand {
                 let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
-                draw_flight(&renderer, &figure, ms, at, stage.status_figure_target());
+                draw_flight(
+                    &renderer,
+                    &figure,
+                    ms,
+                    at,
+                    stage.status_figure_target(),
+                    beats_heard,
+                    &reaction,
+                );
             }
         }
         draw_dock(
@@ -900,9 +926,17 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
 
 /// Where the intro stands while the first screen is not ready: the splash colour, the figure and
 /// its dot conducting on (`since` ms after the landing), the dot's light breathing on each beat.
-fn draw_waiting(renderer: &Renderer, figure: &figure_draw::FigureArt, stage: &Stage, since: f32) {
+fn draw_waiting(
+    renderer: &Renderer,
+    figure: &figure_draw::FigureArt,
+    stage: &Stage,
+    since: f32,
+    heard: bool,
+    react: &react::Reaction,
+) {
+    let dot = handover::dot(since, heard, react);
     renderer.clear(intro::BACKGROUND);
-    stage.waiting_light(renderer, handover::breath(since), 160.0);
+    stage.waiting_light(renderer, dot.breath, 160.0);
     let (left, top, side) = intro::BOX;
     let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
     figure.draw(
@@ -913,10 +947,10 @@ fn draw_waiting(renderer: &Renderer, figure: &figure_draw::FigureArt, stage: &St
             w: side,
             h: side,
         },
-        handover::conduct_phase(since),
-        handover::conduct_pop(since),
+        dot.phase,
+        dot.pop,
         (colour(intro::STROKE), colour(intro::DOT)),
-        &handover::conduct_trail(since),
+        &dot.trail,
     );
 }
 
@@ -929,6 +963,8 @@ fn draw_flight(
     ms: f32,
     at: f32,
     target: Option<scene::FigureTarget>,
+    heard: bool,
+    react: &react::Reaction,
 ) {
     if ms >= intro::FLIGHT_MS {
         return;
@@ -950,6 +986,13 @@ fn draw_flight(
             (intro::BOX, (stroke, dot))
         }
     };
+    // With beats the dot is the status figure's own, so nothing jumps where the flight ends.
+    let dot = figure::Dot::follow(heard, react, || figure::Dot {
+        phase: handover::arrival_phase(handover::conduct_phase(at), progress),
+        pop: handover::conduct_pop(at + ms),
+        trail: handover::conduct_trail(at + ms),
+        breath: 0.0,
+    });
     figure.draw(
         renderer,
         draw::Rect {
@@ -958,10 +1001,10 @@ fn draw_flight(
             w: rect.2,
             h: rect.2,
         },
-        handover::arrival_phase(handover::conduct_phase(at), progress),
-        handover::conduct_pop(at + ms),
+        dot.phase,
+        dot.pop,
         colours,
-        &handover::conduct_trail(at + ms),
+        &dot.trail,
     );
 }
 
