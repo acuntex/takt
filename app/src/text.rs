@@ -206,6 +206,7 @@ impl Fonts {
 
 impl Drop for Fonts {
     fn drop(&mut self) {
+        let _turn = TTF_LOCK.lock();
         for (_, font) in self.open.borrow_mut().drain() {
             // SAFETY: each font was opened by `font` and is closed once, here.
             unsafe { (self.ttf.TTF_CloseFont)(font) };
