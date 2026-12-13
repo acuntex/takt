@@ -105,9 +105,7 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
                             return Ended::ReceiverGone;
                         }
                     }
-                    Err(error) => report_unread_viz(&mut viz_error_logged, &error, |line| {
-                        eprintln!("[takt-app] {line}")
-                    }),
+                    Err(error) => report_unread_viz(&mut viz_error_logged, &error, crate::log_line),
                 }
                 continue;
             }

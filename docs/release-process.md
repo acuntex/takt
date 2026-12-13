@@ -88,13 +88,14 @@ Then:
 
    ```sh
    TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/tv-ssh.sh \
-     'sha256sum /proc/$(pgrep -x takt)/exe /media/developer/apps/usr/palm/applications/com.github.acuntex.takt/takt-app'
+     'sha256sum /proc/$(pgrep -x takt)/exe /proc/$(pgrep -x takt-app)/exe'
    ```
 
    The two hashes must equal those of the `takt` and `takt-app` binaries inside the artifact built
    in step 2 (extract them from the IPK on the host). The running daemon is the one in the artifact,
-   and the app the user sees is the one in the artifact; a mismatch means a stale process (restart
-   the service, close and reopen the app) or a stale install.
+   and the app the user sees is the one in the artifact (if no `takt-app` runs, `pgrep` finds
+   nothing and the command fails: open the app first); a mismatch means a stale process (restart the
+   service, close and reopen the app) or a stale install.
 
 6. Exercise the touched surface. Write the evidence block into a PR comment.
 
@@ -306,7 +307,7 @@ With permission, and only when nobody is watching:
 
    ```sh
    TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/tv-ssh.sh \
-     'sha256sum /proc/$(pgrep -x takt)/exe /media/developer/apps/usr/palm/applications/com.github.acuntex.takt/takt-app'
+     'sha256sum /proc/$(pgrep -x takt)/exe /proc/$(pgrep -x takt-app)/exe'
    ```
 
    The hashes must equal those of the `takt` and `takt-app` binaries in the installed artifact.

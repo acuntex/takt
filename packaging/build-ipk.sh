@@ -101,7 +101,7 @@ Section: misc
 Priority: optional
 Installed-Size: $(du -sk "$BUILD_DIR/data" | cut -f1)
 Description: Takt — Music Assistant client for LG webOS TVs
- Web-UI wrapper for the local Takt daemon plus the native Luna service.
+ Native screen (takt-app) for the local Takt daemon plus the native Luna service.
 webOS-Package-Format-Version: 2
 webOS-Packager-Version: x.y.x
 EOF
