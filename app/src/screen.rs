@@ -2,7 +2,7 @@
 //!
 //! `Screen` takes the client's events and answers with a `View`; nothing here touches SDL or GL.
 
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::client::Event;
@@ -33,7 +33,7 @@ pub enum Mode {
 }
 
 pub enum Cover {
-    Image(Rc<Rgba>),
+    Image(Arc<Rgba>),
     /// No usable artwork for this track: the drawn sleeve.
     Sleeve,
 }
@@ -111,7 +111,7 @@ pub struct Screen {
     /// An image counts for the current track only if its revision is above this.
     boundary: u64,
     bytes: Option<Vec<u8>>,
-    image: Option<Rc<Rgba>>,
+    image: Option<Arc<Rgba>>,
     /// When the shown cover arrived, to tell a cover sent just before its track's title.
     image_at: Option<Instant>,
     /// The revision of the image on the screen.
@@ -123,7 +123,7 @@ pub struct Screen {
     cover_id: u64,
     /// The previous track's cover, kept for [`ART_HOLD`] from the new title while its art is
     /// awaited.
-    held: Option<Rc<Rgba>>,
+    held: Option<Arc<Rgba>>,
     track: u64,
     key: Option<Key>,
     revision: u64,
@@ -187,7 +187,11 @@ impl Screen {
                 self.status_seq += 1;
                 self.take_status(*status, now)
             }
-            Event::Artwork { revision, image } => self.take_artwork(revision, image, now),
+            Event::Artwork {
+                revision,
+                image,
+                decoded,
+            } => self.take_artwork(revision, (image, decoded), now),
         }
         let lost = !self.online || self.fault;
         match (lost, self.lost_since) {
@@ -329,7 +333,12 @@ impl Screen {
         }
     }
 
-    fn take_artwork(&mut self, revision: u64, bytes: Option<Vec<u8>>, now: Instant) {
+    fn take_artwork(
+        &mut self,
+        revision: u64,
+        (bytes, decoded): (Option<Vec<u8>>, Option<Arc<Rgba>>),
+        now: Instant,
+    ) {
         self.latest = self.latest.max(revision);
         if revision > self.boundary && bytes == self.bytes {
             // The same image again (an album's cover under a new url): it is the one on the screen,
@@ -344,10 +353,13 @@ impl Screen {
             ));
             return;
         }
-        let image = bytes
-            .as_deref()
-            .and_then(|b| pixels::decode(b).ok())
-            .map(Rc::new);
+        // The client decoded it on its own thread; decoding here is for events made without.
+        let image = decoded.or_else(|| {
+            bytes
+                .as_deref()
+                .and_then(|b| pixels::decode(b).ok())
+                .map(Arc::new)
+        });
         crate::log_line(&format!(
             "artwork {revision}: {} bytes, decoded {}",
             bytes.as_ref().map_or(0, Vec::len),
@@ -358,7 +370,7 @@ impl Screen {
         self.set_image(bytes, image);
     }
 
-    fn set_image(&mut self, bytes: Option<Vec<u8>>, image: Option<Rc<Rgba>>) {
+    fn set_image(&mut self, bytes: Option<Vec<u8>>, image: Option<Arc<Rgba>>) {
         // Steps of two: the odd number between is the sleeve that follows an ended hold.
         if self.image.is_some() || image.is_some() {
             self.cover_id += 2;
@@ -511,8 +523,8 @@ impl Screen {
             fill: 1.0,
             palette: self.palette,
             cover: match (&self.image, &self.held) {
-                (Some(image), _) => Cover::Image(Rc::clone(image)),
-                (None, Some(held)) if self.hold_on(now) => Cover::Image(Rc::clone(held)),
+                (Some(image), _) => Cover::Image(Arc::clone(image)),
+                (None, Some(held)) if self.hold_on(now) => Cover::Image(Arc::clone(held)),
                 _ => Cover::Sleeve,
             },
             revision: self.revision,
@@ -575,9 +587,27 @@ mod tests {
             Event::Artwork {
                 revision,
                 image: bytes,
+                decoded: None,
             },
             now,
         );
+    }
+
+    #[test]
+    fn a_cover_the_client_decoded_is_not_decoded_again() {
+        let now = Instant::now();
+        let mut screen = Screen::new();
+        feed(&mut screen, status("Harbour", 1), now);
+        // Bytes that cannot be decoded: only the client's decoded picture can show.
+        screen.apply(
+            Event::Artwork {
+                revision: 1,
+                image: Some(b"not a picture".to_vec()),
+                decoded: Some(Arc::new(pixels::decode(&png(9)).unwrap())),
+            },
+            now,
+        );
+        assert!(matches!(screen.view(now).cover, Cover::Image(_)));
     }
 
     /// The previous track's cover must not be on the screen under a new title: either it was

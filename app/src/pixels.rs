@@ -15,6 +15,13 @@ pub struct Rgba {
     pub data: Vec<u8>,
 }
 
+impl std::fmt::Debug for Rgba {
+    /// Only the size: a picture's pixels would fill a log or a failed assertion.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rgba({}x{})", self.width, self.height)
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Rgba, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
