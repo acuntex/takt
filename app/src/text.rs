@@ -24,6 +24,10 @@ pub enum Face {
     Sans,
 }
 
+/// SDL2_ttf shares one FreeType library; the scene worker and the drawing loop each have their
+/// own `Fonts` and take turns with it.
+static TTF_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub struct Fonts {
     sdl: Sdl,
     ttf: Ttf,
@@ -49,6 +53,17 @@ impl Fonts {
 
     /// Rasterises one line; `None` when there is nothing to draw.
     pub fn line(
+        &self,
+        face: Face,
+        size: i32,
+        text: &str,
+        color: [u8; 4],
+    ) -> Result<Option<Rgba>, String> {
+        let _turn = TTF_LOCK.lock();
+        self.line_locked(face, size, text, color)
+    }
+
+    fn line_locked(
         &self,
         face: Face,
         size: i32,
@@ -95,15 +110,16 @@ impl Fonts {
         color: [u8; 4],
         track: i32,
     ) -> Result<Option<Rgba>, String> {
+        let _turn = TTF_LOCK.lock();
         if track == 0 {
-            return self.line(face, size, text, color);
+            return self.line_locked(face, size, text, color);
         }
         let mut glyphs = Vec::new();
         let mut x = 0;
         for c in text.chars() {
             let one = c.to_string();
-            let advance = self.width(face, size, &one);
-            if let Some(image) = self.line(face, size, &one, color)? {
+            let advance = self.width_locked(face, size, &one);
+            if let Some(image) = self.line_locked(face, size, &one, color)? {
                 glyphs.push((x, image));
             }
             x += advance + track;
@@ -139,6 +155,11 @@ impl Fonts {
 
     /// The width in pixels of `text` set in `face` at `size`; 0 for nothing or on failure.
     pub fn width(&self, face: Face, size: i32, text: &str) -> i32 {
+        let _turn = TTF_LOCK.lock();
+        self.width_locked(face, size, text)
+    }
+
+    fn width_locked(&self, face: Face, size: i32, text: &str) -> i32 {
         let (Some(text), Ok(font)) = (clean(text), self.font(face, size)) else {
             return 0;
         };

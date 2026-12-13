@@ -6,6 +6,8 @@
 use crate::anim::{Curve, Tween};
 use crate::art;
 use crate::memo::Memo;
+use crate::pixels::Rgba;
+use crate::plan::{self, Plan, Spec};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -13,7 +15,6 @@ use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
 use crate::figure_draw::FigureArt;
 use crate::layers::Layer;
 use crate::motion::{self, Kind, Pose, Shown};
-use crate::palette::mix;
 use crate::react::Reaction;
 use crate::screen::{Cover, Empty, Mode, View};
 use crate::stage::Lights;
@@ -21,17 +22,17 @@ use crate::text::{Face, Fonts};
 use crate::wrap;
 use crate::{empty, shapes};
 
-const COVER: f32 = 600.0;
+pub(crate) const COVER: f32 = 600.0;
 const COVER_X: f32 = 150.0;
 const COVER_Y: f32 = 190.0;
 /// How far the hit ring's halo reaches beyond the cover's edge in its picture.
 const HALO_MARGIN: f32 = 100.0;
 const COLUMN_X: f32 = 870.0;
-const COLUMN_W: i32 = 954;
+pub(crate) const COLUMN_W: i32 = 954;
 const COLUMN_BOTTOM: f32 = 710.0;
-const TITLE_SIZES: [i32; 11] = [124, 120, 116, 112, 108, 104, 100, 96, 92, 88, 84];
-const TITLE_MAX_H: i32 = 330;
-const TITLE_LINE: f32 = 1.02;
+pub(crate) const TITLE_SIZES: [i32; 11] = [124, 120, 116, 112, 108, 104, 100, 96, 92, 88, 84];
+pub(crate) const TITLE_MAX_H: i32 = 330;
+pub(crate) const TITLE_LINE: f32 = 1.02;
 const PROGRESS: Rect = Rect {
     x: COLUMN_X,
     y: 748.0,
@@ -67,8 +68,8 @@ const NOD_SCALE: f32 = 0.035;
 const ROOM_TINT: f32 = 0.52;
 /// The room picture: the blurred cover spread over the screen, big enough that the GPU's own
 /// stretch of it shows no slope changes.
-const ROOM_W: u32 = 480;
-const ROOM_H: u32 = 270;
+pub(crate) const ROOM_W: u32 = 480;
+pub(crate) const ROOM_H: u32 = 270;
 const GAP: f32 = 22.0;
 const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
 const LIGHT: [u8; 3] = [253, 240, 185];
@@ -202,7 +203,7 @@ fn caption_anchor(block: Option<Block>) -> (f32, f32) {
 }
 
 /// The caption's width: that of the idle cover.
-fn caption_width() -> i32 {
+pub(crate) fn caption_width() -> i32 {
     (COVER * crate::idle::SCALE) as i32
 }
 
@@ -234,7 +235,7 @@ fn figure_look(text: [u8; 3], acc: [u8; 3]) -> ([f32; 4], [f32; 4]) {
     (unit(text, FIGURE_STROKE), unit(acc, 1.0))
 }
 
-fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
+pub(crate) fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
     [r, g, b, 255]
 }
 
@@ -248,7 +249,10 @@ impl Scene {
         match view.mode {
             Mode::Brand(kind) => Self::brand(renderer, fonts, view, kind),
             Mode::Playing | Mode::Paused | Mode::Offline => {
-                Self::playing(renderer, fonts, fixed, view)
+                // Made here, on the calling thread: the loop prefers `from_plan` with a plan a
+                // worker made.
+                let spec = Spec::of(view).ok_or("not a playing view")?;
+                Self::from_plan(renderer, fixed, &spec, plan::make(fonts, &spec)?)
             }
         }
     }
@@ -410,16 +414,26 @@ impl Scene {
         }
     }
 
+    /// The scene of a playing track from its prepared pictures; the GL work (the uploads) only.
+    pub fn from_plan(
+        renderer: &Renderer,
+        fixed: &Fixed,
+        spec: &Spec,
+        plan: Plan,
+    ) -> Result<Self, String> {
+        Self::playing(renderer, fixed, spec, plan)
+    }
+
     fn playing(
         renderer: &Renderer,
-        fonts: &Fonts,
         fixed: &Fixed,
-        view: &View,
+        spec: &Spec,
+        plan: Plan,
     ) -> Result<Self, String> {
-        let p = &view.palette;
+        let p = &spec.palette;
         let mut scene = Self::empty(p.bg);
-        scene.paused = matches!(view.mode, Mode::Paused);
-        scene.offline = matches!(view.mode, Mode::Offline);
+        scene.paused = spec.paused;
+        scene.offline = spec.offline;
         scene.track = true;
         scene.acc = p.acc;
         scene.pri = p.pri;
@@ -430,37 +444,21 @@ impl Scene {
             let side = (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32;
             scene.idle_figure = Some(fixed.figure(renderer, side));
         }
-        if !scene.offline {
-            let width = caption_width();
-            let title_text = view.title.to_uppercase();
-            let title = wrap::ellipsize(&title_text, width, &|s: &str| {
-                fonts.width(Face::Display, 36, s)
+        let mut y = CAPTION_GAP;
+        for line in &plan.caption {
+            let texture = renderer.upload(line);
+            let (w, h) = (texture.width as f32, texture.height as f32);
+            let rect = Rect {
+                x: -w / 2.0,
+                y,
+                w,
+                h,
+            };
+            y += h + CAPTION_LINE_GAP;
+            scene.caption.push(Part {
+                texture: Rc::new(texture),
+                rect,
             });
-            let artist = wrap::ellipsize(&view.artist, width, &|s: &str| {
-                fonts.width(Face::Sans, 24, s)
-            });
-            let mut y = CAPTION_GAP;
-            for line in [
-                fonts.line(Face::Display, 36, &title, rgba(p.text))?,
-                fonts.line(Face::Sans, 24, &artist, rgba(mix(p.text, p.bg, 0.25)))?,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let texture = renderer.upload(&line);
-                let (w, h) = (texture.width as f32, texture.height as f32);
-                let rect = Rect {
-                    x: -w / 2.0,
-                    y,
-                    w,
-                    h,
-                };
-                y += h + CAPTION_LINE_GAP;
-                scene.caption.push(Part {
-                    texture: Rc::new(texture),
-                    rect,
-                });
-            }
         }
         let cover_rect = Rect {
             x: COVER_X,
@@ -469,18 +467,14 @@ impl Scene {
             h: COVER,
         };
 
-        match &view.cover {
-            Cover::Image(image) => {
-                scene.room = Some(renderer.upload(&art::room_picture(image, ROOM_W, ROOM_H)));
-                let mut square = art::downscale(image, COVER as u32);
-                let radius = 10.0 * square.width as f32 / COVER;
-                art::round_corners(&mut square, radius);
-                scene.cover.push(Part {
-                    texture: renderer.upload(&square).into(),
-                    rect: cover_rect,
-                });
-            }
-            Cover::Sleeve => scene.sleeve(renderer, view, cover_rect),
+        scene.room = plan.room.as_ref().map(|room| renderer.upload(room));
+        match (&spec.cover, plan.cover.as_slice()) {
+            (Cover::Sleeve, [base, triangle]) => scene.sleeve(renderer, base, triangle, cover_rect),
+            (_, [square]) => scene.cover.push(Part {
+                texture: renderer.upload(square).into(),
+                rect: cover_rect,
+            }),
+            _ => return Err("the plan does not match its cover".into()),
         }
 
         let margin = HALO_MARGIN;
@@ -497,20 +491,17 @@ impl Scene {
             texture: fixed.sheen(renderer),
             rect: cover_rect,
         });
-        scene.column(renderer, fonts, fixed, view)?;
+        scene.column(renderer, fixed, spec, plan);
         Ok(scene)
     }
 
     /// The sleeve: a palette-tinted gradient and a play triangle, no text.
-    fn sleeve(&mut self, renderer: &Renderer, view: &View, rect: Rect) {
-        let p = &view.palette;
-        let mut base = art::sleeve(COVER as u32, mix(p.pri, [0, 0, 0], 0.35), p.bg);
-        art::round_corners(&mut base, 10.0);
+    fn sleeve(&mut self, renderer: &Renderer, base: &Rgba, triangle: &Rgba, rect: Rect) {
         self.cover.push(Part {
-            texture: renderer.upload(&base).into(),
+            texture: renderer.upload(base).into(),
             rect,
         });
-        let triangle = renderer.upload(&art::triangle(48, 86, p.acc));
+        let triangle = renderer.upload(triangle);
         self.cover.push(Part {
             rect: Rect {
                 x: rect.x + 452.0,
@@ -523,50 +514,12 @@ impl Scene {
     }
 
     /// State line, title, artist and album, stacked upward from the bottom of the column.
-    fn column(
-        &mut self,
-        renderer: &Renderer,
-        fonts: &Fonts,
-        fixed: &Fixed,
-        view: &View,
-    ) -> Result<(), String> {
-        let p = &view.palette;
-        let upper = view.title.to_uppercase();
-        let fitted = wrap::fit(
-            &upper,
-            &TITLE_SIZES,
-            COLUMN_W,
-            TITLE_MAX_H,
-            TITLE_LINE,
-            &|size, s| fonts.width(Face::Display, size, s),
-        );
-        let slot = fitted.size as f32 * TITLE_LINE;
-
-        let sans = |size: i32, text: &str| {
-            let w = |s: &str| fonts.width(Face::Sans, size, s);
-            wrap::ellipsize(text, COLUMN_W, &w)
-        };
-        let artist = fonts.line(Face::Sans, 46, &sans(46, &view.artist), rgba(p.text))?;
-        let album = fonts.line(
-            Face::Sans,
-            30,
-            &sans(30, &view.album),
-            rgba(mix(p.text, p.bg, 0.4)),
-        )?;
-        let word = match (self.offline, self.paused) {
-            (true, _) => "Offline \u{b7} reconnecting",
-            (_, true) => "Paused",
-            _ => "Playing",
-        };
-        // The word is sand; only the glyph carries the accent.
-        let state = fonts.line(Face::Sans, 32, word, rgba(mix(p.text, p.bg, 0.25)))?;
-
+    fn column(&mut self, renderer: &Renderer, fixed: &Fixed, spec: &Spec, plan: Plan) {
+        let p = &spec.palette;
+        let slot = plan.slot;
+        let lines = plan.title.len();
         let mut y = COLUMN_BOTTOM;
-        let mut place = |scene: &mut Self,
-                         group: usize,
-                         image: Option<crate::pixels::Rgba>,
-                         x: f32,
-                         gap: f32| {
+        let mut place = |scene: &mut Self, group: usize, image: Option<Rgba>, x: f32, gap: f32| {
             let Some(image) = image else { return };
             let texture = renderer.upload(&image);
             y -= texture.height as f32;
@@ -585,16 +538,14 @@ impl Scene {
             ));
             y -= gap;
         };
-        place(self, 3, album, COLUMN_X, 6.0);
-        place(self, 2, artist, COLUMN_X, GAP);
+        place(self, 3, plan.album, COLUMN_X, 6.0);
+        place(self, 2, plan.artist, COLUMN_X, GAP);
 
-        y -= slot * fitted.lines.len() as f32;
+        y -= slot * lines as f32;
         let top = y;
-        for (i, line) in fitted.lines.iter().enumerate() {
-            let Some(image) = fonts.line(Face::Display, fitted.size, line, rgba(p.text))? else {
-                continue;
-            };
-            let texture = renderer.upload(&image);
+        for (i, image) in plan.title.iter().enumerate() {
+            let Some(image) = image else { continue };
+            let texture = renderer.upload(image);
             let rect = Rect {
                 x: COLUMN_X,
                 y: top + slot * i as f32 + (slot - texture.height as f32) / 2.0,
@@ -613,7 +564,7 @@ impl Scene {
 
         // The state line: a glyph, then the word.
         let glyph_w = 26.0;
-        if let Some(image) = state {
+        if let Some(image) = plan.state {
             y -= image.height as f32;
             self.glyph_at = Rect {
                 x: COLUMN_X,
@@ -659,7 +610,6 @@ impl Scene {
                 });
             }
         }
-        Ok(())
     }
 
     /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
@@ -1084,6 +1034,13 @@ impl Default for Stage {
 }
 
 impl Stage {
+    /// Whether the shown scene is not the one `view` asks for.
+    pub fn stale(&self, view: &View) -> bool {
+        self.shown
+            .as_ref()
+            .is_none_or(|e| e.revision != view.revision)
+    }
+
     /// Builds a scene for `view` when it differs from the shown one and starts the transition.
     pub fn update(
         &mut self,
