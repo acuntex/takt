@@ -38,14 +38,11 @@ Preconditions:
   result is not the glibc 2.24 artifact.
 - GNU `ar` (used by `install-tv.sh` and `build-ipk.sh`) and Node 22 (`scripts/tv/inspect.js` uses
   the built-in `WebSocket`; Node 20 fails there).
-- CDP port `9998` is reachable on the TV (the app's dev-mode browser). `scripts/tv/inspect.js` fails
-  without it.
 
 Then:
 
-1. If `web/` changed, bump the `?v=` query in `web/index.html` (4 occurrences) and
-   `packaging/app-index.html` (2) first — the TV caches by URL, and without the bump a check can
-   compare matching values while the TV serves the old assets.
+1. Nothing to bump: the screen is the native app (`takt-app`), which has no cached page. What the TV
+   runs is identified by the hashes of its two binaries (step 5).
 
 2. Build, and record the artifact:
 
@@ -86,21 +83,19 @@ Then:
    exits before it sends or prints anything, and the app never moves. Verified on the TV: with the
    pipe it answers, without it the call is silent and does nothing.
 
-   Retry the next step for up to 30 seconds: the wrapper polls, then redirects to `127.0.0.1:3927`,
-   and CDP only sees the app page after that. The wrapper's "Takt needs one restart" page is a
-   failed check, not a wait.
+   Wait up to 30 seconds for the app to appear before the next step.
 
 5. Inspect:
 
    ```sh
-   TV_HOST=<tv-ip> node scripts/tv/inspect.js
+   TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/tv-ssh.sh \
+     'sha256sum /proc/$(pgrep -x takt)/exe /media/developer/apps/usr/palm/applications/com.github.acuntex.takt/takt-app'
    ```
 
-   The page URL (the wrapper's target from `packaging/app-index.html`) and every JS/CSS asset in the
-   `resources` line that carries a `?v=` query — `style.css`, `progress.js`, `visual.js`, `app.js` —
-   must match their source: the URL from `packaging/app-index.html`, the queries from
-   `web/index.html`. When `web/` changed those values are new; for a daemon-only change they stay
-   the same, and that is recorded as such. The font `anton.ttf` is loaded without a query.
+   The two hashes must equal those of the `takt` and `takt-app` binaries inside the artifact built
+   in step 2 (extract them from the IPK on the host). The running daemon is the one in the artifact,
+   and the app the user sees is the one in the artifact; a mismatch means a stale process (restart
+   the service, close and reopen the app) or a stale install.
 
 6. Exercise the touched surface. Write the evidence block into a PR comment.
 
@@ -161,6 +156,11 @@ or absolute path.
 
 ## Preconditions for a release
 
+- **Required checks.** The CI job `ui` was removed together with the web UI. If the branch
+  protection of `main` still lists `ui` as required, the first pull request into `main` waits for it
+  forever: the maintainer removes it from the required checks (settings, not an agent step). Do not
+  add a placeholder job.
+
 _Release order_ builds and publishes, _The Channel check itself_ tests the user path. You need: GNU
 `ar` (used by `build-ipk.sh` and the generator), Node 22 (`inspect.js`, `ma.mjs`), `cargo-zigbuild`,
 `zig`, `npx` with network access (the Channel IPK is packaged with `@webos-tools/cli@3.2.6`), Python
@@ -185,8 +185,8 @@ workflow, `dry_run` on) builds on any branch and keeps the files as a workflow a
 
 ## Release order
 
-0. Start from a clean, current `main`. Both builders package the working tree (the binary embeds
-   `web/`), so an uncommitted change would ship inside an artifact the tag does not contain:
+0. Start from a clean, current `main`. Both builders package the working tree (the binaries embed
+   their assets), so an uncommitted change would ship inside an artifact the tag does not contain:
 
    ```sh
    git switch main && git pull --ff-only
@@ -306,12 +306,11 @@ With permission, and only when nobody is watching:
 4. Confirm the assets:
 
    ```sh
-   TV_HOST=<tv-ip> node scripts/tv/inspect.js
+   TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/tv-ssh.sh \
+     'sha256sum /proc/$(pgrep -x takt)/exe /media/developer/apps/usr/palm/applications/com.github.acuntex.takt/takt-app'
    ```
 
-   The page URL and each versioned asset must match the built UI — the page URL from
-   `packaging/app-index.html`, the asset queries from `web/index.html`. A new value when `web/`
-   changed, the unchanged one otherwise.
+   The hashes must equal those of the `takt` and `takt-app` binaries in the installed artifact.
 
 5. Confirm that Music Assistant still sees the player:
 
