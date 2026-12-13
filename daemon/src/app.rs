@@ -91,6 +91,10 @@ fn artwork_channels() -> Vec<Option<ArtworkChannel>> {
 /// player stays at full scale for Music Assistant and a volume command changes nothing.
 pub const MA_VOLUME: u8 = 100;
 
+/// One reading of the TV's volume: the level (none while an external speaker rules the loudness),
+/// the mute state and the audio scenario.
+pub type VolumeReading = (Option<u8>, bool, Option<String>);
+
 /// TV-master audio control seam.
 ///
 /// Tests use fakes; `main` provides the productive Luna/LS2 bridge over the backend-independent
@@ -321,7 +325,7 @@ pub struct App {
     /// Playback controls of the live client connection; `None` while disconnected.
     control: Option<ControlHandle>,
     command_receiver: Option<mpsc::UnboundedReceiver<String>>,
-    volume_receiver: Option<mpsc::UnboundedReceiver<(u8, bool)>>,
+    volume_receiver: Option<mpsc::UnboundedReceiver<VolumeReading>>,
     /// Shared PCM levels for the reactive UI; `None` in hermetic fixtures.
     visual: Option<SharedAudioVisual>,
     /// Dated beats and loudness from the server for `/events`; `None` in hermetic fixtures.
@@ -367,7 +371,7 @@ impl App {
     }
 
     /// Adds external TV volume/mute events reported to MA only while playback is `Playing`.
-    pub fn with_volume_events(mut self, receiver: mpsc::UnboundedReceiver<(u8, bool)>) -> Self {
+    pub fn with_volume_events(mut self, receiver: mpsc::UnboundedReceiver<VolumeReading>) -> Self {
         self.volume_receiver = Some(receiver);
         self
     }
@@ -376,11 +380,12 @@ impl App {
     ///
     /// This runs before the client connects, so the first `client/state` advertises the real TV
     /// level instead of the safe placeholder 0.
-    pub fn with_tv_volume(self, volume: u8, muted: bool) -> Self {
+    pub fn with_tv_volume(self, volume: Option<u8>, muted: bool, scenario: Option<String>) -> Self {
         // The initial Luna snapshot is the TV's observed state: it is recorded, and nothing in
         // the daemon overrides it later.
         let mut state = self.state.write().expect("app state lock poisoned");
-        state.volume = Some(volume);
+        state.volume = volume;
+        state.volume_scenario = scenario;
         state.muted = muted;
         drop(state);
         self
@@ -676,12 +681,18 @@ impl App {
     /// Applies one external TV volume/mute event and returns whether MA should be notified.
     /// The TV's state is always recorded, for the UI and `/api/status`. MA hears only about a
     /// mute change, and only while `Playing`; the TV's level is never sent to it.
-    pub fn handle_external_volume(&mut self, volume: u8, muted: bool) -> bool {
+    pub fn handle_external_volume(
+        &mut self,
+        volume: Option<u8>,
+        muted: bool,
+        scenario: Option<String>,
+    ) -> bool {
         // The TV is the source of truth, a mute the viewer pressed on the remote included: it is
         // recorded here and, while playing, reported to MA. The daemon adds nothing of its own.
         let mut state = self.state.write().expect("app state lock poisoned");
         let mute_changed = state.muted != muted;
-        state.volume = Some(volume);
+        state.volume = volume;
+        state.volume_scenario = scenario;
         state.muted = muted;
         mute_changed && state.state == PlaybackState::Playing
     }
@@ -919,8 +930,8 @@ impl App {
                     // branch so it cannot spin; the connection continues normally.
                     self.command_receiver = None;
                 }
-                SessionInput::Volume(Some((volume, muted))) => {
-                    self.push_external_volume(volume, muted).await;
+                SessionInput::Volume(Some((volume, muted, scenario))) => {
+                    self.push_external_volume(volume, muted, scenario).await;
                 }
                 SessionInput::Volume(None) => {
                     // No Luna backend (or a dropped backend) must not spin or disconnect audio.
@@ -952,8 +963,13 @@ impl App {
     }
 
     /// Records one external TV volume/mute event and reports a mute change to MA while playing.
-    async fn push_external_volume(&mut self, volume: u8, muted: bool) {
-        let report = self.handle_external_volume(volume, muted);
+    async fn push_external_volume(
+        &mut self,
+        volume: Option<u8>,
+        muted: bool,
+        scenario: Option<String>,
+    ) {
+        let report = self.handle_external_volume(volume, muted, scenario);
         let Some(control) = self.control.clone() else {
             return;
         };
@@ -1028,7 +1044,7 @@ impl App {
 enum SessionInput {
     Event(Event),
     Command(Option<String>),
-    Volume(Option<(u8, bool)>),
+    Volume(Option<VolumeReading>),
 }
 
 /// A controller command from the HTTP layer, read.
@@ -1077,8 +1093,8 @@ async fn next_command(receiver: &mut Option<mpsc::UnboundedReceiver<String>>) ->
 
 /// Waits for an external TV audio event, or forever when no receiver was installed.
 async fn next_volume_event(
-    receiver: &mut Option<mpsc::UnboundedReceiver<(u8, bool)>>,
-) -> Option<(u8, bool)> {
+    receiver: &mut Option<mpsc::UnboundedReceiver<VolumeReading>>,
+) -> Option<VolumeReading> {
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
@@ -1442,8 +1458,11 @@ mod tests {
 
         let (volume_tx, volume_rx) = mpsc::unbounded_channel();
         let mut volumes = Some(volume_rx);
-        volume_tx.send((30, true)).expect("send");
-        assert_eq!(next_volume_event(&mut volumes).await, Some((30, true)));
+        volume_tx.send((Some(30), true, None)).expect("send");
+        assert_eq!(
+            next_volume_event(&mut volumes).await,
+            Some((Some(30), true, None))
+        );
         drop(volume_tx);
         assert_eq!(next_volume_event(&mut volumes).await, None);
     }

@@ -14,12 +14,20 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use serde::Deserialize;
 
+/// What the TV reports for "no level" while the sound goes to an external speaker.
+const UNKNOWN_LEVEL: i64 = -1;
+
 /// Parsed LS2 `getVolume` reply, independent of the FFI message lifetime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VolumeReply {
     pub accepted: bool,
     pub volume: Option<u8>,
+    /// The reply said "no level" (-1): an external speaker rules the loudness. Not set when the
+    /// `volume` key is absent, which is only a partial reply.
+    pub level_unknown: bool,
     pub muted: Option<bool>,
+    /// The audio scenario the reply names, such as `mastervolume_ext_speaker_arc`.
+    pub scenario: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -29,22 +37,27 @@ struct WireVolumeReply {
     volume: Option<i64>,
     #[serde(default, alias = "muteStatus")]
     muted: Option<bool>,
+    #[serde(default)]
+    scenario: Option<String>,
 }
 
 /// Parses both root/master subscription replies without touching LS2.
 pub(crate) fn parse_volume_reply(payload: &str) -> Result<VolumeReply> {
     let wire: WireVolumeReply = serde_json::from_str(payload)?;
-    let volume = match wire.volume {
+    let (volume, level_unknown) = match wire.volume {
+        Some(UNKNOWN_LEVEL) => (None, true),
         Some(volume) if !(0..=100).contains(&volume) => {
             bail!("TV volume {volume} out of range (0-100)")
         }
-        Some(volume) => Some(volume as u8),
-        None => None,
+        Some(volume) => (Some(volume as u8), false),
+        None => (None, false),
     };
     Ok(VolumeReply {
         accepted: wire.accepted,
         volume,
+        level_unknown,
         muted: wire.muted,
+        scenario: wire.scenario,
     })
 }
 
@@ -57,18 +70,18 @@ pub fn mute_reply_result(payload: &str) -> Result<(), String> {
 }
 
 /// Last raw TV snapshot used by the webOS 4 polling fallback to suppress duplicate polls.
-/// The initial snapshot is a change; afterwards only volume/mute transitions reach `AudioState`.
+/// The initial snapshot is a change; afterwards only a change of level, mute or audio scenario
+/// reaches `AudioState`.
 #[derive(Debug, Default)]
 pub struct VolumeObservation {
-    volume: Option<u8>,
-    muted: bool,
+    seen: Option<(Option<u8>, bool, Option<String>)>,
 }
 
 impl VolumeObservation {
-    pub fn changed(&mut self, volume: u8, muted: bool) -> bool {
-        let changed = self.volume != Some(volume) || self.muted != muted;
-        self.volume = Some(volume);
-        self.muted = muted;
+    pub fn changed(&mut self, volume: Option<u8>, muted: bool, scenario: Option<&str>) -> bool {
+        let now = (volume, muted, scenario.map(str::to_owned));
+        let changed = self.seen.as_ref() != Some(&now);
+        self.seen = Some(now);
         changed
     }
 }
@@ -85,8 +98,9 @@ pub(crate) fn needs_volume_poll(polling_started: bool, master_fallback_attempted
 /// Own writes are echoes only strictly inside this 500 ms window.
 pub const ECHO_WINDOW: Duration = Duration::from_millis(500);
 
-/// Boxed subscription callback, invoked with `(volume, muted)` on the backend's callback thread.
-pub type VolumeCallback = Box<dyn Fn(u8, bool) + Send + 'static>;
+/// Boxed subscription callback, invoked with the level (none while an external speaker rules the
+/// loudness), the mute state and the audio scenario on the backend's callback thread.
+pub type VolumeCallback = Box<dyn Fn(Option<u8>, bool, Option<String>) + Send + 'static>;
 
 /// Small transport seam implemented by the Luna worker and by hermetic test fakes.
 pub trait AudioBackend: Send + Sync {
@@ -144,7 +158,8 @@ pub fn should_log_poll_failure(failures: u32) -> bool {
 /// that comes with it.
 #[derive(Debug, Default)]
 pub struct AudioState {
-    last_volume: Option<u8>,
+    /// The last level and scenario seen; `None` until the first reading.
+    last_reading: Option<(Option<u8>, Option<String>)>,
     muted: bool,
     mute_echoes: Vec<Echo<bool>>,
 }
@@ -168,7 +183,13 @@ impl AudioState {
 
     /// Returns the external event to deliver, or `None` for an echo or an unchanged snapshot.
     /// Delivery is independent of playback state; the App gates MA reporting.
-    pub fn external_event(&mut self, volume: u8, muted: bool, now: Duration) -> Option<(u8, bool)> {
+    pub fn external_event(
+        &mut self,
+        volume: Option<u8>,
+        muted: bool,
+        scenario: Option<String>,
+        now: Duration,
+    ) -> Option<ExternalEvent> {
         prune_echoes(&mut self.mute_echoes, now);
 
         let mute_echo = self.mute_echoes.iter().any(|echo| echo.matches(muted, now));
@@ -176,17 +197,24 @@ impl AudioState {
         // A mute subscription snapshot also carries the current volume. If that snapshot merely
         // acknowledges our mute, an initially unknown level is not a new external volume event.
         // A genuinely different level is still reported.
-        let volume_is_mute_snapshot = mute_echo && self.last_volume.is_none();
-        let external_volume = self.last_volume != Some(volume) && !volume_is_mute_snapshot;
+        let volume_is_mute_snapshot = mute_echo && self.last_reading.is_none();
+        let reading = (volume, scenario);
+        let external_volume =
+            self.last_reading.as_ref() != Some(&reading) && !volume_is_mute_snapshot;
         let external_mute = !mute_echo && muted != self.muted;
         let external = external_volume || external_mute;
 
-        self.last_volume = Some(volume);
+        let (volume, scenario) = reading.clone();
+        self.last_reading = Some(reading);
         self.muted = muted;
 
-        external.then_some((volume, muted))
+        external.then_some((volume, muted, scenario))
     }
 }
+
+/// An external TV audio event: the level (none while an external speaker rules the loudness), the
+/// mute state and the audio scenario.
+pub type ExternalEvent = (Option<u8>, bool, Option<String>);
 
 /// Backend-independent productive audio API.
 ///
@@ -222,18 +250,22 @@ impl<B: AudioBackend> Audio<B> {
 
     /// Subscribes to TV volume/mute snapshots. External changes reach `callback` in every playback
     /// state so the App can keep the shown TV level current; the App gates MA reporting.
-    pub fn subscribe(&self, callback: impl Fn(u8, bool) + Send + 'static) -> Result<()> {
+    pub fn subscribe(
+        &self,
+        callback: impl Fn(Option<u8>, bool, Option<String>) + Send + 'static,
+    ) -> Result<()> {
         let state = Arc::clone(&self.state);
         let clock = Arc::clone(&self.clock);
-        self.backend.subscribe(Box::new(move |volume, muted| {
-            let event = {
-                let mut state = state.lock().expect("audio state lock poisoned");
-                state.external_event(volume, muted, clock())
-            };
-            if let Some((volume, muted)) = event {
-                callback(volume, muted);
-            }
-        }))
+        self.backend
+            .subscribe(Box::new(move |volume, muted, scenario| {
+                let event = {
+                    let mut state = state.lock().expect("audio state lock poisoned");
+                    state.external_event(volume, muted, scenario, clock())
+                };
+                if let Some((volume, muted, scenario)) = event {
+                    callback(volume, muted, scenario);
+                }
+            }))
     }
 
     /// Writes TV mute. The TV keeps its own volume level across mute and unmute.
@@ -295,7 +327,7 @@ mod echo_tests {
 
     #[test]
     fn a_volume_outside_0_to_100_is_an_error_not_a_wrapped_byte() {
-        for volume in [-1, 101, 256, 300] {
+        for volume in [-2, 101, 256, 300] {
             let payload = format!(r#"{{"returnValue":true,"volume":{volume}}}"#);
             assert!(parse_volume_reply(&payload).is_err(), "{volume}");
         }

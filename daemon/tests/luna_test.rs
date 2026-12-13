@@ -54,7 +54,13 @@ struct FakeAudioBackend {
 impl FakeAudioBackend {
     fn emit(&self, volume: u8, muted: bool) {
         let callback = self.shared.callback.lock().expect("callback lock");
-        callback.as_ref().expect("subscription installed")(volume, muted);
+        callback.as_ref().expect("subscription installed")(Some(volume), muted, None);
+    }
+
+    /// A reading of an external speaker: no level, only the scenario and the mute.
+    fn emit_unknown_level(&self, muted: bool, scenario: &str) {
+        let callback = self.shared.callback.lock().expect("callback lock");
+        callback.as_ref().expect("subscription installed")(None, muted, Some(scenario.to_owned()));
     }
 }
 
@@ -116,11 +122,11 @@ fn playing_audio() -> PlayingAudio {
     let events = Arc::new(Mutex::new(Vec::new()));
     let callback_events = Arc::clone(&events);
     audio
-        .subscribe(move |volume, muted| {
+        .subscribe(move |volume, muted, _scenario| {
             callback_events
                 .lock()
                 .expect("events lock")
-                .push((volume, muted));
+                .push((volume.expect("these tests emit levels"), muted));
         })
         .expect("subscription succeeds");
     audio.set_playing(true);
@@ -341,12 +347,118 @@ fn veto_reply_requires_both_return_value_and_active_subscription() {
 #[test]
 fn volume_observation_emits_only_initial_and_changed_snapshots() {
     let mut observation = VolumeObservation::default();
-    assert!(observation.changed(23, false), "initial snapshot");
-    assert!(!observation.changed(23, false), "duplicate poll");
-    assert!(observation.changed(24, false), "external volume");
-    assert!(!observation.changed(24, false), "duplicate poll");
-    assert!(observation.changed(24, true), "external mute");
-    assert!(observation.changed(24, false), "external unmute");
+    assert!(
+        observation.changed(Some(23), false, None),
+        "initial snapshot"
+    );
+    assert!(
+        !observation.changed(Some(23), false, None),
+        "duplicate poll"
+    );
+    assert!(
+        observation.changed(Some(24), false, None),
+        "external volume"
+    );
+    assert!(
+        !observation.changed(Some(24), false, None),
+        "duplicate poll"
+    );
+    assert!(observation.changed(Some(24), true, None), "external mute");
+    assert!(
+        observation.changed(Some(24), false, None),
+        "external unmute"
+    );
+}
+
+#[test]
+fn volume_observation_also_follows_the_scenario_and_an_unknown_level() {
+    let mut observation = VolumeObservation::default();
+    let tv = Some("mastervolume_tv_speaker");
+    let arc = Some("mastervolume_ext_speaker_arc");
+    assert!(observation.changed(Some(10), false, tv), "initial snapshot");
+    assert!(!observation.changed(Some(10), false, tv), "duplicate poll");
+    assert!(
+        observation.changed(Some(10), false, arc),
+        "the route changed"
+    );
+    assert!(
+        observation.changed(None, false, arc),
+        "the level became unknown"
+    );
+    assert!(!observation.changed(None, false, arc), "duplicate poll");
+    assert!(observation.changed(None, true, arc), "mute without a level");
+    assert!(observation.changed(Some(10), true, tv), "back on a level");
+}
+
+#[test]
+fn a_reply_of_an_external_speaker_without_a_level_is_a_valid_reading() {
+    let reply = parse_volume_reply(
+        r#"{"returnValue":true,"scenario":"mastervolume_ext_speaker_urcu_oss","volume":-1,"muted":true}"#,
+    )
+    .expect("-1 is the TV's 'no level', not an error");
+    assert!(reply.accepted);
+    assert_eq!(reply.volume, None);
+    assert!(reply.level_unknown);
+    assert_eq!(reply.muted, Some(true));
+    assert_eq!(
+        reply.scenario.as_deref(),
+        Some("mastervolume_ext_speaker_urcu_oss")
+    );
+
+    let silent = parse_volume_reply(r#"{"returnValue":true,"muted":false}"#)
+        .expect("a reply without a volume key parses");
+    assert_eq!(silent.volume, None);
+    assert!(
+        !silent.level_unknown,
+        "an absent key is not an unknown level"
+    );
+    assert_eq!(silent.scenario, None);
+
+    let arc = parse_volume_reply(
+        r#"{"returnValue":true,"scenario":"mastervolume_ext_speaker_arc","volume":0,"muted":false}"#,
+    )
+    .expect("0 is a level");
+    assert_eq!(arc.volume, Some(0));
+    assert!(!arc.level_unknown);
+    assert_eq!(
+        arc.scenario.as_deref(),
+        Some("mastervolume_ext_speaker_arc")
+    );
+
+    for bad in ["101", "-2"] {
+        let payload = format!(r#"{{"returnValue":true,"volume":{bad}}}"#);
+        assert!(parse_volume_reply(&payload).is_err(), "{bad} stays invalid");
+    }
+}
+
+#[test]
+fn an_unknown_level_with_a_changed_mute_is_delivered() {
+    let (audio, backend, clock, events) = playing_audio();
+    let seen: Arc<Mutex<Vec<audio::ExternalEvent>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    audio
+        .subscribe(move |volume, muted, scenario| {
+            sink.lock()
+                .expect("seen lock")
+                .push((volume, muted, scenario));
+        })
+        .expect("second subscription replaces the first");
+    let _ = events;
+
+    let route = "mastervolume_ext_speaker_urcu_oss";
+    backend.emit_unknown_level(false, route);
+    clock.set_ms(100);
+    backend.emit_unknown_level(false, route);
+    clock.set_ms(200);
+    backend.emit_unknown_level(true, route);
+
+    assert_eq!(
+        seen.lock().expect("seen lock").as_slice(),
+        [
+            (None, false, Some(route.to_owned())),
+            (None, true, Some(route.to_owned())),
+        ]
+    );
 }
 
 #[test]

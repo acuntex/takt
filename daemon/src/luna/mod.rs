@@ -891,11 +891,16 @@ unsafe extern "C" fn volume_cb(
     if let Some(muted) = reply.muted {
         context.last_muted = muted;
     }
-    if let Some(volume) = reply.volume {
+    // A reply without a `volume` key is partial and leaves the level alone. A level of -1 is the
+    // TV's "no level": an external speaker rules the loudness, and that reading is delivered too.
+    if reply.volume.is_some() || reply.level_unknown {
         let muted = context.last_muted;
-        if context.observation.changed(volume, muted) {
+        if context
+            .observation
+            .changed(reply.volume, muted, reply.scenario.as_deref())
+        {
             println!("[takt] audio/getVolume changed -> {payload}");
-            (context.callback)(volume, muted);
+            (context.callback)(reply.volume, muted, reply.scenario);
         }
     }
     true
@@ -1387,7 +1392,7 @@ mod tests {
 
     fn volume_context(ack: Option<Ack>) -> VolumeContext {
         VolumeContext {
-            callback: Box::new(|_, _| {}),
+            callback: Box::new(|_, _, _| {}),
             ack,
             master_fallback_attempted: false,
             accepted: false,
@@ -1484,7 +1489,7 @@ mod tests {
             Command::SubscribeVolume { ack, .. } => ack.send(Err("no volume".into())).unwrap(),
             _ => panic!("expected SubscribeVolume"),
         });
-        assert!(AudioBackend::subscribe(&worker, Box::new(|_, _| {})).is_err());
+        assert!(AudioBackend::subscribe(&worker, Box::new(|_, _, _| {})).is_err());
 
         let worker = worker_answering(|command| match command {
             Command::EnsureUiForeground { ack } => ack.send(Err("no launch".into())).unwrap(),
