@@ -185,14 +185,14 @@ pub fn cover_out(ms: f32) -> Pose {
 }
 
 const COVER_GONE: Pose = Pose {
-    dx: -110.0,
+    dx: -24.0,
     dy: 0.0,
-    scale: 0.92,
+    scale: 0.97,
     alpha: 0.0,
 };
 const TEXT_GONE: Pose = Pose {
     dx: 0.0,
-    dy: -20.0,
+    dy: -12.0,
     scale: 1.0,
     alpha: 0.0,
 };
@@ -200,12 +200,12 @@ const TEXT_GONE: Pose = Pose {
 /// The entering cover comes in from the right, after a short wait.
 pub fn cover_in(ms: f32) -> Pose {
     let from = Pose {
-        dx: 150.0,
+        dx: 24.0,
         dy: 0.0,
-        scale: 0.96,
+        scale: 0.97,
         alpha: 0.0,
     };
-    from.lerp(Pose::REST, EXPO_OUT.at(done(ms, 120.0, 720.0)))
+    from.lerp(Pose::REST, EXPO_OUT.at(done(ms, 120.0, 760.0)))
 }
 
 /// The poses of a scene's moving parts at the moment it starts to leave.
@@ -333,7 +333,7 @@ pub fn text_out(group: usize, ms: f32) -> Pose {
 pub fn text_in(group: usize, ms: f32) -> Pose {
     let from = Pose {
         dx: 0.0,
-        dy: 36.0,
+        dy: 16.0,
         scale: 1.0,
         alpha: 0.0,
     };
@@ -506,7 +506,7 @@ mod tests {
         }
         // It still ends where a leaving scene ends: gone.
         let end = cover_exit(arriving.cover, 420.0);
-        assert!(close(end.alpha, 0.0) && close(end.dx, -110.0) && close(end.scale, 0.92));
+        assert!(close(end.alpha, 0.0) && close(end.dx, -24.0) && close(end.scale, 0.97));
         // And it moves toward it monotonically in x.
         assert!(cover_exit(arriving.cover, 200.0).dx < arriving.cover.dx);
         assert!(close(arriving.room, room_alpha(300.0)));
@@ -593,16 +593,16 @@ mod tests {
         assert!(cover_in(300.0).alpha > 0.0);
         assert_eq!(text_in(2, 220.0 + 2.0 * 70.0 - 1.0).alpha, 0.0);
         assert!(text_in(2, 220.0 + 2.0 * 70.0 + 100.0).alpha > 0.0);
-        assert_eq!(cover_in(0.0).dx, 150.0);
-        assert!(close(cover_in(0.0).scale, 0.96));
+        assert_eq!(cover_in(0.0).dx, 24.0);
+        assert!(close(cover_in(0.0).scale, 0.97));
     }
 
     #[test]
     fn a_leaving_cover_ends_invisible_and_an_entering_one_at_rest() {
         assert_eq!(cover_out(0.0), Pose::REST);
         let gone = cover_out(420.0);
-        assert!(close(gone.alpha, 0.0) && close(gone.dx, -110.0) && close(gone.scale, 0.92));
-        let rest = cover_in(120.0 + 720.0);
+        assert!(close(gone.alpha, 0.0) && close(gone.dx, -24.0) && close(gone.scale, 0.97));
+        let rest = cover_in(120.0 + 760.0);
         assert!(close(rest.alpha, 1.0) && close(rest.dx, 0.0) && close(rest.scale, 1.0));
     }
 
@@ -611,7 +611,7 @@ mod tests {
         // Group 1 starts 35 ms after group 0 on the way out and 70 ms on the way in.
         assert!(text_out(0, 100.0).alpha < text_out(1, 100.0).alpha);
         assert!(text_in(0, 400.0).alpha > text_in(1, 400.0).alpha);
-        assert!(close(text_out(3, 3.0 * 35.0 + 240.0).dy, -20.0));
+        assert!(close(text_out(3, 3.0 * 35.0 + 240.0).dy, -12.0));
         assert!(close(text_in(3, 220.0 + 3.0 * 70.0 + 560.0).dy, 0.0));
     }
 
