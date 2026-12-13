@@ -32,6 +32,7 @@ pub enum Mode {
     Brand(Empty),
 }
 
+#[derive(Clone)]
 pub enum Cover {
     Image(Arc<Rgba>),
     /// No usable artwork for this track: the drawn sleeve.
