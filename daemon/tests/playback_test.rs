@@ -123,7 +123,14 @@ fn test_app() -> (App, FakeTvControl) {
 
 /// A stream/start: the client has already opened and primed the sink.
 fn stream_start() -> PlaybackEvent {
-    PlaybackEvent::StreamStart
+    PlaybackEvent::StreamStart {
+        format: app::StreamFormat {
+            codec: "flac".to_string(),
+            rate: 48_000,
+            bits: 16,
+            channels: 2,
+        },
+    }
 }
 
 /// A stream/end as Music Assistant sends it on pause.
