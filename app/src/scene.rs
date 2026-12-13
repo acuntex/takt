@@ -8,7 +8,10 @@ use crate::art;
 use crate::memo::Memo;
 use crate::pixels::Rgba;
 use crate::plan::{self, Plan, Spec};
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
 use std::time::Instant;
 
 use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
@@ -77,35 +80,94 @@ const SAND: [u8; 3] = [182, 172, 163];
 const NEON: [u8; 3] = [184, 53, 192];
 
 /// The pictures that depend on constants only (sizes), built on first use and then shared by every
-/// scene: rasterising them anew with each track took over a second on the TV.
+/// scene: rasterising them anew with each track took over a second on the TV. Their pixels are
+/// made by a thread started with the app, so not even the first track waits for them.
 pub struct Fixed {
     figures: Memo<u32, FigureArt>,
     halos: Memo<u32, Texture>,
     sheens: Memo<(), Texture>,
+    ahead: Receiver<Rasters>,
+    rasters: RefCell<Option<Rasters>>,
+}
+
+/// The pixels the first scene needs, rasterised ahead.
+struct Rasters {
+    idle: (u32, (Rgba, Rgba)),
+    status: (u32, (Rgba, Rgba)),
+    halo: (u32, Rgba),
+    sheen: Rgba,
+}
+
+/// The side the idle dancer is rasterised at.
+fn idle_side() -> u32 {
+    (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32
 }
 
 impl Fixed {
     pub fn new() -> Self {
+        let (tx, ahead) = channel();
+        thread::spawn(move || {
+            let margin = HALO_MARGIN as u32;
+            let _ = tx.send(Rasters {
+                idle: (idle_side(), FigureArt::rasterise(idle_side())),
+                status: (FIGURE, FigureArt::rasterise(FIGURE)),
+                halo: (margin, shapes::halo(COVER as u32, margin, 18.0)),
+                sheen: shapes::sheen(COVER as u32, 10.0),
+            });
+        });
         Self {
             figures: Memo::new(),
             halos: Memo::new(),
             sheens: Memo::new(),
+            ahead,
+            rasters: RefCell::new(None),
         }
     }
 
+    /// Takes one piece out of the rasters made ahead, waiting for them if they are not done.
+    fn ahead<T>(&self, pick: impl FnOnce(&mut Rasters) -> Option<T>) -> Option<T> {
+        let mut rasters = self.rasters.borrow_mut();
+        if rasters.is_none() {
+            *rasters = self.ahead.recv().ok();
+        }
+        rasters.as_mut().and_then(pick)
+    }
+
     fn figure(&self, renderer: &Renderer, side: u32) -> Rc<FigureArt> {
-        self.figures.get(side, || FigureArt::build(renderer, side))
+        self.figures.get(side, || {
+            let made = self.ahead(|r| {
+                let (_, pixels) = if side == r.idle.0 {
+                    &mut r.idle
+                } else if side == r.status.0 {
+                    &mut r.status
+                } else {
+                    return None;
+                };
+                // Each is used once: the memo keeps the figure.
+                Some(std::mem::take(pixels))
+            });
+            match made {
+                Some(pixels) => FigureArt::from_rasters(renderer, &pixels),
+                None => FigureArt::build(renderer, side),
+            }
+        })
     }
 
     fn halo(&self, renderer: &Renderer, margin: u32) -> Rc<Texture> {
         self.halos.get(margin, || {
-            renderer.upload(&shapes::halo(COVER as u32, margin, 18.0))
+            let made = self.ahead(|r| (r.halo.0 == margin).then(|| std::mem::take(&mut r.halo.1)));
+            let image = made.unwrap_or_else(|| shapes::halo(COVER as u32, margin, 18.0));
+            renderer.upload(&image)
         })
     }
 
     fn sheen(&self, renderer: &Renderer) -> Rc<Texture> {
-        self.sheens
-            .get((), || renderer.upload(&shapes::sheen(COVER as u32, 10.0)))
+        self.sheens.get((), || {
+            let image = self
+                .ahead(|r| Some(std::mem::take(&mut r.sheen)))
+                .unwrap_or_else(|| shapes::sheen(COVER as u32, 10.0));
+            renderer.upload(&image)
+        })
     }
 }
 
@@ -441,8 +503,7 @@ impl Scene {
         scene.vignette = true;
         scene.shadow = true;
         if !scene.offline {
-            let side = (crate::idle::FIGURE / crate::idle::SCALE).ceil() as u32;
-            scene.idle_figure = Some(fixed.figure(renderer, side));
+            scene.idle_figure = Some(fixed.figure(renderer, idle_side()));
         }
         let mut y = CAPTION_GAP;
         for line in &plan.caption {

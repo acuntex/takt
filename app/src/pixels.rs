@@ -9,6 +9,7 @@ use image::{ImageFormat, ImageReader, Limits};
 const MAX_SIDE: u32 = 2048;
 
 /// Straight-alpha pixels, rows from the top, no padding.
+#[derive(Default)]
 pub struct Rgba {
     pub width: u32,
     pub height: u32,
