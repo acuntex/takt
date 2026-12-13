@@ -4,6 +4,7 @@
 
 use crate::draw::{Rect, Renderer, Texture};
 use crate::figure::Path;
+use crate::pixels::Rgba;
 use crate::shapes;
 
 /// The dot's diameter in the logo's units.
@@ -43,10 +44,19 @@ pub struct FigureArt {
 impl FigureArt {
     /// For a figure drawn at `side` pixels (the stroke is rasterised once at that size).
     pub fn build(renderer: &Renderer, side: u32) -> Self {
+        Self::from_rasters(renderer, &Self::rasterise(side))
+    }
+
+    /// The stroke's and the dot's pixels for a figure of `side` px; no GL, so any thread may.
+    pub fn rasterise(side: u32) -> (Rgba, Rgba) {
         let dot_side = (DOT_UNITS / 100.0 * side as f32 * MAX_POP).ceil() as u32;
+        (shapes::symbol(side), shapes::disc(dot_side.max(2)))
+    }
+
+    pub fn from_rasters(renderer: &Renderer, (stroke, dot): &(Rgba, Rgba)) -> Self {
         Self {
-            stroke: renderer.upload(&shapes::symbol(side)),
-            dot: renderer.upload(&shapes::disc(dot_side.max(2))),
+            stroke: renderer.upload(stroke),
+            dot: renderer.upload(dot),
             path: Path::new(),
         }
     }

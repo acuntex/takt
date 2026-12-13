@@ -100,6 +100,9 @@ const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
 
 /// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
+/// A step of the loop that takes this long is logged: what a track change still freezes with.
+const SLOW: Duration = Duration::from_millis(15);
+
 pub(crate) fn log_line(line: &str) {
     // The tests write no log (the file on a host would fill with their lines).
     if cfg!(test) {
@@ -548,12 +551,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 }
                 while let Some((revision, plan)) = prep.poll() {
                     if revision == view.revision {
+                        let uploading = Instant::now();
                         stage.update(
                             &view,
                             || Scene::from_plan(&renderer, &fixed, &spec, plan?),
                             started,
                         )?;
                         preparing = None;
+                        // Uploads are the one part of a track change the loop still does itself.
+                        let took = uploading.elapsed();
+                        if took >= SLOW {
+                            log_line(&format!("scene upload took {} ms", took.as_millis()));
+                        }
                     }
                 }
             }
