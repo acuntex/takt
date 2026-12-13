@@ -62,6 +62,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_noise_starts_with_the_bytes_of_the_fixed_generator() {
+        let noise = noise_bytes();
+        assert_eq!(noise.len(), NOISE_SIDE * NOISE_SIDE * 4);
+        assert_eq!(noise[..8], [81, 224, 123, 1, 230, 249, 186, 252]);
+    }
+
+    #[test]
     fn the_field_is_half_the_frame_and_a_quarter_where_asked() {
         assert_eq!(Size::parse(""), Size::Half);
         assert_eq!(Size::parse("nonsense"), Size::Half);
