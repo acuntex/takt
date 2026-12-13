@@ -75,6 +75,12 @@ exclude_re = [
   # timeout for the whole suite, which no test can pin (the barrier test fails on its own, but the
   # tests that flush without a write in flight hang).
   '^src/sink/process\.rs:\d+:\d+: replace == with != in Sink::flush',
+  # `in_flight_writes -= 1` as `/=` or `+=` never brings the counter back to 0, so every later flush
+  # waits for a write that is already done: the run reports a timeout, which no test can pin.
+  '^src/sink/process\.rs:\d+:\d+: replace -= with (/=|\+=) in pump_bridge_to_player',
+  # A `transport` handler that answers an empty response does nothing, so the tests that wait for
+  # the command's effect wait forever: the run reports a timeout, which no test can pin.
+  '^src/http/mod\.rs:\d+:\d+: replace transport -> Response with Default::default\(\)',
   # `previous_delay != applied_delay` only chooses whether to print the "output delay" log line.
   '^src/http/mod\.rs:\d+:\d+: replace != with == in update_config',
   # With no parent directory in the PIN path, `Path::new("").join(name)` names the same file as
