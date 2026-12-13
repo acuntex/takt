@@ -254,7 +254,7 @@ impl ClientSink for GstSink {
     /// the same edge the player reads, and every frame waits (measured: 571 of 572). The slack is
     /// also what absorbs scheduling jitter, so the offset against other players stays constant.
     fn pre_port_delay(&self) -> Duration {
-        Duration::from_millis(700)
+        Duration::from_millis(u64::from(PRE_PORT_DELAY_MS))
     }
 
     /// Reports the pipeline's underrun count; diagnostic only.
@@ -262,6 +262,10 @@ impl ClientSink for GstSink {
         self.counters.underruns.load(Ordering::Relaxed)
     }
 }
+
+/// [`Sink::pre_port_delay`] in milliseconds; the client configuration reads it to size the buffer
+/// it asks the server for.
+pub const PRE_PORT_DELAY_MS: u32 = 700;
 
 impl GstSinkHandle {
     /// Restarts both children and re-primes the decoder with the current stream's header.
