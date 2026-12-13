@@ -239,20 +239,13 @@ impl Tempo {
             return self.unlocked_estimate();
         }
         // The raw peak folded into 70 to 140 BPM (octaves do not matter for a swing).
-        let fold = |mut p: f32| {
-            while p < FOLD_MIN {
-                p *= 2.0;
-            }
-            while p > FOLD_MAX {
-                p /= 2.0;
-            }
-            p
+        let Some(folded) = fold(lag_f * HOP_S) else {
+            return self.unlocked_estimate();
         };
-        let raw = lag_f * HOP_S;
         // Only the raw peak: its 2:3, 3:2, 3:4 and 4:3 relatives as further candidates picked
         // polyrhythm grids on busy music (docs/viz-harness.md). The list stays a list for them to
         // come back behind a gate.
-        let periods = [fold(raw)];
+        let periods = [folded];
         let mut candidates: Vec<Candidate> = periods
             .into_iter()
             .map(|period| self.candidate(period, acf0))
@@ -572,9 +565,33 @@ fn gate_for(listened_s: f32) -> (f32, f32, f32) {
     )
 }
 
+/// `period` folded by factors of two into 70 to 140 BPM; none for a period that is not a positive
+/// finite number (the loops would never end).
+fn fold(mut period: f32) -> Option<f32> {
+    if !(period.is_finite() && period > 0.0) {
+        return None;
+    }
+    while period < FOLD_MIN {
+        period *= 2.0;
+    }
+    while period > FOLD_MAX {
+        period /= 2.0;
+    }
+    Some(period)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_gives_no_period_for_zero_negative_nan_or_infinite_input() {
+        for p in [0.0, -0.3, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fold(p), None, "{p}");
+        }
+        assert_eq!(fold(1.0), Some(0.5));
+        assert!((fold(0.2).unwrap() - 0.8).abs() < 1e-6);
+    }
 
     #[test]
     fn smoothstep_eases_between_its_edges() {
