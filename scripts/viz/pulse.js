@@ -3,7 +3,8 @@
 // Assistant's beats of the same track, where a second play has them. Per track it prints: how
 // often the estimate is locked, the tempo within 3 % of the (folded) Music Assistant tempo and the
 // phase error while locked (median, share within 50 ms, share more than 100 ms off: the false
-// lock), and the time to the first lock.
+// lock), the time to the first lock, the share locked after the first 16 s and the share of
+// updates whose phase jitter is above 50 ms (the gate's own figure, `Infinity` counted).
 //   cd daemon && TAKT_DUMP_PULSE=1 TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release \
 //     dump_onsets -- --ignored --nocapture | grep ^PULSE | cut -d' ' -f2- > <pulse.txt>
 //   node scripts/viz/pulse.js <recording-dir> <pulse.txt>
@@ -47,7 +48,9 @@ function run(dir, file) {
     .split("\n")
     .filter(Boolean)
     .map((l) => {
-      const [centre, next, period, conf, locked, offbeat] = l.split(" ");
+      const [centre, next, period, conf, locked, offbeat, gate] = l.split(" ");
+      // The gate field of the PULSE line is `ratio,contrast,dominance,jitter_ms`.
+      const jitter = gate ? Number(gate.split(",")[3]) : NaN;
       return {
         t: byteTime(chunks, Number(centre) * FRAME) / 1000,
         beat: byteTime(chunks, Number(next) * FRAME) / 1000,
@@ -55,11 +58,12 @@ function run(dir, file) {
         confidence: Number(conf),
         locked: locked === "true",
         offbeat: offbeat === "true",
+        jitter,
       };
     });
   const list = tracksOf(events);
   console.log(
-    "track | ref BPM | updates | locked % | tempo within 3 % (locked) | phase median ms | within 50 ms % | false lock (>100 ms) % | first lock s | off-beat lock %"
+    "track | ref BPM | updates | locked % | tempo within 3 % (locked) | phase median ms | within 50 ms % | false lock (>100 ms) % | first lock s | off-beat lock % | locked % after 16 s | jitter > 50 ms %"
   );
   list.forEach((track, i) => {
     const until = i + 1 < list.length ? list[i + 1].start / 1000 : Infinity;
@@ -79,6 +83,7 @@ function run(dir, file) {
     );
     if (!inTrack.length) return;
     const locked = inTrack.filter((s) => s.locked);
+    const late = inTrack.filter((s) => s.t - start >= 16);
     let exact = 0;
     const errs = [];
     for (const s of locked) {
@@ -111,6 +116,8 @@ function run(dir, file) {
         pct(errs.filter((e) => e > 100).length, errs.length),
         first,
         pct(locked.filter((s) => s.offbeat).length, locked.length),
+        pct(late.filter((s) => s.locked).length, late.length),
+        pct(inTrack.filter((s) => s.jitter > 50).length, inTrack.length),
       ].join(" | ")
     );
   });
