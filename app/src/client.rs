@@ -83,16 +83,27 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
     }
     let mut sse = Sse::new(reader);
     let mut fetched = None;
+    let mut viz_error_logged = false;
     loop {
         let Ok(Some(event)) = sse.next() else {
             return Ended::ConnectionLost;
         };
         match event.name.as_deref() {
             Some("viz") => {
-                if let Ok(batch) = viz::Batch::parse(&event.data, Instant::now()) {
-                    if tx.send(Event::Viz(Box::new(batch))).is_err() {
-                        return Ended::ReceiverGone;
+                match viz::Batch::parse(&event.data, Instant::now()) {
+                    Ok(batch) => {
+                        if tx.send(Event::Viz(Box::new(batch))).is_err() {
+                            return Ended::ReceiverGone;
+                        }
                     }
+                    // A whole event is lost on one unknown key: say so once per connection.
+                    Err(error) if !viz_error_logged => {
+                        viz_error_logged = true;
+                        eprintln!(
+                            "[takt-app] a viz event was not understood and is dropped: {error}"
+                        );
+                    }
+                    Err(_) => {}
                 }
                 continue;
             }
