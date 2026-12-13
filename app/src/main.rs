@@ -308,6 +308,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
     let mut smoother = progress::Smoother::default();
+    let mut last_fraction = 0.0_f32;
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
     loop {
@@ -328,9 +329,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 track: view.track,
             },
         );
-        if let (Some(_), Some(duration)) = (view.position_ms, view.duration_ms) {
-            view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
-            view.position_ms = Some(line.position_ms.max(0.0) as u64);
+        match (view.position_ms, view.duration_ms) {
+            // While the old track's fill fades out, the new track's length does not apply to it.
+            _ if line.out => view.progress = last_fraction,
+            (Some(_), Some(duration)) => {
+                view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
+                last_fraction = view.progress;
+                view.position_ms = Some(line.position_ms.max(0.0) as u64);
+            }
+            _ => {}
         }
         view.fill = line.alpha;
         // The dock controls a track; without one only Back means something.
