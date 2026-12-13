@@ -1193,6 +1193,39 @@ impl Stage {
         self.shown.as_ref().map(|e| e.since)
     }
 
+    /// What the steady screen draws over the cover and the text and the transitions used to leave
+    /// out until they ended (so it popped in): the sheen, the status figure, the idle figure and the
+    /// caption of the entering scene, at the strength of its cover and its first text line.
+    fn extras(
+        &self,
+        renderer: &Renderer,
+        scene: &Scene,
+        (cover, text): (Pose, f32),
+        (level, block): (Level, Option<Block>),
+        react: &Reaction,
+        ms: f32,
+    ) {
+        scene.sheen(
+            renderer,
+            cover,
+            level,
+            0.0,
+            crate::stage::sheen(react.treble, react.gate, react.lively) * react.on,
+        );
+        if !self.hold_figure {
+            let kept = renderer.text();
+            renderer.set_text(kept * text);
+            scene.status_figure(renderer, react);
+            renderer.set_text(kept);
+        }
+        scene.idle_figure(renderer, react);
+        scene.caption(
+            renderer,
+            block,
+            motion::caption_alpha(ms) * renderer.idle_figure(),
+        );
+    }
+
     /// `line` is how visible the thin progress line is (the dock has its own bar) and `fill` how
     /// visible its fill is (a change of track fades it).
     pub fn draw(
@@ -1276,6 +1309,7 @@ impl Stage {
                 } else {
                     motion::cover_in(ms)
                 };
+                scene.ring(renderer, pose, level, 0.0, crate::stage::ring_now(react));
                 match art {
                     Some((prev, f)) => {
                         prev.cover(renderer, pose, level);
@@ -1291,6 +1325,14 @@ impl Stage {
                     old.scene.texts(renderer, &old.texts(now));
                 }
                 scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
+                self.extras(
+                    renderer,
+                    scene,
+                    (pose, motion::text_in(0, ms).alpha),
+                    (level, block),
+                    react,
+                    ms,
+                );
             }
             (leaving @ [_, ..], Kind::Swap | Kind::EmptySwap) => {
                 if entry.kind == Kind::Swap {
@@ -1354,8 +1396,23 @@ impl Stage {
                 };
                 old.scene
                     .cover(renderer, fade(motion::cover_fade_out(ms)), level);
+                scene.ring(
+                    renderer,
+                    fade(motion::cover_fade_in(ms)),
+                    level,
+                    0.0,
+                    crate::stage::ring_now(react),
+                );
                 scene.cover(renderer, fade(motion::cover_fade_in(ms)), level);
                 scene.texts(renderer, &rest);
+                self.extras(
+                    renderer,
+                    scene,
+                    (fade(motion::cover_fade_in(ms)), 1.0),
+                    (level, block),
+                    react,
+                    ms,
+                );
             }
             _ => {
                 scene.room(renderer, 1.0, true, level, block, lights);
