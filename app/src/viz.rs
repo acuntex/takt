@@ -594,4 +594,21 @@ mod tests {
         queue.reset();
         assert_eq!(queue.len(), 0);
     }
+    /// The daemon serialises exactly this file (`daemon/src/viz.rs`): every key of it must be read,
+    /// or the app would drop a whole event on a renamed key.
+    #[test]
+    fn the_fixture_the_daemon_sends_is_read_whole() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let batch = Batch::parse(
+            include_str!("../../daemon/tests/fixtures/viz_event.json"),
+            t0,
+        )
+        .expect("the daemon's event parses");
+        assert!(batch
+            .stream
+            .is_some_and(|s| s.is_some_and(|s| s.spectrum == 16)));
+        assert!(matches!(batch.clear, Some(Clear::From(_))));
+        // beat, loudness, f_peak, spectrum, peak, onset and pulse: one frame each
+        assert_eq!(batch.frames.len(), 7);
+    }
 }

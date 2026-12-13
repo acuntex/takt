@@ -1254,4 +1254,33 @@ mod tests {
     fn the_queue_has_a_debug_form_that_names_it() {
         assert!(format!("{:?}", VizQueue::new(4)).contains("VizQueue"));
     }
+    /// The app reads this very file (`app/src/viz.rs`): the two ends of the `viz` contract are
+    /// pinned to one fixture, so a renamed key or band fails here or there.
+    #[test]
+    fn a_batch_serialises_to_the_fixture_the_app_reads() {
+        let now = Instant::now();
+        let batch = Batch {
+            stream: Some(Some(StreamInfo {
+                beat: true,
+                downbeats: true,
+                loudness: true,
+                f_peak: true,
+                peak: true,
+                spectrum: 16,
+            })),
+            clear: Some(Clear::From(now - Duration::from_millis(120))),
+            now,
+            beats: vec![(40, true)],
+            loudness: vec![(50, 700)],
+            f_peak: vec![(60, 440, 3000)],
+            spectrum: vec![(70, vec![1, 2, 3, 4])],
+            peaks: vec![(80, 9)],
+            onsets: vec![(90, 850, crate::onset::Band::Mid)],
+            pulse: Some((600, 250, 900, true)),
+        };
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/viz_event.json")).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&batch.to_json()).unwrap();
+        assert_eq!(sent, fixture);
+    }
 }

@@ -1,0 +1,18 @@
+{
+  "stream": {
+    "beat": true,
+    "downbeats": true,
+    "loudness": true,
+    "f_peak": true,
+    "peak": true,
+    "spectrum": 16
+  },
+  "clear": { "from_in_ms": -120 },
+  "beats": [{ "in_ms": 40, "downbeat": true }],
+  "loudness": [{ "in_ms": 50, "level": 700 }],
+  "f_peak": [{ "in_ms": 60, "hz": 440, "amp": 3000 }],
+  "spectrum": [{ "in_ms": 70, "bins": [1, 2, 3, 4] }],
+  "peaks": [{ "in_ms": 80, "strength": 9 }],
+  "onsets": [{ "in_ms": 90, "strength": 0.85, "band": "mid" }],
+  "pulse": { "period_ms": 600, "phase_in_ms": 250, "confidence": 0.9, "locked": true }
+}
