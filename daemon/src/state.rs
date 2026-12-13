@@ -73,6 +73,10 @@ pub struct AppState {
     pub artwork_pending: u64,
     #[serde(skip)]
     pub artwork_awaited: bool,
+    /// The wait began with a clear, not with a metadata: the image that ends it may be the next
+    /// title's, which has not arrived yet.
+    #[serde(skip)]
+    pub artwork_awaited_by_clear: bool,
     /// The most recent artist image the server delivered on channel 1; served by
     /// `GET /api/artwork/artist`, never part of the status JSON.
     #[serde(skip)]
@@ -125,6 +129,7 @@ impl AppState {
             artwork_bound_revision: 0,
             artwork_pending: 0,
             artwork_awaited: false,
+            artwork_awaited_by_clear: false,
             artist_artwork: None,
             artist_artwork_revision: 0,
             color: None,
