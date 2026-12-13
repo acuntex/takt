@@ -52,14 +52,21 @@ const WEAK_RATIO: f32 = 0.70;
 const WEAK_JITTER_MS: f32 = 20.0;
 /// Weak locks must hold for 2 s of updates, clean ones for one.
 const WEAK_UPDATES: usize = 8;
-/// The low band must favour the other phase by this factor, for `SHIFT_UPDATES` updates in a row,
-/// to move the phase half a period.
-const SHIFT_BY: f32 = 1.15;
+/// The other grid must score this factor higher than the held one, for `SHIFT_UPDATES` updates in
+/// a row, to move the phase half a period.
+const SHIFT_BY: f32 = 1.25;
 const SHIFT_UPDATES: usize = 4;
 const DOMINANCE_LOCK: f32 = 1.15;
 const DOMINANCE_UNLOCK: f32 = 1.05;
 /// Candidates whose score is within this share of the best are ties, which the prior breaks.
 const TIE: f32 = 1.05;
+/// The agreement lock: the last `AGREE_UPDATES` periods (octave-folded) lie within `AGREE_BAND` of
+/// each other, and the gate's thresholds relax with the time listened (`RELAX_FROM_S` to
+/// `RELAX_TO_S`): ratio 0.65 to 0.5, contrast 1.2 to 1.05, jitter 25 to 40 ms.
+const AGREE_UPDATES: usize = 8;
+const AGREE_BAND: f32 = 0.02;
+const RELAX_FROM_S: f32 = 16.0;
+const RELAX_TO_S: f32 = 60.0;
 
 /// What the estimator knows after an update.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,8 +93,7 @@ pub struct Gate {
     /// The period of the estimate, seconds.
     pub period: f32,
     pub locked: bool,
-    /// The phase sits half a period after the loudest points, on the low band's (only below the
-    /// clean contrast).
+    /// The held grid is the one half a period after the loudest points.
     pub offbeat: bool,
 }
 
@@ -99,15 +105,13 @@ pub struct Tempo {
     recent_sum: f32,
     /// The onset-strength curve: `(centre sample, value)`, newest last.
     curve: VecDeque<(u64, f32)>,
-    /// The same for the low band alone.
-    low_recent: VecDeque<f32>,
-    low_sum: f32,
-    low_curve: VecDeque<f32>,
-    /// The phase is held half a period after the loudest points, and how many updates in a row
-    /// the low band has favoured the other phase.
+    /// How many updates in a row the other grid has scored `SHIFT_BY` times the held one.
     shift_votes: usize,
     /// Hops since the last estimate.
     since: usize,
+    /// The periods of the last updates, and the updates heard since the start or a gap.
+    periods: VecDeque<f32>,
+    heard: usize,
     /// How far each estimate's next beat moved against the one before, in seconds (wrapped into
     /// plus or minus half a period): the phase jitter is their spread.
     jumps: VecDeque<f32>,
@@ -118,7 +122,6 @@ pub struct Tempo {
     locked: bool,
     /// Scratch for the autocorrelation.
     values: Vec<f32>,
-    low_values: Vec<f32>,
     acf: Vec<f32>,
 }
 
@@ -140,35 +143,23 @@ impl Tempo {
             recent: VecDeque::with_capacity(AVERAGE + 1),
             recent_sum: 0.0,
             curve: VecDeque::with_capacity(HISTORY + 1),
-            low_recent: VecDeque::with_capacity(AVERAGE + 1),
-            low_sum: 0.0,
-            low_curve: VecDeque::with_capacity(HISTORY + 1),
             shift_votes: 0,
             since: 0,
+            periods: VecDeque::new(),
+            heard: 0,
             jumps: VecDeque::with_capacity(JITTER_OF + 1),
             last_beat: None,
             lock_run: 0,
             unlock_run: 0,
             locked: false,
             values: Vec::with_capacity(HISTORY),
-            low_values: Vec::with_capacity(HISTORY),
             acf: vec![0.0; ACF_MAX + 2],
         }
     }
 
-    /// Takes the flux of the next hop (its centre sample, the sum over the bands and the low band's
-    /// own); returns an estimate every `STEP` hops once there is enough curve.
-    pub fn push(&mut self, centre: u64, flux: f32, low: f32) -> Option<Estimate> {
-        self.low_recent.push_back(low);
-        self.low_sum += low;
-        if self.low_recent.len() > AVERAGE {
-            self.low_sum -= self.low_recent.pop_front().unwrap_or(0.0);
-        }
-        let low_mean = self.low_sum / self.low_recent.len() as f32;
-        self.low_curve.push_back((low - low_mean).max(0.0));
-        if self.low_curve.len() > HISTORY {
-            self.low_curve.pop_front();
-        }
+    /// Takes the flux of the next hop (its centre sample, the sum over the bands; the low band's
+    /// own is not used since the hold); returns an estimate every `STEP` hops once there is enough curve.
+    pub fn push(&mut self, centre: u64, flux: f32, _low: f32) -> Option<Estimate> {
         self.recent.push_back(flux);
         self.recent_sum += flux;
         if self.recent.len() > AVERAGE {
@@ -190,8 +181,6 @@ impl Tempo {
     fn estimate(&mut self) -> Estimate {
         self.values.clear();
         self.values.extend(self.curve.iter().map(|c| c.1));
-        self.low_values.clear();
-        self.low_values.extend(self.low_curve.iter());
         let n = self.values.len();
         let x = &self.values;
         let acf0 = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
@@ -348,6 +337,8 @@ impl Tempo {
         self.locked = false;
         self.jumps.clear();
         self.last_beat = None;
+        self.periods.clear();
+        self.heard = 0;
         Estimate {
             period: 0.5,
             next_beat: 0,
@@ -364,23 +355,20 @@ impl Tempo {
         let hop = f64::from(HOP_S);
         let newest = (last - first) as f64 / HOP as f64;
         let hops = p / hop;
-        let weak_contrast = c.contrast < CONTRAST_LOCK;
         // The first grid point after the newest hop, for a grid at `theta` hops.
         let next_of = |theta: f64| {
             let m = ((newest - theta) / hops).floor() + 1.0;
             first + ((theta + m * hops) * HOP as f64).round() as u64
         };
         let seconds = |beat: u64| beat as f64 / f64::from(RATE);
-        let (grid, offbeat) = if weak_contrast {
-            self.pick_phase(&c, |theta| seconds(next_of(theta)))
-        } else {
-            self.shift_votes = 0;
-            (f64::from(c.theta), false)
-        };
+        let (grid, offbeat) = self.pick_phase(&c, |theta| seconds(next_of(theta)));
         let next_beat = next_of(grid);
         let beat_s = seconds(next_beat);
         if let Some(prev) = self.last_beat {
-            let jump = (beat_s - prev + p / 2.0).rem_euclid(p) - p / 2.0;
+            // The raw estimate's next beat against the held one, modulo half a period: a flip to
+            // the other half-period grid is the hold's business, a wobble of the grid is jitter.
+            let raw = seconds(next_of(f64::from(c.theta)));
+            let jump = half_jump(raw, prev, p);
             self.jumps.push_back(jump as f32);
             if self.jumps.len() > JITTER_OF {
                 self.jumps.pop_front();
@@ -391,13 +379,26 @@ impl Tempo {
         let contrast = c.contrast;
         let clean = ratio >= 0.5 && jitter <= 40.0 && contrast >= CONTRAST_LOCK;
         let weak = ratio >= WEAK_RATIO && jitter <= WEAK_JITTER_MS && contrast >= CONTRAST_UNLOCK;
+        // The agreement path: successive estimates keep to one period, and the longer the music
+        // has been heard the less the gate asks of ratio, contrast and jitter.
+        self.heard += 1;
+        self.periods.push_back(c.period);
+        if self.periods.len() > AGREE_UPDATES {
+            self.periods.pop_front();
+        }
+        let (ratio_min, contrast_min, jitter_max) =
+            gate_for(self.heard as f32 * STEP as f32 * HOP as f32 / RATE);
+        let agree = periods_agree(&self.periods)
+            && ratio >= ratio_min
+            && contrast >= contrast_min
+            && jitter <= jitter_max;
         let confidence = smoothstep(0.5, 0.8, ratio)
             * (1.0 - smoothstep(30.0, 70.0, jitter))
             * (0.5 + 0.5 * smoothstep(1.15, 1.6, contrast));
         if self.locked {
             if ratio < 0.35
                 || jitter > 70.0
-                || contrast < CONTRAST_UNLOCK
+                || contrast < CONTRAST_UNLOCK.min(contrast_min)
                 || dominance < DOMINANCE_UNLOCK
             {
                 self.unlock_run += 1;
@@ -408,9 +409,17 @@ impl Tempo {
             } else {
                 self.unlock_run = 0;
             }
-        } else if (clean || weak) && dominance >= DOMINANCE_LOCK {
+        } else if ((clean || weak) && dominance >= DOMINANCE_LOCK) || agree {
             self.lock_run += 1;
-            if self.lock_run >= if clean { LOCK_UPDATES } else { WEAK_UPDATES } {
+            if self.lock_run
+                >= if clean {
+                    LOCK_UPDATES
+                } else if weak {
+                    WEAK_UPDATES
+                } else {
+                    AGREE_UPDATES
+                }
+            {
                 self.locked = true;
                 self.unlock_run = 0;
             }
@@ -434,42 +443,34 @@ impl Tempo {
         }
     }
 
-    /// Below the clean contrast the loudest points may be the skank, not the beat, and which of
-    /// the two grids (the loudest points or half a period after them) the curve's argmax picks
-    /// can alternate. The grid the last estimate held (the one whose next beat is the nearer to
-    /// the last one) is kept, unless the low band (kick, one-drop) favours the other by
-    /// `SHIFT_BY` for `SHIFT_UPDATES` updates in a row; the first time the low band picks. A tie
-    /// or a silent low band keeps the phase. Returns the grid's theta and whether it is the one
-    /// half a period after the loudest points.
+    /// The phase is held: of the two grids (the loudest points, or half a period after them) the
+    /// one whose next beat is the nearer to the last one stays, unless the other scores at least
+    /// `SHIFT_BY` times higher (the contrast of the grid on the curve, which is the candidate's
+    /// score at that phase, the comb being the same) for `SHIFT_UPDATES` updates in a row. The
+    /// first time the better grid wins. Returns the grid's theta and whether it is the one half a
+    /// period after the loudest points.
     fn pick_phase(&mut self, c: &Candidate, beat_of: impl Fn(f64) -> f64) -> (f64, bool) {
         let hops = c.period / HOP_S;
-        let own = grid_mean(&self.low_values, c.theta, hops, false).unwrap_or(0.0);
-        let after = grid_mean(&self.low_values, c.theta, hops, true).unwrap_or(0.0);
-        let mean = self.low_values.iter().sum::<f32>() / self.low_values.len().max(1) as f32;
-        let floor = 0.05 * mean;
-        let thetas = [f64::from(c.theta), f64::from(c.theta + hops / 2.0)];
-        let lows = [own, after];
+        let thetas = [c.theta, c.theta + hops / 2.0];
+        let mean = self.values.iter().sum::<f32>() / self.values.len().max(1) as f32;
+        let score = |theta: f32| {
+            let on = grid_mean(&self.values, theta, hops, false).unwrap_or(0.0);
+            let off = grid_mean(&self.values, theta, hops, true).unwrap_or(0.0);
+            on / (off + 0.05 * mean).max(f32::EPSILON)
+        };
+        let scores = [score(thetas[0]), score(thetas[1])];
         let p = f64::from(c.period);
         let mut held = match self.last_beat {
             Some(prev) => {
                 let off = |k: usize| {
-                    ((beat_of(thetas[k]) - prev + p / 2.0).rem_euclid(p) - p / 2.0).abs()
+                    ((beat_of(f64::from(thetas[k])) - prev + p / 2.0).rem_euclid(p) - p / 2.0).abs()
                 };
                 usize::from(off(1) < off(0))
             }
-            None => usize::from(after > own),
+            None => usize::from(scores[1] > scores[0]),
         };
-        let other = 1 - held;
-        if lows[other] > 0.0 && lows[other] >= SHIFT_BY * (lows[held] + floor) {
-            self.shift_votes += 1;
-            if self.shift_votes >= SHIFT_UPDATES {
-                held = other;
-                self.shift_votes = 0;
-            }
-        } else {
-            self.shift_votes = 0;
-        }
-        (thetas[held], held == 1)
+        held = hold_vote(&mut self.shift_votes, scores, held);
+        (f64::from(thetas[held]), held == 1)
     }
 
     /// The spread of the last jumps of the predicted beat, in ms; infinite until there are eight.
@@ -524,6 +525,51 @@ struct Candidate {
 
 fn centre_of(curve: &VecDeque<(u64, f32)>) -> u64 {
     curve.back().map_or(0, |c| c.0)
+}
+
+/// The grid in use after one update: `held` stays unless the other scores at least `SHIFT_BY`
+/// times higher for `SHIFT_UPDATES` updates in a row (`votes` counts them).
+fn hold_vote(votes: &mut usize, scores: [f32; 2], held: usize) -> usize {
+    let other = 1 - held;
+    if scores[other] > 0.0 && scores[other] >= SHIFT_BY * scores[held] {
+        *votes += 1;
+        if *votes >= SHIFT_UPDATES {
+            *votes = 0;
+            return other;
+        }
+    } else {
+        *votes = 0;
+    }
+    held
+}
+
+/// How far the raw estimate's next beat lies from the held one (seconds), modulo half a period:
+/// a flip to the other half-period grid is the hold's business, a wobble of the grid is jitter.
+fn half_jump(raw: f64, prev: f64, p: f64) -> f64 {
+    (raw - prev + p / 4.0).rem_euclid(p / 2.0) - p / 4.0
+}
+
+/// Whether the last `AGREE_UPDATES` periods (already folded into one octave) lie within
+/// `AGREE_BAND` of each other.
+fn periods_agree(periods: &VecDeque<f32>) -> bool {
+    if periods.len() < AGREE_UPDATES {
+        return false;
+    }
+    let lo = periods.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = periods.iter().copied().fold(0.0f32, f32::max);
+    hi / lo - 1.0 <= AGREE_BAND
+}
+
+/// The agreement lock's gate after `listened_s` seconds of music: the least ratio and contrast
+/// and the most jitter (ms) it asks, easing from the strict values at `RELAX_FROM_S` to the relaxed
+/// ones at `RELAX_TO_S`.
+fn gate_for(listened_s: f32) -> (f32, f32, f32) {
+    let relax = smoothstep(RELAX_FROM_S, RELAX_TO_S, listened_s);
+    (
+        0.65 + (0.5 - 0.65) * relax,
+        1.2 + (1.05 - 1.2) * relax,
+        25.0 + (40.0 - 25.0) * relax,
+    )
 }
 
 #[cfg(test)]
@@ -660,29 +706,23 @@ mod tests {
     }
 
     #[test]
-    fn a_kick_on_the_beat_under_a_louder_skank_moves_the_phase_to_the_kick() {
+    fn a_louder_skank_keeps_the_phase_on_the_louder_points_whatever_the_low_band_says() {
         if !unit_binary() {
             return;
         }
+        // The one-drop's kick is under a louder skank. The hold decides by the curve's own
+        // contrast; the low band's vote for the kick returns with the reggae follow-up.
         let kick = |t: f32| bumps(t, 0.83, 0.1, 30.0);
         let skank = |t: f32| bumps(t, 0.83, 0.1 + 0.415, 34.0);
-        let (estimates, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), kick(t)));
-        let gate = tempo.gate().expect("a gate");
-        assert!(gate.locked && gate.offbeat, "{gate:?}");
-        assert!(gate.contrast < CONTRAST_LOCK, "{gate:?}");
-        let (_, last) = estimates.last().unwrap();
-        assert!(phase_error_ms(last, 0.83, 0.1).abs() < 30.0, "{last:?}");
-        // A low band that is silent has no opinion: the phase stays.
-        let (_, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), 0.0));
-        assert!(!tempo.gate().is_some_and(|g| g.offbeat));
-        // Without a low band that tells them apart the phase stays on the louder points.
-        let (estimates, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), kick(t) + skank(t)));
-        assert!(!tempo.gate().unwrap().offbeat);
-        let (_, last) = estimates.last().unwrap();
-        assert!(
-            phase_error_ms(last, 0.83, 0.1 + 0.415).abs() < 30.0,
-            "{last:?}"
-        );
+        for low in [0.0, 1.0] {
+            let (estimates, tempo) = run_bands(40.0, |t| (kick(t) + skank(t), low * kick(t)));
+            assert!(!tempo.gate().unwrap().offbeat);
+            let (_, last) = estimates.last().unwrap();
+            assert!(
+                phase_error_ms(last, 0.83, 0.1 + 0.415).abs() < 30.0,
+                "{last:?}"
+            );
+        }
     }
 
     #[test]
@@ -828,5 +868,74 @@ mod tests {
         assert!((4.0..5.0).contains(&first), "first at {first}");
         let gap = estimates[1].0 - estimates[0].0;
         assert!((gap - 0.256).abs() < 0.01, "gap {gap}");
+    }
+
+    #[test]
+    fn the_hold_keeps_the_grid_until_the_other_wins_by_a_margin_for_four_updates() {
+        let mut votes = 0;
+        // 1.2 times is under the margin, however long.
+        for _ in 0..20 {
+            assert_eq!(hold_vote(&mut votes, [1.0, 1.2], 0), 0);
+        }
+        // 1.25 times for three updates, then a break: no switch.
+        for _ in 0..3 {
+            assert_eq!(hold_vote(&mut votes, [1.0, 1.25], 0), 0);
+        }
+        assert_eq!(hold_vote(&mut votes, [1.0, 1.1], 0), 0);
+        for _ in 0..3 {
+            assert_eq!(hold_vote(&mut votes, [1.0, 1.25], 0), 0);
+        }
+        // The fourth in a row switches.
+        assert_eq!(hold_vote(&mut votes, [1.0, 1.25], 0), 1);
+        // And the votes start again.
+        assert_eq!(hold_vote(&mut votes, [1.25, 1.0], 1), 1);
+    }
+
+    #[test]
+    fn a_flip_by_half_a_period_is_no_jitter() {
+        let p = 0.5;
+        assert!(half_jump(10.25, 10.0, p).abs() < 1e-9);
+        assert!(half_jump(10.0, 10.25, p).abs() < 1e-9);
+        assert!(half_jump(10.0, 10.0, p).abs() < 1e-9);
+        // A wobble of 30 ms is jitter, on either grid.
+        assert!((half_jump(10.03, 10.0, p) - 0.03).abs() < 1e-9);
+        assert!((half_jump(10.28, 10.0, p) - 0.03).abs() < 1e-9);
+    }
+
+    #[test]
+    fn eight_periods_within_two_percent_agree_and_one_far_period_breaks_it() {
+        let ok: VecDeque<f32> = (0..8).map(|k| 0.5 + 0.001 * k as f32).collect();
+        assert!(periods_agree(&ok));
+        let mut one_off = ok.clone();
+        one_off[3] = 0.52;
+        assert!(!periods_agree(&one_off));
+        let few: VecDeque<f32> = (0..7).map(|_| 0.5).collect();
+        assert!(!periods_agree(&few));
+    }
+
+    #[test]
+    fn the_gate_relaxes_with_the_time_listened() {
+        let (ratio, contrast, jitter) = gate_for(16.0);
+        assert_eq!((ratio, contrast, jitter), (0.65, 1.2, 25.0));
+        let (ratio, contrast, jitter) = gate_for(60.0);
+        assert!((ratio - 0.5).abs() < 1e-6 && (contrast - 1.05).abs() < 1e-6);
+        assert!((jitter - 40.0).abs() < 1e-4);
+        let (ratio, contrast, jitter) = gate_for(38.0);
+        assert!((ratio - 0.575).abs() < 1e-6, "{ratio}");
+        assert!((contrast - 1.125).abs() < 1e-6, "{contrast}");
+        assert!((jitter - 32.5).abs() < 1e-4, "{jitter}");
+        assert_eq!(gate_for(0.0), gate_for(16.0));
+        assert_eq!(gate_for(600.0), gate_for(60.0));
+    }
+
+    #[test]
+    fn noise_never_locks_in_three_minutes() {
+        if !unit_binary() {
+            return;
+        }
+        let mut state = 99;
+        let estimates = run(180.0, |_| noise(&mut state) * 10.0);
+        assert!(estimates.len() > 600);
+        assert!(estimates.iter().all(|(_, e)| !e.locked));
     }
 }
