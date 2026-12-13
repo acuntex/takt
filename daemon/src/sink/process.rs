@@ -15,7 +15,7 @@
 //! live behind a short-held `io` mutex. Neither pump holds this lock across child pipe
 //! I/O: the player pump reads a bounded chunk from the bridge, increments
 //! `in_flight_writes`, releases the lock, and only then calls `write_all` on `pacat`'s
-//! stdin, so the decoder pump can continue pushing into the 1.5 s [`Bridge`] and
+//! stdin, so the decoder pump can continue pushing into the 0.5 s [`Bridge`] and
 //! accumulate the configured jitter backlog while `pacat` is slow or blocked.
 //!
 //! [`Sink::flush`] remains a barrier for in-flight player writes: it sets
@@ -140,7 +140,7 @@ struct Children {
 /// The bridge and flush-barrier state, protected by a short-held mutex.
 ///
 /// Neither pump holds this lock across child pipe I/O (`read` or `write_all`), keeping
-/// the 1.5 s bridge backlog usable while [`Sink::flush`] synchronizes with in-flight
+/// the 0.5 s bridge backlog usable while [`Sink::flush`] synchronizes with in-flight
 /// player writes via `flushing` and `in_flight_writes`.
 struct Io {
     bridge: Bridge,
@@ -328,7 +328,7 @@ impl Sink {
     /// `epoch`, sets `flushing = false`, and notifies waiters.
     ///
     /// While player writes are in flight during normal playback, `io` is not held across
-    /// `write_all`, so the decoder pump can still fill the 1.5 s bridge backlog. During
+    /// `write_all`, so the decoder pump can still fill the 0.5 s bridge backlog. During
     /// a flush, the decoder pump drops any chunk or retained suffix whose epoch changed
     /// or that observes `flushing == true`.
     ///
@@ -573,7 +573,7 @@ fn gate_sample(gate: crate::onset::tempo::Gate, period_ms: u32) -> crate::viz::G
 /// reads a bounded chunk from the bridge, increments `in_flight_writes`, and unlocks
 /// before calling `write_all` on `pacat`'s stdin. After `write_all` finishes, re-locks
 /// to decrement `in_flight_writes` and notify [`Sink::flush`]. This lets the decoder
-/// fill the 1.5 s bridge backlog during slow player writes while keeping `flush()` a
+/// fill the 0.5 s bridge backlog during slow player writes while keeping `flush()` a
 /// barrier for in-flight writes.
 async fn pump_bridge_to_player(
     mut stdin: ChildStdin,

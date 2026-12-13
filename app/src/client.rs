@@ -99,9 +99,9 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
                     // A whole event is lost on one unknown key: say so once per connection.
                     Err(error) if !viz_error_logged => {
                         viz_error_logged = true;
-                        eprintln!(
-                            "[takt-app] a viz event was not understood and is dropped: {error}"
-                        );
+                        crate::log_line(&format!(
+                            "a viz event was not understood and is dropped: {error}"
+                        ));
                     }
                     Err(_) => {}
                 }
