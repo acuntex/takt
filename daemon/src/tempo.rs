@@ -220,14 +220,14 @@ impl Tempo {
         let median = sorted[sorted.len() / 2];
         let mut ratio = ((top - median) / top).clamp(0.0, 1.0);
         // A rival peak almost as high and not an octave away: the period is ambiguous.
-        let best_lag = (best + MIN_LAG) as f32;
         let rival = scores.iter().enumerate().any(|(k, &s)| {
-            let lag = (k + MIN_LAG) as f32;
             let peak =
                 (k == 0 || s > scores[k - 1]) && (k + 1 == scores.len() || s >= scores[k + 1]);
-            let far = (lag / best_lag - 1.0).abs() > 0.1;
-            let ratio_to = lag.max(best_lag) / lag.min(best_lag);
-            let octave = (ratio_to - 2.0).abs() < 0.08;
+            // A tenth of the best lag or more away, counted in whole hops.
+            let far = 10 * k.abs_diff(best) >= best + MIN_LAG;
+            // Within 4 % of double or half the best lag.
+            let (low, high) = (k.min(best) + MIN_LAG, k.max(best) + MIN_LAG);
+            let octave = 25 * high.abs_diff(2 * low) <= 2 * low;
             peak && far && !octave && s >= RIVAL * top
         });
         if rival {
@@ -347,7 +347,7 @@ impl Tempo {
         let next_beat = next_of(grid);
         let beat_s = seconds(next_beat);
         if let Some(prev) = self.last_beat {
-            let jump = (beat_s - prev + p / 2.0).rem_euclid(p) - p / 2.0;
+            let jump = wrapped(beat_s - prev, p);
             self.jumps.push_back(jump as f32);
             if self.jumps.len() > JITTER_OF {
                 self.jumps.pop_front();
@@ -419,9 +419,7 @@ impl Tempo {
         let p = f64::from(c.period);
         let mut held = match self.last_beat {
             Some(prev) => {
-                let off = |k: usize| {
-                    ((beat_of(thetas[k]) - prev + p / 2.0).rem_euclid(p) - p / 2.0).abs()
-                };
+                let off = |k: usize| wrapped(beat_of(thetas[k]) - prev, p).abs();
                 usize::from(off(1) < off(0))
             }
             None => usize::from(after > own),
@@ -446,12 +444,7 @@ impl Tempo {
         }
         let n = self.jumps.len() as f32;
         let mean = self.jumps.iter().sum::<f32>() / n;
-        let var = self
-            .jumps
-            .iter()
-            .map(|j| (j - mean) * (j - mean))
-            .sum::<f32>()
-            / n;
+        let var = self.jumps.iter().map(|j| (j - mean).powi(2)).sum::<f32>() / n;
         var.sqrt() * 1000.0
     }
 }
@@ -496,6 +489,11 @@ fn select(candidates: &[Candidate]) -> Option<(Candidate, f32)> {
         .fold(0.0f32, f32::max);
     // The chosen score is above zero, so no other period gives infinity.
     Some((chosen, chosen.score / second))
+}
+
+/// How far a prediction moved, wrapped into plus or minus half a period.
+fn wrapped(moved: f64, period: f64) -> f64 {
+    moved - period * (moved / period).round()
 }
 
 /// The mean of the curve on a grid of `hops` apart from `theta`, each point the largest of the hop
@@ -1206,5 +1204,12 @@ mod tests {
         // Equally near: the own grid.
         tempo.last_beat = Some(3.0);
         assert!(!tempo.pick_phase(&c, |_| 3.0).1);
+    }
+
+    #[test]
+    fn jumps_that_are_all_the_same_have_no_jitter() {
+        let mut tempo = Tempo::new();
+        tempo.jumps.extend([0.01; JITTER_OF / 2]);
+        assert!(tempo.jitter_ms() < 0.01, "{}", tempo.jitter_ms());
     }
 }
