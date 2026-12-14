@@ -1183,6 +1183,23 @@ mod tests {
     }
 
     #[test]
+    fn a_track_keeps_at_most_gate_kept_gate_samples() {
+        let (mut queue, t0) = (VizQueue::new(256), Instant::now());
+        let sample = GateSample {
+            ratio: 0.5,
+            contrast: 1.5,
+            dominance: 1.2,
+            jitter_ms: 10.0,
+            period_ms: 500,
+            locked: true,
+        };
+        for _ in 0..GATE_KEPT + 10 {
+            queue.note_gate(t0, sample);
+        }
+        assert_eq!(queue.tally.gates.len(), GATE_KEPT);
+    }
+
+    #[test]
     fn a_finished_track_reports_how_its_gate_looked_from_the_lowest_to_the_highest() {
         let t0 = Instant::now();
         let mut queue = VizQueue::new(CAPACITY);

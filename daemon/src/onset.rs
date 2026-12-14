@@ -823,6 +823,23 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_hands_on_the_gate_of_its_pulse_estimate() {
+        let at: Vec<usize> = (0..40).map(|k| 14_400 + k * RATE / 2).collect();
+        let samples = clicks(RATE * 20, &at, 0.8);
+        let start = Instant::now();
+        let mut tap = Tap::new();
+        assert!(tap.gate().is_none(), "nothing heard, nothing gated");
+        for (i, chunk) in samples.chunks(4_800).enumerate() {
+            tap.feed(
+                &stereo(chunk),
+                0.5,
+                start + Duration::from_millis(100 * (i as u64 + 1)),
+            );
+        }
+        assert!(tap.gate().is_some(), "twenty seconds of clicks give a gate");
+    }
+
+    #[test]
     fn a_click_track_gives_a_locked_pulse_dated_to_the_clicks_heard() {
         let (start, pulses) = click_pulses(30, 0.5);
         assert!(pulses.len() > 50, "{}", pulses.len());
