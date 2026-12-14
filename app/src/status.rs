@@ -36,6 +36,9 @@ pub struct Status {
     /// The url of the image the server describes; the same url is the same image.
     pub artwork_url: Option<String>,
     pub artwork_revision: u64,
+    /// The artwork revision that belongs to the current metadata (0: its cover has not arrived);
+    /// absent from a daemon that does not say.
+    pub artwork_bound_revision: Option<u64>,
     pub color: Option<Colors>,
     pub progress_ms: Option<u64>,
     pub duration_ms: Option<u64>,

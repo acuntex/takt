@@ -9,8 +9,8 @@ const FLOOR_LEVELS: f32 = 16.0;
 #[cfg(test)]
 const KNEE_LEVELS: f32 = 8.0;
 
-/// How the room's noise is laid: the default is 2x2 blocks at plus or minus 1.5 levels, which the
-/// TV's own filters spare more than single pixels. The switch file or variable `TAKT_DITHER`
+/// How the room's noise is laid: the default is 2x2 blocks (a texel of the room's field) at plus or
+/// minus 1.5 levels, which the TV's own filters spare more than single pixels. The switch file or variable `TAKT_DITHER`
 /// (`pixel`, `off`) picks the others, for looking at them side by side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -37,12 +37,21 @@ impl Mode {
         text.map_or(Mode::Block, |t| Mode::parse(&t))
     }
 
-    /// The side of a noise cell in pixels and the noise's amplitude in levels.
-    pub fn cell_and_levels(self) -> (f32, f32) {
+    /// The noise the room's field carries, in levels (a texel of the field is a 2x2 block of the
+    /// frame): plus or minus this much, triangular.
+    pub fn field_levels(self) -> f32 {
         match self {
-            Mode::Block => (2.0, 1.5),
-            Mode::Pixel => (1.0, 1.0),
-            Mode::Off => (1.0, 0.0),
+            Mode::Block => 1.5,
+            Mode::Pixel | Mode::Off => 0.0,
+        }
+    }
+
+    /// The fresh noise the frame's quad adds at every pixel, in levels.
+    pub fn quad_levels(self) -> f32 {
+        match self {
+            Mode::Block => 0.5,
+            Mode::Pixel => 1.0,
+            Mode::Off => 0.0,
         }
     }
 }
@@ -84,9 +93,20 @@ mod tests {
         assert_eq!(Mode::parse("off"), Mode::Off);
         assert_eq!(Mode::parse("block"), Mode::Block);
         assert_eq!(Mode::parse("nonsense"), Mode::Block);
-        assert_eq!(Mode::Block.cell_and_levels(), (2.0, 1.5));
-        assert_eq!(Mode::Pixel.cell_and_levels(), (1.0, 1.0));
-        assert_eq!(Mode::Off.cell_and_levels().1, 0.0);
+        // The block is a texel of the field at 1.5 levels and a finer 0.5 on top; the pixel mode
+        // is the frame's own noise alone; off has none.
+        assert_eq!(
+            (Mode::Block.field_levels(), Mode::Block.quad_levels()),
+            (1.5, 0.5)
+        );
+        assert_eq!(
+            (Mode::Pixel.field_levels(), Mode::Pixel.quad_levels()),
+            (0.0, 1.0)
+        );
+        assert_eq!(
+            (Mode::Off.field_levels(), Mode::Off.quad_levels()),
+            (0.0, 0.0)
+        );
     }
 
     #[test]

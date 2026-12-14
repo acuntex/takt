@@ -1415,3 +1415,68 @@ fn a_stream_start_ends_the_wait_for_a_seek() {
 
     assert!(!app.shared_state().read().expect("state lock").seeking);
 }
+
+fn track_with_art(title: &str, url: &str) -> PlaybackEvent {
+    PlaybackEvent::Track {
+        title: title.to_owned(),
+        artist: "Test Artist".to_owned(),
+        album: "Test Album".to_owned(),
+        artwork_url: url.to_owned(),
+        progress_ms: Some(0),
+        duration_ms: Some(200_000),
+        playback_speed: 1_000,
+    }
+}
+
+fn cover() -> PlaybackEvent {
+    PlaybackEvent::Artwork {
+        channel: 0,
+        image: Some(ArtworkImage {
+            format: ImageFormat::Jpeg,
+            data: vec![1, 2, 3],
+        }),
+    }
+}
+
+fn bound(app: &App) -> u64 {
+    app.shared_state()
+        .read()
+        .expect("state lock")
+        .artwork_bound_revision
+}
+
+#[test]
+fn the_artwork_binds_to_the_metadata_it_arrived_with_whichever_came_first() {
+    let (mut app, _tv) = test_app();
+    // Cover before the metadata with the new url (Music Assistant's usual order).
+    app.handle_event(cover());
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    assert_eq!(bound(&app), 1, "the cover that came before the title");
+    // A metadata resend with the same url keeps the binding.
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    assert_eq!(bound(&app), 1);
+    // Metadata first, cover after: the new url has no cover yet, then it gets this one.
+    app.handle_event(track_with_art("Two", "http://198.51.100.20/b"));
+    assert_eq!(bound(&app), 0, "no cover of the new track has arrived");
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 2);
+    // A cover that arrives with nothing waiting is held for the next new url, not bound now.
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 2);
+    app.handle_event(track_with_art("Three", "http://198.51.100.20/c"));
+    assert_eq!(bound(&app), 3);
+}
+
+#[test]
+fn a_cleared_cover_binds_nothing_and_does_not_take_the_next_covers_place() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(cover());
+    app.handle_event(PlaybackEvent::Artwork {
+        channel: 0,
+        image: None,
+    });
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    assert_eq!(bound(&app), 0, "the clear is no cover of this title");
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 3, "the cover that came after the clear");
+}

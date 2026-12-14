@@ -122,3 +122,100 @@ variant that works: on the drum solo, flux over all bands and 16 s gives a phase
 91 % of the beats within 50 ms and a jitter of 13 ms; on a 111 BPM track 15 to 21 ms, 94 % within 50
 ms and a jitter of 15 to 27 ms; a click track 1 ms. A 100 BPM track (phase 85 to 132 ms) and a 176
 BPM track (tempo 0 %) still fail.
+
+### The daemon's own estimate
+
+The daemon runs the flux estimator itself (`daemon/src/tempo.rs`) and sends the result as the viz
+batch's `pulse` field (about four times a second while playing above the quiet floor). The same
+estimator is replayed on a recording and scored against Music Assistant's beats:
+
+```sh
+cd daemon && TAKT_DUMP_PULSE=1 TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release \
+  dump_onsets -- --ignored --nocapture | grep ^PULSE | cut -d' ' -f2- > <pulse.txt>
+node scripts/viz/pulse.js <dir> <pulse.txt>
+```
+
+It prints per track how often the estimate is locked, the tempo within 3 % while locked, the phase
+error while locked (median, share within 50 ms) and the false lock (share more than 100 ms off) and
+the time to the first lock. The estimator is meant for steady, clear rhythms. The gate takes the raw
+autocorrelation peak folded into 70 to 140 BPM, finds the phase as the argmax of the envelope on the
+beat grid, and locks only if the grid stands out from the half-beat points (contrast at least 1.30)
+and the peak ratio, the jitter and the ambiguity rule hold. Off-beat music (reggae: the skank on the
+half-beat points) has a clear period and a grid that hardly stands out, so a second, weaker lock
+holds a contrast of at least 1.10 with a peak ratio of 0.70, a jitter of at most 20 ms and no rival
+period for 2 s (it unlocks below 1.10); its confidence, and with it the swing, is half size at
+contrast 1.15 and full from 1.6. Below the clean contrast the phase may sit on the skank, so the low
+band (kick, one-drop) is compared at the grid and half a period after it: the phase moves half a
+period when the other one leads by 15 % for four updates in a row, and the daemon's log calls that
+an off-beat lock (`offbeat` in the gate, `scripts/viz/pulse.js` reports its share). On the recorded
+corpus a click track, a drum solo, a 111 BPM and two 120 BPM tracks lock to 94 to 99 % of their
+updates with a phase median of 8 to 16 ms and 90 to 100 % of the beats within 50 ms (one of the 120
+BPM tracks has 10 % more than 100 ms off). A 100 BPM track locks to 81 % of its updates at the right
+period but a steady 75 to 125 ms off Music Assistant's beats: with `scripts/viz/grids.js` the
+contrast of Music Assistant's grid (minus the output delay) is 1.41, the estimator's 1.15 and the
+estimator's shifted half a period 0.82, so the estimator sits on the wrong strong point and Music
+Assistant's dating is not the cause. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as
+extra candidates (scored comb times contrast) made a 120 BPM track worse (locked 24 %, 46 % more
+than 100 ms off, on 4:3 and 3:2 grids), so only the raw peak is used. Choosing among the four phases
+a quarter period apart by the contrast of the low band (the kick) was tried as well: it moved the
+100 BPM track from 81 % to 74 % false lock but made a 120 BPM track much worse (false lock 10 % to
+79 %, phase median 8 to 130 ms), so it was not adopted and the 100 BPM track stays a known false
+lock. Tempi above 140 BPM are folded and not claimed: the corpus has no long clip of 150 to 180 BPM.
+
+In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
+the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
+the cover with the same amplitudes as the beats, walks the figure's dot and rings the halo on its
+beats (gain: confidence times what the server's beats do not already carry; the onset accents give
+way by half). Without a message it fades after 2 s and is gone after 4 s.
+
+## What the daemon sent during a session
+
+`node scripts/viz/plays.js <dir>` turns a `record.js` recording into one line per play (a skip back
+to a title heard before is a new play): seconds, beats and the rate, when the first beat came, the
+share of the pulse locked and its tempo, onsets, clears and the artwork revision against the bound
+one. With `TV_HOST` set it appends what the app logged about beats, clears and covers
+(`takt-app: beat ...`, `takt-app: clear ...`), so the daemon's and the app's view of a play sit side
+by side.
+
+## Jumps in the figure and the cover
+
+The app's reaction engine is replayed on a recording, and the largest step of the dot's walk, the
+cover's tilt and the dot's pop between two frames at 60 Hz is measured; every step beyond a jump's
+size is listed with its time (ms from the first viz event):
+
+```sh
+cd app && TAKT_VIZ_RECORDING=<dir>/events.jsonl cargo test --locked --release \
+  a_recording_is_replayed -- --nocapture | grep -E '^(STEPS|JUMP)'
+```
+
+On two recorded sessions the dot stepped up to 1.98 segments in one frame (a clear, the handover
+from the pulse to the server's beats); with the dot and the tilt limited to 12 segments and 20
+degrees per second the largest step is 0.2 segments and 0.33 degrees.
+
+## A scripted session on the TV
+
+`scripts/tv/scenario.js` restarts the app, starts music through Music Assistant, skips, waits for a
+title and ends with one report (plays, the engine's largest steps on the recording, the app's trace
+lines and frame log). It needs `TAKT_TV_OK=1` (the app is closed and the music replaced; the volume
+is never touched), `TV_HOST`, `MA_WS_URL`, `MA_TOKEN_FILE` and `MA_QUEUE`; the steps are listed in
+the script's header. The app's trace lines (`beat N since the clear`, `clear after N`,
+`title changed`, `artwork`) are in `/tmp/takt-app.log`. Beats due `-2.6 s` right after an app start
+are the backlog of a stream the app joined; after a clear they are on time.
+
+## What a layer costs in frames
+
+The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers of the playing
+screen to leave out at the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`,
+`ring`, `sheen`, `texts`, `figure`, `caption`, `progress`, `brand`. Without it every layer is drawn.
+`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
+environment is that of `scenario.js`) and prints the last frame lines of each. `draw` in the frame
+line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits
+for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
+
+The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
+it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and
+stretched by one quad, and only when something it is made of changes (the picture, the look, the
+lights, the veil). The dither's blocks are the texels of that field, with a finer noise added at
+every pixel of the frame by the quad (`TAKT_DITHER`: `block`, the default, `pixel` or `off`).
+`TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res`) makes the field a quarter of the frame, the
+fallback if half does not keep the budget (`draw` p95 about 21 ms, 240 frames per 5 s or more).
