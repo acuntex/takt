@@ -37,6 +37,14 @@ pub enum Data {
         strength: u16,
         band: crate::onset::Band,
     },
+    /// The daemon's estimate of the music's pulse: when the next beat is heard, the beat period,
+    /// the confidence in thousandths (0 to 1000) and whether the gate has locked.
+    Pulse {
+        beat_at: Instant,
+        period_ms: u32,
+        confidence: u16,
+        locked: bool,
+    },
 }
 
 impl Data {
@@ -49,6 +57,7 @@ impl Data {
             Data::Spectrum(_) => 3,
             Data::Peak(_) => 4,
             Data::Onset { .. } => 5,
+            Data::Pulse { .. } => 6,
         }
     }
 }
@@ -82,9 +91,9 @@ struct Frame {
 struct Tally {
     started: Option<Instant>,
     asked: Option<StreamInfo>,
-    count: [u32; 6],
-    first: [Option<Instant>; 6],
-    last: [Option<Instant>; 6],
+    count: [u32; 7],
+    first: [Option<Instant>; 7],
+    last: [Option<Instant>; 7],
     unclocked: u32,
     clears: u32,
     subscribers: u32,
@@ -127,6 +136,9 @@ pub struct Batch {
     spectrum: Vec<(i64, Vec<u16>)>,
     peaks: Vec<(i64, u8)>,
     onsets: Vec<(i64, u16, crate::onset::Band)>,
+    /// The newest pulse of the batch: `(period_ms, ms until the next beat, confidence in
+    /// thousandths, locked)`.
+    pulse: Option<(u32, i64, u16, bool)>,
 }
 
 fn signed_ms(at: Instant, now: Instant) -> i64 {
@@ -240,7 +252,9 @@ impl VizQueue {
         let Some(started) = tally.started else {
             return;
         };
-        let names = ["beat", "loudness", "f_peak", "spectrum", "peak", "onset"];
+        let names = [
+            "beat", "loudness", "f_peak", "spectrum", "peak", "onset", "pulse",
+        ];
         let rel = |at: Option<Instant>| {
             at.map_or("-".to_string(), |at| {
                 format!("{:+}", signed_ms(at, started))
@@ -315,6 +329,7 @@ impl VizQueue {
             spectrum: Vec::new(),
             peaks: Vec::new(),
             onsets: Vec::new(),
+            pulse: None,
         };
         for frame in self
             .frames
@@ -329,6 +344,15 @@ impl VizQueue {
                 Data::Spectrum(bins) => batch.spectrum.push((in_ms, bins.clone())),
                 Data::Peak(strength) => batch.peaks.push((in_ms, *strength)),
                 Data::Onset { strength, band } => batch.onsets.push((in_ms, *strength, *band)),
+                Data::Pulse {
+                    beat_at,
+                    period_ms,
+                    confidence,
+                    locked,
+                } => {
+                    batch.pulse =
+                        Some((*period_ms, signed_ms(*beat_at, now), *confidence, *locked));
+                }
             }
         }
         cursor.next_seq = self.next_seq;
@@ -341,7 +365,8 @@ impl VizQueue {
             || !batch.f_peak.is_empty()
             || !batch.spectrum.is_empty()
             || !batch.peaks.is_empty()
-            || !batch.onsets.is_empty();
+            || !batch.onsets.is_empty()
+            || batch.pulse.is_some();
         news.then_some(batch)
     }
 
@@ -442,6 +467,17 @@ impl Batch {
                 })
                 .collect();
             map.insert("onsets".into(), Value::Array(frames));
+        }
+        if let Some((period_ms, phase_in_ms, confidence, locked)) = self.pulse {
+            map.insert(
+                "pulse".into(),
+                json!({
+                    "period_ms": period_ms,
+                    "phase_in_ms": phase_in_ms,
+                    "confidence": f64::from(confidence) / 1000.0,
+                    "locked": locked,
+                }),
+            );
         }
         Value::Object(map).to_string()
     }
@@ -915,6 +951,40 @@ mod tests {
     }
 
     #[test]
+    fn a_pulse_reaches_the_batch_as_one_object_dated_to_the_next_beat() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        let pulse = |beat: u64, locked| Data::Pulse {
+            beat_at: at(now, beat),
+            period_ms: 500,
+            confidence: 850,
+            locked,
+        };
+        // Two in a batch: the newest one is the one that counts.
+        queue.ingest(at(now, 300), pulse(220, false));
+        queue.ingest(at(now, 320), pulse(240, true));
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert_eq!(
+            value["pulse"],
+            serde_json::json!({"period_ms": 500, "phase_in_ms": 240, "confidence": 0.85, "locked": true})
+        );
+        assert!(value.get("beats").is_none());
+        assert!(
+            queue.batch(&mut cursor, now).is_none(),
+            "nothing new, no batch"
+        );
+    }
+
+    #[test]
+    fn a_pulse_in_the_past_is_not_sent_and_a_batch_without_one_has_no_pulse_key() {
+        let (mut queue, now) = (VizQueue::new(256), Instant::now());
+        let mut cursor = queue.cursor();
+        queue.ingest(at(now, 100), beat());
+        let value = json(&queue.batch(&mut cursor, now).unwrap());
+        assert!(value.get("pulse").is_none());
+    }
+
+    #[test]
     fn a_flood_of_one_type_does_not_push_out_another() {
         let (mut queue, now) = (VizQueue::new(256), Instant::now());
         queue.ingest(at(now, 5_000), beat());
@@ -1055,5 +1125,34 @@ mod tests {
     #[test]
     fn the_queue_has_a_debug_form_that_names_it() {
         assert!(format!("{:?}", VizQueue::new(4)).contains("VizQueue"));
+    }
+
+    #[test]
+    fn each_kind_of_news_alone_makes_a_batch() {
+        let now = Instant::now();
+        let kinds = [
+            Data::Beat { downbeat: false },
+            Data::Loudness(5),
+            Data::FPeak { hz: 440, amp: 3 },
+            Data::Spectrum(vec![1, 2, 3]),
+            Data::Peak(7),
+            Data::Onset {
+                strength: 500,
+                band: crate::onset::Band::Mid,
+            },
+            Data::Pulse {
+                beat_at: at(now, 200),
+                period_ms: 500,
+                confidence: 800,
+                locked: false,
+            },
+        ];
+        for data in kinds {
+            let mut queue = VizQueue::new(256);
+            let mut cursor = queue.cursor();
+            queue.ingest(at(now, 100), data);
+            assert!(queue.batch(&mut cursor, now).is_some());
+            assert!(queue.batch(&mut cursor, now).is_none());
+        }
     }
 }

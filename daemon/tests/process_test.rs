@@ -730,6 +730,68 @@ async fn player_pump_reports_the_onsets_of_the_pcm_into_the_viz_queue() {
     env.cleanup();
 }
 
+#[tokio::test]
+async fn player_pump_reports_a_locked_pulse_for_a_click_track_into_the_viz_queue() {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare("file", "cat");
+    // 20 s of a 120 BPM click track: a noise burst every half second.
+    let mut mono = vec![0i16; 48_000 * 20];
+    let mut seed = 99u32;
+    for beat in 0..40 {
+        for (i, sample) in mono[14_400 + beat * 24_000..][..64].iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+            *sample = (noise * 26_000.0 * (1.0 - i as f32 / 64.0)) as i16;
+        }
+    }
+    let pcm: Vec<u8> = mono
+        .iter()
+        .flat_map(|s| [s.to_le_bytes(), s.to_le_bytes()].concat())
+        .collect();
+    std::fs::write(&env.gst_pcm, pcm).expect("write pcm");
+
+    let queue: viz::SharedViz = Arc::new(RwLock::new(viz::VizQueue::new(viz::CAPACITY)));
+    let visual: SharedAudioVisual = Arc::new(RwLock::new(
+        AudioVisual::default().with_viz(Arc::clone(&queue)),
+    ));
+    let sink = Sink::start_with_binaries_and_visual(
+        &fixture("fake-gst.sh"),
+        &fixture("fake-pacat.sh"),
+        Some(visual),
+    )
+    .await
+    .expect("start sink");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let pulse = loop {
+        // The frames are dated half a second ahead: a fresh cursor sees the newest ones.
+        let batch = {
+            let queue = queue.write().expect("viz lock");
+            let mut cursor = queue.cursor();
+            queue.batch(&mut cursor, std::time::Instant::now())
+        };
+        if let Some(batch) = batch {
+            let value: serde_json::Value = serde_json::from_str(&batch.to_json()).expect("json");
+            if value["pulse"]["locked"] == true {
+                break value["pulse"].clone();
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no locked pulse was reported"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert!(
+        (pulse["period_ms"].as_i64().unwrap() - 500).abs() < 15,
+        "{pulse}"
+    );
+    assert!(pulse["confidence"].as_f64().unwrap() > 0.8, "{pulse}");
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}
+
 #[test]
 fn a_sink_error_names_the_child_that_failed() {
     assert_eq!(
