@@ -293,6 +293,8 @@ mod tests {
         let mut tempo = Tempo::new();
         tempo.push(at(t0, 0), at(t0, 400), 600, 0.9, true);
         tempo.step(at(t0, 0), 0.0);
+        // No time has passed: nothing moves.
+        assert_eq!(tempo.locked_gain(), 0.0);
         tempo.step(at(t0, 2_000), 0.0);
         // One step of the longest frame, 0.25 s, towards 0.9 with a time constant of 0.4 s.
         let want = 0.9 * (1.0 - (-0.625f32).exp());

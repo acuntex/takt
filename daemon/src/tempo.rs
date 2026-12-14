@@ -1239,7 +1239,8 @@ mod tests {
 
     #[test]
     fn a_lone_peak_stands_out_by_its_lead_over_the_median() {
-        let (_, ratio) = peak(&scores_with(&[(10, 2.0)])).unwrap();
+        // Two scores below the rest: the median is the middle one, not one of the lowest.
+        let (_, ratio) = peak(&scores_with(&[(10, 2.0), (30, 0.0), (50, 0.0)])).unwrap();
         assert!((ratio - 0.75).abs() < 1e-6, "{ratio}");
         assert!(peak(&[0.0; 20]).is_none());
     }
