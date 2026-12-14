@@ -1126,4 +1126,33 @@ mod tests {
     fn the_queue_has_a_debug_form_that_names_it() {
         assert!(format!("{:?}", VizQueue::new(4)).contains("VizQueue"));
     }
+
+    #[test]
+    fn each_kind_of_news_alone_makes_a_batch() {
+        let now = Instant::now();
+        let kinds = [
+            Data::Beat { downbeat: false },
+            Data::Loudness(5),
+            Data::FPeak { hz: 440, amp: 3 },
+            Data::Spectrum(vec![1, 2, 3]),
+            Data::Peak(7),
+            Data::Onset {
+                strength: 500,
+                band: crate::onset::Band::Mid,
+            },
+            Data::Pulse {
+                beat_at: at(now, 200),
+                period_ms: 500,
+                confidence: 800,
+                locked: false,
+            },
+        ];
+        for data in kinds {
+            let mut queue = VizQueue::new(256);
+            let mut cursor = queue.cursor();
+            queue.ingest(at(now, 100), data);
+            assert!(queue.batch(&mut cursor, now).is_some());
+            assert!(queue.batch(&mut cursor, now).is_none());
+        }
+    }
 }

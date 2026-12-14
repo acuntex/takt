@@ -865,4 +865,29 @@ mod tests {
         tap.reset();
         assert_eq!(tap.fed, 0);
     }
+
+    #[test]
+    fn a_pulse_is_dated_from_the_newest_hand_over_plus_the_lead() {
+        let now = Instant::now();
+        let mut tap = Tap::new();
+        tap.fed = 48_000;
+        tap.pulse = Some((
+            24_000,
+            tempo::Estimate {
+                period: 0.4567,
+                next_beat: 72_000,
+                confidence: 0.25,
+                locked: true,
+            },
+        ));
+        let pulse = tap.take_pulse(0.5, now).unwrap();
+        // The estimate's newest hop is half a second older than the hand-over, the beat half a second
+        // ahead of it; everything is heard LEAD later.
+        assert_eq!(pulse.at, now + LEAD - Duration::from_millis(500));
+        assert_eq!(pulse.beat_at, now + LEAD + Duration::from_millis(500));
+        assert_eq!(
+            (pulse.period_ms, pulse.confidence, pulse.locked),
+            (457, 250, true)
+        );
+    }
 }
