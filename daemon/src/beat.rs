@@ -22,6 +22,9 @@ const MIN_TERMS: usize = 100;
 const PRIOR_MODE: f32 = 0.45 / HOP_S;
 /// The prior's exponent: it is flattened to its square root.
 const PRIOR_POWER: f32 = 0.5;
+/// A lag at two thirds of the best one wins when it scores at least this share of the best: the
+/// best is then the half-bar of a 3-beat bar, not the beat.
+const TWO_THIRDS: f32 = 0.72;
 /// How much of the score the continuity term may take away from a lag far from the held one, and
 /// how wide (in ln of the lag) the held tempo's bonus is.
 const HOLD_K: f32 = 0.5;
@@ -29,6 +32,11 @@ const HOLD_SIGMA: f32 = 0.10;
 /// The output period is folded into 70 to 140 BPM, as `tempo::Estimate.period`.
 const FOLD_MIN: f32 = 60.0 / 140.0;
 const FOLD_MAX: f32 = 60.0 / 70.0;
+/// The ambiguity rule: how high a rival peak must score (share of the best), how near a metrical
+/// relation it is exempt (ratio band), and the ratio the gate sees then.
+const RIVAL_AT: f32 = 0.5;
+const RELATED_BAND: f32 = 0.08;
+const AMBIGUOUS_CAP: f32 = 0.3;
 /// `period` folded by factors of two into 60/140 to 60/70 s; none for a period that is not a
 /// positive finite number (the loops below would never end).
 fn fold(mut period: f32) -> Option<f32> {
@@ -93,6 +101,100 @@ fn peak_offset(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
+/// `x > limit` and `x < limit` for the distances of lag ratios, which never equal their limit (a
+/// quotient of two small integers is not the f32 nearest to 0.1, 0.12 or 0.08): the mutants that
+/// turn them into `>=` and `<=` cannot change a result and are meant to be exempted by these names (the maintainer's decision).
+fn beyond(x: f32, limit: f32) -> bool {
+    x > limit
+}
+
+fn inside(x: f32, limit: f32) -> bool {
+    x < limit
+}
+
+/// The beat lag with how clearly it stands out.
+struct Pick {
+    /// Hops, fractional.
+    lag: f32,
+    /// (best - median) / best of the lag scores.
+    ratio: f32,
+    /// The best score over the best at a lag more than 12 % away from it (infinite when that is 0).
+    dominance: f32,
+}
+
+/// The beat lag from the autocorrelation `r`, or none when no lag scores above zero.
+fn pick_lag(r: &[f32], previous: Option<f32>) -> Option<Pick> {
+    pick_from_scores(&lag_scores(r, previous))
+}
+
+/// The same from the lag scores themselves (index `lag - LMIN`).
+fn pick_from_scores(scores: &[f32]) -> Option<Pick> {
+    let (best, top) = scores
+        .iter()
+        .copied()
+        .enumerate()
+        .fold((0, 0.0f32), |b, (k, s)| if s > b.1 { (k, s) } else { b });
+    if top <= 0.0 {
+        return None;
+    }
+    // A bar of three beats makes its half-bar (1.5 beats) the best lag: when a lag near two thirds
+    // of the best scores almost as well, that one is the beat.
+    let (best, top) = {
+        let c = ((best + LMIN) as f32 * 2.0 / 3.0).round() as i64 - LMIN as i64;
+        // The best lag is at most `LMAX`, so `c + 1` is far inside the scores.
+        let near = (c > 0)
+            .then(|| {
+                (c - 1..=c + 1)
+                    .map(|i| (i as usize, scores[i as usize]))
+                    .fold((0, 0.0f32), |b, x| if x.1 > b.1 { x } else { b })
+            })
+            .filter(|n| n.1 >= TWO_THIRDS * top);
+        near.unwrap_or((best, top))
+    };
+    let mut sorted = scores.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let mut ratio = (top - sorted[sorted.len() / 2]) / top;
+    // The old estimator's ambiguity rule (tempo.rs, RIVAL and AMBIGUOUS_CAP): a second local peak of
+    // the lag scores that is not the best lag's neighbour or a metrical relation of it (2, 3/2, 3 or
+    // 4/3 times) and scores at least `RIVAL_AT` of the best makes the period ambiguous, and the ratio
+    // test of the gate fails. Without it a beatless pad locks half of the time.
+    let best_lag = (best + LMIN) as f32;
+    let ambiguous = scores.iter().enumerate().any(|(k, &score)| {
+        let lag = (k + LMIN) as f32;
+        let peak =
+            (k == 0 || score > scores[k - 1]) && (k + 1 == scores.len() || score >= scores[k + 1]);
+        let far = beyond((lag / best_lag - 1.0).abs(), 0.1);
+        let r = lag.max(best_lag) / lag.min(best_lag);
+        let related = [2.0f32, 1.5, 3.0, 4.0 / 3.0]
+            .iter()
+            .any(|m| inside((r - m).abs(), RELATED_BAND));
+        peak && far && !related && score >= RIVAL_AT * top
+    });
+    if ambiguous {
+        ratio = ratio.min(AMBIGUOUS_CAP);
+    }
+    let rival = scores
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| beyond(((k + LMIN) as f32 / (best + LMIN) as f32 - 1.0).abs(), 0.12))
+        .map(|(_, &s)| s)
+        .fold(0.0f32, f32::max);
+    // Infinite when nothing else scores.
+    let dominance = top / rival;
+    // Parabolic interpolation of the peak to a fractional lag.
+    let lag = (best + LMIN) as f32;
+    let lag = if best == 0 || best + 1 == scores.len() {
+        lag
+    } else {
+        lag + peak_offset(scores[best - 1], scores[best], scores[best + 1])
+    };
+    Some(Pick {
+        lag,
+        ratio,
+        dominance,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +210,31 @@ mod tests {
         assert_eq!(autocorr_at(&y, 50), 15.0 / 150.0);
     }
 
+    /// An autocorrelation that is zero except at `lag`.
+    fn r_at(lag: usize) -> Vec<f32> {
+        let mut r = vec![0.0f32; ACF_TO + 1];
+        r[lag] = 1.0;
+        r
+    }
+
+    #[test]
+    fn the_lag_range_is_24_to_141_hops() {
+        // Nothing but a peak at the shortest lag: it is found. The longest cannot win against its
+        // own half (the comb counts it there too), but it is a candidate.
+        assert_eq!(pick_lag(&r_at(24), None).map(|p| p.lag.round()), Some(24.0));
+        let scores = lag_scores(&r_at(141), None);
+        assert_eq!(scores.len(), LMAX - LMIN + 1);
+        assert!(scores[LMAX - LMIN] > 0.0, "the lag 141 is scored");
+        assert!(scores[0] == 0.0 && scores[LMAX - LMIN - 1] == 0.0);
+        // One short of the shortest is no candidate (its multiples do not reach it either).
+        assert!(pick_lag(&r_at(23), None).is_none());
+        // One past the longest is not a candidate; its third is (the half scores best, and the two
+        // thirds rule then moves to the lag at a third of the peak, 142 / 3).
+        let lag = pick_lag(&r_at(142), None).unwrap().lag;
+        assert!((lag - 142.0 / 3.0).abs() < 1.0, "{lag}");
+        assert!(pick_lag(&vec![0.0; ACF_TO + 1], None).is_none());
+    }
+
     #[test]
     fn the_peak_offset_stays_within_half_a_hop_and_is_zero_off_a_peak() {
         // On a peak: the parabola's top, here a quarter hop towards the larger neighbour.
@@ -121,6 +248,23 @@ mod tests {
         for (a, b, c) in [(1.0, 1.2, 1.0), (0.0, 1e-9, 1.0), (1.0, 3.0, 0.0)] {
             assert!(peak_offset(a, b, c).abs() <= 0.5, "{a} {b} {c}");
         }
+    }
+
+    #[test]
+    fn a_held_tempo_is_preferred_but_a_clearly_better_one_still_wins() {
+        // Two equal peaks at 60 and 75 hops (comb leaves them equal): the one near the previous
+        // estimate wins.
+        let mut r = r_at(60);
+        r[75] = 1.0;
+        let near_60 = pick_lag(&r, Some(60.0)).unwrap().lag;
+        let near_75 = pick_lag(&r, Some(75.0)).unwrap().lag;
+        assert!((near_60 - 60.0).abs() < 1.0, "{near_60}");
+        assert!((near_75 - 75.0).abs() < 1.0, "{near_75}");
+        // A far stronger peak elsewhere beats the held one.
+        let mut r = r_at(60);
+        r[75] = 3.0;
+        let lag = pick_lag(&r, Some(60.0)).unwrap().lag;
+        assert!((lag - 75.0).abs() < 1.0, "{lag}");
     }
 
     /// Runs `f` on a thread and fails when it has not finished within two seconds: a mutant that
@@ -213,5 +357,192 @@ mod tests {
         assert_eq!(scores.len(), LMAX - LMIN + 1);
         assert!(scores.iter().all(|s| s.is_finite() && *s >= 0.0));
         assert!(scores[0] > 0.0 && scores[LMAX - LMIN] == 0.0);
+    }
+
+    /// Lag scores of zero with the given `(lag, score)` points set.
+    fn scores_with(points: &[(usize, f32)]) -> Vec<f32> {
+        let mut scores = vec![0.0f32; LMAX - LMIN + 1];
+        for &(lag, s) in points {
+            scores[lag - LMIN] = s;
+        }
+        scores
+    }
+
+    #[test]
+    fn no_score_above_zero_gives_no_pick() {
+        assert!(pick_from_scores(&scores_with(&[])).is_none());
+        assert!(pick_from_scores(&scores_with(&[(60, 1e-9)])).is_some());
+    }
+
+    #[test]
+    fn a_lone_peak_is_the_lag_with_full_ratio_and_endless_dominance() {
+        let pick = pick_from_scores(&scores_with(&[(60, 1.0)])).unwrap();
+        assert_eq!(pick.lag, 60.0);
+        assert_eq!(pick.ratio, 1.0);
+        assert_eq!(pick.dominance, f32::INFINITY);
+    }
+
+    #[test]
+    fn the_lag_is_refined_by_the_parabola_through_its_neighbours() {
+        let pick = pick_from_scores(&scores_with(&[(59, 0.5), (60, 1.0), (61, 0.75)])).unwrap();
+        assert!((pick.lag - (60.0 + 0.5 * (0.5 - 0.75) / (0.5 - 2.0 + 0.75))).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_best_lag_at_either_end_of_the_range_is_taken_as_it_is() {
+        let low = pick_from_scores(&scores_with(&[(LMIN, 1.0), (LMIN + 1, 0.9)])).unwrap();
+        assert_eq!(low.lag, LMIN as f32);
+        let high = pick_from_scores(&scores_with(&[(LMAX, 1.0), (LMAX - 1, 0.9)])).unwrap();
+        assert_eq!(high.lag, LMAX as f32);
+    }
+
+    #[test]
+    fn a_lag_two_thirds_of_the_best_wins_from_72_percent_of_its_score() {
+        let at = |s: f32| {
+            pick_from_scores(&scores_with(&[(90, 1.0), (60, s)]))
+                .unwrap()
+                .lag
+        };
+        assert_eq!(at(0.72), 60.0);
+        assert_eq!(at(0.73), 60.0);
+        assert_eq!(at(0.719), 90.0);
+        // The strongest of the three lags around two thirds is the one taken.
+        let pick =
+            pick_from_scores(&scores_with(&[(90, 1.0), (59, 0.8), (60, 0.75), (61, 0.9)])).unwrap();
+        assert_eq!(pick.lag.round(), 61.0);
+    }
+
+    #[test]
+    fn two_thirds_of_a_best_at_the_lowest_lag_is_out_of_range_and_ignored() {
+        let pick = pick_from_scores(&scores_with(&[(36, 1.0), (LMIN, 0.9)])).unwrap();
+        assert_eq!(pick.lag, 36.0);
+    }
+
+    #[test]
+    fn the_ratio_is_the_best_over_the_median_of_the_scores() {
+        let mut points: Vec<(usize, f32)> = (LMIN..=LMAX).map(|l| (l, 0.001 * l as f32)).collect();
+        points[60 - LMIN].1 = 1.0;
+        let scores = scores_with(&points);
+        let mut sorted = scores.clone();
+        sorted.sort_by(f32::total_cmp);
+        let want = (1.0 - sorted[59]) / 1.0;
+        let pick = pick_from_scores(&scores).unwrap();
+        assert!(
+            (pick.ratio - want).abs() < 1e-6,
+            "{} against {want}",
+            pick.ratio
+        );
+        assert!(sorted[59] > 0.0 && sorted[58] != sorted[59] && sorted[60] != sorted[59]);
+    }
+
+    /// The ratio of a pick whose best lag is 60 and which has one more point.
+    fn ratio_with_rival(lag: usize, score: f32) -> f32 {
+        pick_from_scores(&scores_with(&[(60, 1.0), (lag, score)]))
+            .unwrap()
+            .ratio
+    }
+
+    #[test]
+    fn a_second_peak_of_half_the_best_makes_the_pick_ambiguous() {
+        assert_eq!(ratio_with_rival(100, 0.5), AMBIGUOUS_CAP);
+        assert_eq!(ratio_with_rival(100, 0.49), 1.0);
+        // At either end of the range, where a peak has only one neighbour.
+        assert_eq!(ratio_with_rival(LMIN, 0.6), AMBIGUOUS_CAP);
+        assert_eq!(ratio_with_rival(LMAX, 0.6), AMBIGUOUS_CAP);
+    }
+
+    #[test]
+    fn a_rival_near_the_best_or_a_metrical_relation_of_it_is_no_ambiguity() {
+        // Within 10 % of the best lag.
+        assert_eq!(ratio_with_rival(65, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(67, 0.9), AMBIGUOUS_CAP);
+        // 2, 3/2, 3 and 4/3 times, within a ratio band of 0.08, above and below.
+        assert_eq!(ratio_with_rival(120, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(30, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(94, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(95, 0.9), AMBIGUOUS_CAP);
+        assert_eq!(ratio_with_rival(80, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(84, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(85, 0.9), AMBIGUOUS_CAP);
+        assert_eq!(ratio_with_rival(40, 0.9), 1.0);
+        assert_eq!(ratio_with_rival(180 / 2, 0.9), 1.0);
+    }
+
+    #[test]
+    fn the_dominance_is_the_best_over_the_best_more_than_12_percent_away() {
+        let dominance = |lag: usize, s: f32| {
+            pick_from_scores(&scores_with(&[(60, 1.0), (lag, s)]))
+                .unwrap()
+                .dominance
+        };
+        assert_eq!(dominance(100, 0.5), 2.0);
+        assert_eq!(dominance(67, 0.9), f32::INFINITY);
+        assert!((dominance(68, 0.9) - 1.0 / 0.9).abs() < 1e-6);
+        assert!((dominance(52, 0.8) - 1.25).abs() < 1e-6);
+        assert_eq!(dominance(53, 0.8), f32::INFINITY);
+    }
+
+    #[test]
+    fn of_equal_best_scores_the_lower_lag_is_taken() {
+        let pick = pick_from_scores(&scores_with(&[(60, 1.0), (100, 1.0)])).unwrap();
+        assert_eq!(pick.lag, 60.0);
+    }
+
+    #[test]
+    fn the_two_thirds_lag_may_be_one_below_or_above_and_the_first_of_equals_wins() {
+        let below = pick_from_scores(&scores_with(&[(90, 1.0), (59, 0.8)])).unwrap();
+        assert_eq!(below.lag, 59.0);
+        let tie = pick_from_scores(&scores_with(&[(90, 1.0), (59, 0.8), (61, 0.8)])).unwrap();
+        assert_eq!(tie.lag, 59.0);
+    }
+
+    #[test]
+    fn only_a_peak_that_stands_above_both_sides_counts_as_a_rival() {
+        // A plateau that starts at a metrical relation: its later points are no peaks.
+        assert_eq!(
+            pick_from_scores(&scores_with(&[(60, 1.0), (94, 0.9), (95, 0.9)]))
+                .unwrap()
+                .ratio,
+            1.0
+        );
+        // A slope down from a metrical relation: no peak either.
+        assert_eq!(
+            pick_from_scores(&scores_with(&[(60, 1.0), (84, 0.9), (85, 0.8)]))
+                .unwrap()
+                .ratio,
+            1.0
+        );
+        // A slope up to the best lag from far below it.
+        let slope: Vec<(usize, f32)> = std::iter::once((60, 1.0))
+            .chain((52..60).map(|l| (l, 0.5 + 0.05 * (l - 52) as f32)))
+            .collect();
+        assert_eq!(pick_from_scores(&scores_with(&slope)).unwrap().ratio, 1.0);
+    }
+
+    #[test]
+    fn a_rival_is_measured_against_the_best_score_not_against_one() {
+        let ratio = |rival: f32| {
+            pick_from_scores(&scores_with(&[(60, 2.0), (100, rival)]))
+                .unwrap()
+                .ratio
+        };
+        assert_eq!(ratio(1.0), AMBIGUOUS_CAP);
+        assert_eq!(ratio(0.9), 1.0);
+    }
+
+    #[test]
+    fn no_pair_of_lags_sits_exactly_on_a_ratio_limit() {
+        // The proof that `beyond` and `inside` never see their limit: every pair of lags in range.
+        for lag in LMIN..=LMAX {
+            for best in LMIN..=LMAX {
+                let (lag, best) = (lag as f32, best as f32);
+                let d = (lag / best - 1.0).abs();
+                assert!(d != 0.1 && d != 0.12, "{lag} {best}");
+                let r = lag.max(best) / lag.min(best);
+                for m in [2.0f32, 1.5, 3.0, 4.0 / 3.0] {
+                    assert!((r - m).abs() != RELATED_BAND, "{lag} {best} {m}");
+                }
+            }
+        }
     }
 }
