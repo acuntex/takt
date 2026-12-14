@@ -7,6 +7,10 @@
 // here so that every crate that includes this file gets it too.
 #[path = "tempo.rs"]
 pub mod tempo;
+// The beat tracker, built up in layers; nothing uses it until the last one wires it in.
+#[allow(dead_code)]
+#[path = "beat.rs"]
+pub mod beat;
 
 /// The window and the hop, in samples at 48 kHz.
 const WINDOW: usize = 1024;
