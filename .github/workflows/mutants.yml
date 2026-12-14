@@ -58,7 +58,15 @@ jobs:
           for crate in daemon app; do
             git diff --relative="$crate" "origin/$BASE...HEAD" > "$RUNNER_TEMP/$crate.diff"
             # Both crates run even when the first one has a survivor: the author sees every gap at once.
-            (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --minimum-test-timeout 60 --no-shuffle) || status=1
+            if [ "$crate" = daemon ]; then
+              # First pass: the binary's unit tests only, about 17 s a mutant instead of about 65 s.
+              # Second pass: the mutants that survived it run again against the full suite
+              # (`--iterate` skips the caught ones), so only a mutant no test kills fails the job.
+              (cd daemon && cargo mutants --in-place --in-diff "$RUNNER_TEMP/daemon.diff" --minimum-test-timeout 60 --no-shuffle -- --bin takt) || true
+              (cd daemon && cargo mutants --in-place --in-diff "$RUNNER_TEMP/daemon.diff" --minimum-test-timeout 60 --no-shuffle --iterate) || status=1
+            else
+              (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --minimum-test-timeout 60 --no-shuffle) || status=1
+            fi
           done
           exit $status
       - name: Upload the surviving mutants
