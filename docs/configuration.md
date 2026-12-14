@@ -20,7 +20,7 @@ again.
 | `client_secret`   | Private half, base64url — never leaves the TV                                   |
 | `auto_open`       | Bring the TV UI to the front when playback starts (default on)                  |
 | `output_delay_ms` | Delay after the TV's audio port, for external receivers (0–5000 ms)             |
-| `beat_reaction`   | How strongly the screen reacts to the beat: `off`, `subtle` (default), `lively` |
+| `beat_reaction`   | How strongly the screen reacts to the beat: `off`, `subtle`, `lively` (default) |
 
 ## Connection
 

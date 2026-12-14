@@ -123,8 +123,8 @@ fn missing_file_creates_defaults_with_a_stable_keypair() {
 
     assert_eq!(
         first.beat_reaction,
-        BeatReaction::Subtle,
-        "the reaction defaults to subtle"
+        BeatReaction::Lively,
+        "the reaction defaults to lively"
     );
 
     // The on-disk JSON has exactly the seven public fields, never the source path.
@@ -137,7 +137,7 @@ fn missing_file_creates_defaults_with_a_stable_keypair() {
     assert!(object.contains_key("client_secret"));
     assert_eq!(object["auto_open"], true);
     assert_eq!(object["output_delay_ms"], 0);
-    assert_eq!(object["beat_reaction"], "subtle");
+    assert_eq!(object["beat_reaction"], "lively");
     assert!(!object.contains_key("path"));
 
     // Atomic save must not leave a temp file behind.
@@ -633,7 +633,7 @@ fn unreadable_or_unwritable_path_returns_an_error() {
 }
 
 #[test]
-fn the_beat_reaction_round_trips_and_a_wrong_value_falls_back_to_subtle() {
+fn the_beat_reaction_round_trips_and_a_wrong_value_falls_back_to_lively() {
     let dir = TempDir::new("beat-reaction");
     let path = dir.path().join("config.json");
     let mut config = Config::load(&path).expect("defaults");
@@ -654,7 +654,7 @@ fn the_beat_reaction_round_trips_and_a_wrong_value_falls_back_to_subtle() {
         document["beat_reaction"] = bad.clone();
         fs::write(&path, document.to_string()).expect("write");
         let loaded = Config::load(&path).expect("load");
-        assert_eq!(loaded.beat_reaction, BeatReaction::Subtle, "stored {bad}");
+        assert_eq!(loaded.beat_reaction, BeatReaction::Lively, "stored {bad}");
         assert_eq!(loaded.client_id, id.as_str().expect("id"), "identity kept");
     }
     // An older file without the key reads as the default as well.
@@ -666,6 +666,6 @@ fn the_beat_reaction_round_trips_and_a_wrong_value_falls_back_to_subtle() {
     fs::write(&path, document.to_string()).expect("write");
     assert_eq!(
         Config::load(&path).expect("load").beat_reaction,
-        BeatReaction::Subtle
+        BeatReaction::Lively
     );
 }

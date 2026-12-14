@@ -129,7 +129,7 @@ impl Screen {
             viz: crate::viz::Queue::default(),
             react: {
                 let now = Instant::now();
-                crate::react::Engine::new(crate::react::Intensity::Subtle, now)
+                crate::react::Engine::new(crate::react::Intensity::default(), now)
                     .with_availability(now)
             },
             status_seq: 0,
@@ -1297,7 +1297,7 @@ mod tests {
         assert!(subtle > 0.05 && subtle < lively, "{subtle} < {lively}");
         assert_eq!(
             Screen::new().view(now).beat_reaction,
-            Intensity::Subtle,
+            Intensity::Lively,
             "no status yet"
         );
     }

@@ -58,8 +58,8 @@ const TEMP_FILE_ATTEMPTS: usize = 16;
 #[serde(rename_all = "lowercase")]
 pub enum BeatReaction {
     Off,
-    #[default]
     Subtle,
+    #[default]
     Lively,
 }
 
@@ -101,7 +101,7 @@ pub struct Config {
     #[serde(default, deserialize_with = "deserialize_output_delay")]
     pub output_delay_ms: u16,
     /// How strongly the native screen reacts to the beat. A missing or unknown value reads as
-    /// [`BeatReaction::Subtle`] instead of failing the whole file.
+    /// [`BeatReaction::Lively`] instead of failing the whole file.
     #[serde(default, deserialize_with = "deserialize_beat_reaction")]
     pub beat_reaction: BeatReaction,
     /// Where this config was loaded from; not part of the JSON document.

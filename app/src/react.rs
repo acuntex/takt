@@ -34,8 +34,8 @@ pub const BANDS: usize = 16;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Intensity {
     Off,
-    #[default]
     Subtle,
+    #[default]
     Lively,
 }
 
