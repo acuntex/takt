@@ -47,18 +47,19 @@ function run(dir, file) {
     .split("\n")
     .filter(Boolean)
     .map((l) => {
-      const [centre, next, period, conf, locked] = l.split(" ");
+      const [centre, next, period, conf, locked, offbeat] = l.split(" ");
       return {
         t: byteTime(chunks, Number(centre) * FRAME) / 1000,
         beat: byteTime(chunks, Number(next) * FRAME) / 1000,
         period: Number(period),
         confidence: Number(conf),
         locked: locked === "true",
+        offbeat: offbeat === "true",
       };
     });
   const list = tracksOf(events);
   console.log(
-    "track | ref BPM | updates | locked % | tempo within 3 % (locked) | phase median ms | within 50 ms % | false lock (>100 ms) % | first lock s"
+    "track | ref BPM | updates | locked % | tempo within 3 % (locked) | phase median ms | within 50 ms % | false lock (>100 ms) % | first lock s | off-beat lock %"
   );
   list.forEach((track, i) => {
     const until = i + 1 < list.length ? list[i + 1].start / 1000 : Infinity;
@@ -109,6 +110,7 @@ function run(dir, file) {
         pct(errs.filter((e) => e <= 50).length, errs.length),
         pct(errs.filter((e) => e > 100).length, errs.length),
         first,
+        pct(locked.filter((s) => s.offbeat).length, locked.length),
       ].join(" | ")
     );
   });

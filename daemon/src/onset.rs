@@ -53,7 +53,7 @@ pub struct Detector {
     last_fired: Option<u64>,
     refractory: u64,
     /// The flux of the hops the last `push` completed: `(centre sample, sum over the bands)`.
-    pub last_flux: Vec<(u64, f32)>,
+    pub last_flux: Vec<(u64, f32, f32)>,
     window: Vec<f32>,
     twiddle: Vec<(f32, f32)>,
 }
@@ -116,7 +116,7 @@ impl Detector {
             let flux = self.flux(&magnitudes);
             self.previous = Some(magnitudes);
             self.fluxes.push((centre, flux.iter().sum(), flux));
-            self.last_flux.push((centre, flux.iter().sum()));
+            self.last_flux.push((centre, flux.iter().sum(), flux[0]));
             if self.fluxes.len() > HISTORY + 3 {
                 self.fluxes.remove(0);
             }
@@ -298,8 +298,8 @@ impl Tap {
         let mono: Vec<f32> = pcm.as_chunks::<4>().0.iter().map(mono_sample).collect();
         self.fed += mono.len() as u64;
         let found = self.detector.push(&mono);
-        for &(centre, flux) in &self.detector.last_flux {
-            if let Some(estimate) = self.tempo.push(centre, flux) {
+        for &(centre, flux, low) in &self.detector.last_flux {
+            if let Some(estimate) = self.tempo.push(centre, flux, low) {
                 self.pulse = Some((centre, estimate));
             }
         }
@@ -317,6 +317,11 @@ impl Tap {
                 }
             })
             .collect()
+    }
+
+    /// What the pulse's gate saw in the newest estimate (for the log).
+    pub fn gate(&self) -> Option<tempo::Gate> {
+        self.tempo.gate()
     }
 
     /// The newest pulse estimate since the last call, dated like the onsets, or none when the
@@ -722,11 +727,19 @@ mod tests {
                 println!("ONSET {} {:.3} {}", o.at, o.strength, o.band.name());
             }
             if std::env::var("TAKT_DUMP_PULSE").is_ok() {
-                for &(centre, flux) in &detector.last_flux {
-                    if let Some(e) = tempo.push(centre, flux) {
+                for &(centre, flux, low) in &detector.last_flux {
+                    if let Some(e) = tempo.push(centre, flux, low) {
                         println!(
-                            "PULSE {centre} {} {:.4} {:.3} {}",
-                            e.next_beat, e.period, e.confidence, e.locked
+                            "PULSE {centre} {} {:.4} {:.3} {} {} {}",
+                            e.next_beat,
+                            e.period,
+                            e.confidence,
+                            e.locked,
+                            tempo.gate().is_some_and(|g| g.offbeat),
+                            tempo.gate().map_or(String::new(), |g| format!(
+                                "{:.2},{:.2},{:.2},{:.0}",
+                                g.ratio, g.contrast, g.dominance, g.jitter_ms
+                            ))
                         );
                     }
                 }
@@ -807,6 +820,23 @@ mod tests {
             out.extend(tap.take_pulse(level, now));
         }
         (start, out)
+    }
+
+    #[test]
+    fn a_tap_hands_on_the_gate_of_its_pulse_estimate() {
+        let at: Vec<usize> = (0..40).map(|k| 14_400 + k * RATE / 2).collect();
+        let samples = clicks(RATE * 20, &at, 0.8);
+        let start = Instant::now();
+        let mut tap = Tap::new();
+        assert!(tap.gate().is_none(), "nothing heard, nothing gated");
+        for (i, chunk) in samples.chunks(4_800).enumerate() {
+            tap.feed(
+                &stereo(chunk),
+                0.5,
+                start + Duration::from_millis(100 * (i as u64 + 1)),
+            );
+        }
+        assert!(tap.gate().is_some(), "twenty seconds of clicks give a gate");
     }
 
     #[test]

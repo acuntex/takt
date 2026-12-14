@@ -52,6 +52,14 @@ pub enum Data {
         strength: f32,
         band: Band,
     },
+    /// The daemon's estimate of the music's pulse, as of the frame's time: when the next beat is
+    /// heard, the beat period, how far to believe it (0 to 1) and whether the estimator locked.
+    Pulse {
+        beat: Instant,
+        period_ms: u32,
+        confidence: f32,
+        locked: bool,
+    },
 }
 
 impl Data {
@@ -63,6 +71,7 @@ impl Data {
             Data::Spectrum(_) => 3,
             Data::Peak(_) => 4,
             Data::Onset { .. } => 5,
+            Data::Pulse { .. } => 6,
         }
     }
 }
@@ -108,6 +117,8 @@ struct Raw {
     peaks: Vec<RawPeak>,
     #[serde(default)]
     onsets: Vec<RawOnset>,
+    #[serde(default)]
+    pulse: Option<RawPulse>,
 }
 
 /// Tells an absent field (`None`) from a `null` one (`Some(None)`).
@@ -155,6 +166,14 @@ struct RawOnset {
     in_ms: i64,
     strength: f32,
     band: Band,
+}
+
+#[derive(Deserialize)]
+struct RawPulse {
+    period_ms: u32,
+    phase_in_ms: i64,
+    confidence: f32,
+    locked: bool,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +249,20 @@ impl Batch {
                     band: o.band,
                 },
             );
+        }
+        if let Some(p) = raw.pulse {
+            // Dated now: a pulse has no moment of its own, it says where the beats are.
+            if let Some(beat) = dated(received, p.phase_in_ms) {
+                add(
+                    0,
+                    Data::Pulse {
+                        beat,
+                        period_ms: p.period_ms,
+                        confidence: p.confidence,
+                        locked: p.locked,
+                    },
+                );
+            }
         }
         Ok(Self {
             stream: raw.stream,
@@ -378,6 +411,26 @@ mod tests {
             t0
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_pulse_is_one_frame_dated_now_that_names_the_next_beat() {
+        let t0 = Instant::now() + Duration::from_secs(10);
+        let json =
+            r#"{"pulse":{"period_ms":500,"phase_in_ms":-120,"confidence":0.85,"locked":true}}"#;
+        let frames = Batch::parse(json, t0).unwrap().frames;
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].at, t0);
+        assert_eq!(
+            frames[0].data,
+            Data::Pulse {
+                beat: t0 - Duration::from_millis(120),
+                period_ms: 500,
+                confidence: 0.85,
+                locked: true
+            }
+        );
+        assert!(Batch::parse(r#"{"pulse":{"period_ms":500}}"#, t0).is_err());
     }
 
     #[test]

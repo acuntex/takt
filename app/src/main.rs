@@ -15,6 +15,7 @@ mod draw;
 mod empty;
 mod event;
 mod ffi;
+mod field;
 mod figure;
 mod figure_draw;
 mod frames;
@@ -22,6 +23,7 @@ mod http;
 mod idle;
 mod intro;
 mod label;
+mod layers;
 mod motion;
 mod onsets;
 mod palette;
@@ -37,6 +39,7 @@ mod shadow;
 mod shapes;
 mod stage;
 mod status;
+mod tempo;
 mod text;
 mod tilt;
 mod viz;
@@ -93,7 +96,11 @@ const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
 
 /// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
-fn log_line(line: &str) {
+pub(crate) fn log_line(line: &str) {
+    // The tests write no log (the file on a host would fill with their lines).
+    if cfg!(test) {
+        return;
+    }
     eprintln!("takt-app: {line}");
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
@@ -768,12 +775,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if let Some(strip) = &gradient_art {
             draw_gradient_test(&renderer, strip);
         }
+        let drawn = started.elapsed();
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         if std::mem::take(&mut first) {
             eprintln!("takt-app: first screen");
         }
-        if let Some(line) = frames.swapped(Instant::now(), started.elapsed()) {
+        if let Some(line) = frames.swapped(Instant::now(), drawn, started.elapsed()) {
             log_line(&line);
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
