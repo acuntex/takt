@@ -99,4 +99,13 @@ exclude_re = [
   # A bin of the onset detector's 1024-point spectrum sits on a multiple of 46.875 Hz, which is
   # never exactly the 150 Hz or 4000 Hz edge of a band: `<` and `<=` pick the same band for every bin.
   '^src/onset\.rs:\d+:\d+: replace < with <= in Detector::flux',
+  # `beyond` and `inside` of the beat tracker compare the distance of two lag ratios with 0.1, 0.12 and
+  # 0.08: a quotient of two small integers is never the f32 nearest to those (an exhaustive test over
+  # all lag pairs pins it), so `>=` and `<=` give the same answer for every input.
+  '^src/beat\.rs:\d+:\d+: replace > with >= in beyond',
+  '^src/beat\.rs:\d+:\d+: replace < with <= in inside',
+  # `weight < 1e-3` in `BeatTracker::predict` skips a candidate whose Gaussian weight is under a
+  # thousandth; the weight is `exp(-0.5 z^2)` of a float and is never the f32 nearest to 0.001, so `<=`
+  # gives the same answer for every input (a test pins both sides of the limit).
+  '^src/beat\.rs:\d+:\d+: replace < with <= in BeatTracker::predict',
 ]
