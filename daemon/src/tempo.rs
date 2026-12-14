@@ -182,7 +182,8 @@ impl Tempo {
         let p = f64::from(period);
         let (mut c, mut s, mut w) = (0.0f64, 0.0f64, 0.0f64);
         for &(at, v) in &self.curve {
-            let angle = std::f64::consts::TAU * ((at as f64 / f64::from(RATE)) % p) / p;
+            // Whole turns drop out of the cosine and sine.
+            let angle = std::f64::consts::TAU * (at as f64 / f64::from(RATE)) / p;
             c += f64::from(v) * angle.cos();
             s += f64::from(v) * angle.sin();
             w += f64::from(v);
@@ -192,11 +193,13 @@ impl Tempo {
         }
         let phase = (s.atan2(c) / std::f64::consts::TAU).rem_euclid(1.0);
         let now = centre_of(&self.curve) as f64 / f64::from(RATE);
-        let ahead = (phase - (now % p) / p).rem_euclid(1.0);
+        let ahead = (phase - now / p).rem_euclid(1.0);
         let next_beat = ((now + ahead * p) * f64::from(RATE)).round() as u64;
         let beat_s = next_beat as f64 / f64::from(RATE);
         if let Some(last) = self.last_beat {
-            let jump = (beat_s - last + p / 2.0).rem_euclid(p) - p / 2.0;
+            // How far the prediction moved, wrapped into plus or minus half a period.
+            let moved = beat_s - last;
+            let jump = moved - p * (moved / p).round();
             self.jumps.push_back(jump as f32);
             if self.jumps.len() > JITTER_OF {
                 self.jumps.pop_front();
@@ -239,12 +242,7 @@ impl Tempo {
         }
         let n = self.jumps.len() as f32;
         let mean = self.jumps.iter().sum::<f32>() / n;
-        let var = self
-            .jumps
-            .iter()
-            .map(|j| (j - mean) * (j - mean))
-            .sum::<f32>()
-            / n;
+        let var = self.jumps.iter().map(|j| (j - mean).powi(2)).sum::<f32>() / n;
         var.sqrt() * 1000.0
     }
 }
@@ -261,13 +259,13 @@ fn best_of(scores: &[f32]) -> (usize, f32) {
 /// A rival peak almost as high as the best and not an octave away: the period is ambiguous.
 fn is_ambiguous(scores: &[f32], best: usize) -> bool {
     let top = scores[best];
-    let best_lag = (best + MIN_LAG) as f32;
     scores.iter().enumerate().any(|(k, &s)| {
-        let lag = (k + MIN_LAG) as f32;
         let peak = (k == 0 || s > scores[k - 1]) && (k + 1 == scores.len() || s >= scores[k + 1]);
-        let far = (lag / best_lag - 1.0).abs() > 0.1;
-        let ratio_to = lag.max(best_lag) / lag.min(best_lag);
-        let octave = (ratio_to - 2.0).abs() < 0.08;
+        // A tenth of the best lag or more away, counted in whole hops.
+        let far = 10 * k.abs_diff(best) >= best + MIN_LAG;
+        // Within 4 % of double or half the best lag.
+        let (low, high) = (k.min(best) + MIN_LAG, k.max(best) + MIN_LAG);
+        let octave = 25 * high.abs_diff(2 * low) <= 2 * low;
         peak && far && !octave && s >= RIVAL * top
     })
 }
@@ -1051,5 +1049,59 @@ mod tests {
         assert_eq!(interpolated_lag(&scores, 10), 38.0);
         let scores = scores_with(0.0, &[(11, 2.0 * f32::EPSILON)]);
         assert!((interpolated_lag(&scores, 10) - 37.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn jumps_that_are_all_the_same_have_no_jitter() {
+        let mut tempo = Tempo::new();
+        tempo.jumps.extend([0.01; JITTER_OF / 2]);
+        assert!(tempo.jitter_ms() < 0.01, "{}", tempo.jitter_ms());
+    }
+
+    /// Sixteen jumps whose jitter is exactly `ms`, not a rounding next to it.
+    fn jumps_with_jitter(ms: f32) -> VecDeque<f32> {
+        let near = (ms / 1000.0).to_bits();
+        let mut tempo = Tempo::new();
+        (near - 64..near + 64)
+            .map(f32::from_bits)
+            .find_map(|x| {
+                tempo.jumps = (0..JITTER_OF)
+                    .map(|k| if k % 2 == 0 { x } else { -x })
+                    .collect();
+                (tempo.jitter_ms() == ms).then(|| tempo.jumps.clone())
+            })
+            .expect("a spread with that jitter")
+    }
+
+    /// An estimator with a curve that has a clear phase, ready for `finish`.
+    fn with_beats() -> Tempo {
+        let mut tempo = Tempo::new();
+        for k in 0..500u64 {
+            let value = if k % 47 == 0 { 1.0 } else { 0.0 };
+            tempo.curve.push_back(((k + 2) * HOP, value));
+        }
+        tempo
+    }
+
+    #[test]
+    fn a_lock_holds_at_a_jitter_of_exactly_70_ms() {
+        let mut tempo = with_beats();
+        tempo.locked = true;
+        tempo.jumps = jumps_with_jitter(70.0);
+        tempo.finish(0.5, 0.9);
+        assert_eq!(tempo.unlock_run, 0);
+    }
+
+    #[test]
+    fn a_jump_of_more_than_half_a_period_is_the_short_way_round() {
+        let mut tempo = with_beats();
+        let beat = tempo.finish(0.5, 0.9).next_beat as f64 / f64::from(RATE);
+        for (moved, want) in [(0.05, 0.05), (0.45, -0.05), (-0.45, 0.05), (1.05, 0.05)] {
+            tempo.jumps.clear();
+            tempo.last_beat = Some(beat - moved);
+            tempo.finish(0.5, 0.9);
+            let got = *tempo.jumps.back().unwrap();
+            assert!((got - want).abs() < 1e-4, "{moved}: {got}");
+        }
     }
 }
