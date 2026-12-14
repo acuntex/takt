@@ -147,10 +147,10 @@ fn beat_time(k: u32) -> f32 {
     let (mut lo, mut hi) = (0.0_f32, 60_000.0_f32);
     for _ in 0..40 {
         let mid = (lo + hi) / 2.0;
-        if conduct_phase(mid) < target {
-            lo = mid;
-        } else {
+        if conduct_phase(mid) >= target {
             hi = mid;
+        } else {
+            lo = mid;
         }
     }
     hi
@@ -332,5 +332,71 @@ mod tests {
         assert!(conduct_pop(0.0 + 35.0) > 1.39);
         assert!(conduct_pop(beat_time(3) + 600.0) < 1.05);
         assert!(breath(beat_time(10)) > 0.29 && breath(beat_time(10) + 1000.0) < 0.01);
+    }
+
+    fn close(got: f32, want: f32) -> bool {
+        (got - want).abs() < 1e-3
+    }
+
+    #[test]
+    fn the_bloom_runs_from_0_to_1_with_its_radius() {
+        assert_eq!(bloom(0.0), 0.0);
+        assert!(bloom(BLOOM_MS) > 0.99);
+        assert!(close(bloom(200.0), bloom_radius(200.0) / BLOOM_RADIUS));
+    }
+
+    #[test]
+    fn the_dots_light_grows_and_fades_on_the_way() {
+        let t = Curve::Out.at(0.5);
+        let (radius, alpha) = dot_light(250.0);
+        assert!(close(radius, 20.0 + 220.0 * t), "{radius}");
+        assert!(close(alpha, 0.6 * (1.0 - t)), "{alpha}");
+    }
+
+    #[test]
+    fn the_tempo_glides_from_the_intros_to_50_bpm() {
+        let land = (intro::LAND_PHASE - 3.0) / (intro::LAND_MS - 375.0) * 1000.0;
+        let rest = 50.0 / 60.0;
+        for t in [0.0_f32, 100.0, 600.0, 3_000.0] {
+            let turns = rest * t + (land - rest) * 600.0 * (1.0 - (-t / 600.0).exp());
+            let want = intro::LAND_PHASE + turns / 1000.0;
+            assert!(close(conduct_phase(t), want), "{t}: {}", conduct_phase(t));
+        }
+    }
+
+    #[test]
+    fn the_trail_is_the_dots_own_past_and_before_the_landing_the_intros() {
+        for t in [0.0_f32, 30.0, 45.0, 500.0] {
+            let want: Vec<f32> = intro::TRAIL_MS
+                .iter()
+                .map(|back| {
+                    if t < *back {
+                        intro::phase(intro::LAND_MS - (back - t))
+                    } else {
+                        conduct_phase(t - back)
+                    }
+                })
+                .collect();
+            let got = conduct_trail(t);
+            assert_eq!(got.len(), want.len());
+            assert!(
+                got.iter().zip(&want).all(|(a, b)| close(*a, *b)),
+                "{t}: {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dot_goes_on_forward_to_beat_1() {
+        assert!(close(arrival_phase(5.5, 0.0), 5.5));
+        assert!(close(arrival_phase(5.5, 0.5), 6.75));
+        assert!(close(arrival_phase(5.5, 1.0), 8.0));
+        assert!(close(arrival_phase(4.0, 1.0), 4.0));
+    }
+
+    #[test]
+    fn the_dots_light_breathes_out_after_a_beat() {
+        let got = breath(beat_time(2) + 250.0);
+        assert!(close(got, 0.3 * (-1.0_f32).exp()), "{got}");
     }
 }
