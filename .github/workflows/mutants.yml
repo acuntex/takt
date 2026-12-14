@@ -88,10 +88,11 @@ jobs:
               (
                 cd daemon
                 # Chained with `&&`: `set -e` is off in here, and a failed listing would mark every
-                # mutant as caught.
+                # mutant as caught. `--colors never`: the toolchain action sets
+                # `CARGO_TERM_COLOR`, and coloured names would match no mutant.
                 mkdir -p mutants.out &&
-                  cargo mutants --list --in-diff "$RUNNER_TEMP/daemon.diff" --shard "$SHARD" > "$RUNNER_TEMP/mine" &&
-                  cargo mutants --list --in-diff "$RUNNER_TEMP/daemon.diff" > "$RUNNER_TEMP/all" &&
+                  cargo mutants --list --colors never --in-diff "$RUNNER_TEMP/daemon.diff" --shard "$SHARD" > "$RUNNER_TEMP/mine" &&
+                  cargo mutants --list --colors never --in-diff "$RUNNER_TEMP/daemon.diff" > "$RUNNER_TEMP/all" &&
                   { grep -vxFf "$RUNNER_TEMP/mine" "$RUNNER_TEMP/all" >> mutants.out/previously_caught.txt || true; } &&
                   cargo mutants "${args[@]}" --iterate
               ) || status=1
