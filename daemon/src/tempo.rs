@@ -900,8 +900,8 @@ mod tests {
         assert_eq!(grid_mean(&values, 0.0, 4.0, false), Some(5.5));
         // Half a period later: points 2 and 6.
         assert_eq!(grid_mean(&values, 0.0, 4.0, true), Some(4.5));
-        // The left neighbour counts too.
         assert_eq!(grid_mean(&values, 4.0, 20.0, false), None);
+        // The left neighbour counts too.
         assert_eq!(grid_mean(&values, 4.0, 10.0, false), Some(9.0));
         assert_eq!(grid_mean(&values, 20.0, 4.0, false), None);
     }
