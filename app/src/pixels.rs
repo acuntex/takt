@@ -81,6 +81,16 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_prints_its_size_not_its_pixels() {
+        let picture = Rgba {
+            width: 3,
+            height: 2,
+            data: vec![7; 24],
+        };
+        assert_eq!(format!("{picture:?}"), "Rgba(3x2)");
+    }
+
+    #[test]
     fn png_and_jpeg_decode_to_rgba() {
         for format in [ImageFormat::Png, ImageFormat::Jpeg] {
             let image = decode(&encoded(4, 2, format)).expect("decode");

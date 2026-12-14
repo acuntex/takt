@@ -60,10 +60,34 @@ pub struct Plan {
     pub state: Option<Rgba>,
 }
 
+/// An offline screen keeps no caption under the cover.
+fn captioned(spec: &Spec) -> bool {
+    !spec.offline
+}
+
+/// The corner radius of a cover `width` px wide: 10 px at the size it is drawn at.
+fn corner_radius(width: u32) -> f32 {
+    10.0 * width as f32 / COVER
+}
+
+/// The word of the status line.
+fn state_word(spec: &Spec) -> &'static str {
+    match (spec.offline, spec.paused) {
+        (true, _) => "Offline \u{b7} reconnecting",
+        (_, true) => "Paused",
+        _ => "Playing",
+    }
+}
+
+/// The height one title line takes at `size`.
+fn line_slot(size: i32) -> f32 {
+    size as f32 * TITLE_LINE
+}
+
 pub fn make(fonts: &Fonts, spec: &Spec) -> Result<Plan, String> {
     let p = &spec.palette;
     let mut caption = Vec::new();
-    if !spec.offline {
+    if captioned(spec) {
         let width = caption_width();
         let title_text = spec.title.to_uppercase();
         let title = wrap::ellipsize(&title_text, width, &|s: &str| {
@@ -86,7 +110,7 @@ pub fn make(fonts: &Fonts, spec: &Spec) -> Result<Plan, String> {
         Cover::Image(image) => {
             let room = art::room_picture(image, ROOM_W, ROOM_H);
             let mut square = art::downscale(image, COVER as u32);
-            let radius = 10.0 * square.width as f32 / COVER;
+            let radius = corner_radius(square.width);
             art::round_corners(&mut square, radius);
             (Some(room), vec![square])
         }
@@ -121,11 +145,7 @@ pub fn make(fonts: &Fonts, spec: &Spec) -> Result<Plan, String> {
     for line in &fitted.lines {
         title.push(fonts.line(Face::Display, fitted.size, line, rgba(p.text))?);
     }
-    let word = match (spec.offline, spec.paused) {
-        (true, _) => "Offline \u{b7} reconnecting",
-        (_, true) => "Paused",
-        _ => "Playing",
-    };
+    let word = state_word(spec);
     // The word is sand; only the glyph carries the accent.
     let state = fonts.line(Face::Sans, 32, word, rgba(mix(p.text, p.bg, 0.25)))?;
     Ok(Plan {
@@ -135,7 +155,7 @@ pub fn make(fonts: &Fonts, spec: &Spec) -> Result<Plan, String> {
         album,
         artist,
         title,
-        slot: fitted.size as f32 * TITLE_LINE,
+        slot: line_slot(fitted.size),
         state,
     })
 }
@@ -164,5 +184,25 @@ mod tests {
         assert!(spec(Mode::Paused).paused && !spec(Mode::Paused).offline);
         assert!(spec(Mode::Offline).offline && !spec(Mode::Offline).paused);
         assert_eq!(spec(Mode::Playing).title, "Harbour");
+    }
+
+    #[test]
+    fn the_status_word_and_the_caption_follow_the_mode() {
+        let spec = |mode| Spec::of(&view(mode)).unwrap();
+        assert_eq!(state_word(&spec(Mode::Playing)), "Playing");
+        assert_eq!(state_word(&spec(Mode::Paused)), "Paused");
+        assert_eq!(
+            state_word(&spec(Mode::Offline)),
+            "Offline \u{b7} reconnecting"
+        );
+        assert!(captioned(&spec(Mode::Playing)) && captioned(&spec(Mode::Paused)));
+        assert!(!captioned(&spec(Mode::Offline)));
+    }
+
+    #[test]
+    fn the_corner_and_the_line_slot_scale_with_their_size() {
+        assert_eq!(corner_radius(COVER as u32), 10.0);
+        assert_eq!(corner_radius(2 * COVER as u32), 20.0);
+        assert_eq!(line_slot(100), 100.0 * TITLE_LINE);
     }
 }
