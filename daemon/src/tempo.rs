@@ -998,10 +998,10 @@ mod tests {
             (x[k] - window.iter().sum::<f32>() / window.len() as f32).max(0.0)
         };
         assert_eq!(tempo.curve.len(), HISTORY);
-        for i in 0..HISTORY {
+        for (i, &(centre, value)) in tempo.curve.iter().enumerate() {
             let k = flux.len() - HISTORY + i;
-            assert_eq!(tempo.curve[i].0, k as u64 * HOP);
-            assert!((tempo.curve[i].1 - over(&flux, k)).abs() < 1e-2, "{k}");
+            assert_eq!(centre, k as u64 * HOP);
+            assert!((value - over(&flux, k)).abs() < 1e-2, "{k}");
         }
     }
 
