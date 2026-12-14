@@ -72,6 +72,15 @@ fn run(addr: &str, timing: Timing, tx: &Sender<Event>) {
     }
 }
 
+/// A whole event is lost on one unknown key: says so the first time only, so once per connection.
+fn report_unread_viz(logged: &mut bool, error: &impl std::fmt::Display, log: impl FnOnce(&str)) {
+    if !std::mem::replace(logged, true) {
+        log(&format!(
+            "a viz event was not understood and is dropped: {error}"
+        ));
+    }
+}
+
 /// One connection's worth of events. A new daemon may reuse an old revision number for another
 /// image, so every connection fetches the artwork afresh.
 fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bool>) -> Ended {
@@ -96,14 +105,9 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
                             return Ended::ReceiverGone;
                         }
                     }
-                    // A whole event is lost on one unknown key: say so once per connection.
-                    Err(error) if !viz_error_logged => {
-                        viz_error_logged = true;
-                        eprintln!(
-                            "[takt-app] a viz event was not understood and is dropped: {error}"
-                        );
-                    }
-                    Err(_) => {}
+                    Err(error) => report_unread_viz(&mut viz_error_logged, &error, |line| {
+                        eprintln!("[takt-app] {line}")
+                    }),
                 }
                 continue;
             }
@@ -227,6 +231,18 @@ mod tests {
             return true;
         }
         false
+    }
+
+    #[test]
+    fn a_viz_event_that_cannot_be_read_is_reported_once() {
+        let (mut logged, mut lines) = (false, Vec::new());
+        for error in ["no such key", "another"] {
+            report_unread_viz(&mut logged, &error, |line| lines.push(line.to_owned()));
+        }
+        assert_eq!(
+            lines,
+            ["a viz event was not understood and is dropped: no such key"]
+        );
     }
 
     #[test]
