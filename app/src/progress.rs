@@ -504,6 +504,16 @@ mod tests {
     }
 
     #[test]
+    fn the_fading_line_runs_on_at_the_speed_of_playback() {
+        let (mut s, mut c) = started(2.0);
+        let next = Input {
+            speed: 2.0,
+            ..playing(70_000.0, 2)
+        };
+        assert_eq!(after(&mut s, &mut c, 50, next).position_ms, 10_100.0);
+    }
+
+    #[test]
     fn a_pause_ramps_the_line_down() {
         let (mut s, mut c) = started(1.0);
         let paused = Input {
