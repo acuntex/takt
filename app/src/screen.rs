@@ -1301,4 +1301,32 @@ mod tests {
             "no status yet"
         );
     }
+
+    #[test]
+    fn a_title_bound_to_a_later_cover_counts_only_that_one_and_newer() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        screen.apply(Event::Status(Box::new(bound(status("Two", 7), 9))), now);
+        assert_eq!(screen.boundary, 8);
+    }
+
+    #[test]
+    fn a_bound_revision_without_an_image_on_the_screen_is_not_an_early_cover() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        // Bytes that are no image: the revision is known, nothing shows.
+        artwork(&mut screen, 7, Some(vec![1, 2, 3]), now);
+        screen.apply(Event::Status(Box::new(bound(status("Two", 7), 7))), now);
+        assert_eq!((screen.boundary, screen.bytes.is_some()), (6, false));
+    }
+
+    #[test]
+    fn the_same_bytes_at_the_boundary_do_not_move_the_images_revision() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        screen.bytes = Some(vec![1]);
+        (screen.boundary, screen.image_rev) = (5, 3);
+        artwork(&mut screen, 5, Some(vec![1]), now);
+        assert_eq!(screen.image_rev, 3);
+    }
 }

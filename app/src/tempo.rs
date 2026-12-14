@@ -76,7 +76,8 @@ impl Tempo {
                 let anchor = shifted(now, -phase * period);
                 self.anchor = Some(anchor);
                 let error = signed_s(beat, anchor);
-                self.pending = (error + period / 2.0).rem_euclid(period) - period / 2.0;
+                // To the nearer beat: within half a period either way.
+                self.pending = error - period * (error / period).round();
             }
         }
     }
@@ -254,5 +255,48 @@ mod tests {
         bad.push(at(t0, 0), at(t0, 400), 5, 0.9, true);
         bad.push(at(t0, 0), at(t0, 400), 500, f32::NAN, true);
         assert!(bad.step(at(t0, 10), 0.0).is_none());
+    }
+
+    #[test]
+    fn a_cleared_pulse_has_no_phase() {
+        let t0 = Instant::now();
+        let mut tempo = Tempo::new();
+        tempo.push(at(t0, 0), at(t0, 400), 500, 0.9, true);
+        tempo.clear();
+        assert_eq!(tempo.phase(at(t0, 10)), None);
+    }
+
+    #[test]
+    fn a_new_beat_time_is_corrected_to_the_nearer_beat_of_the_grid() {
+        // The grid has a beat every 0.5 s from 0.5 s; 1.9 s is 0.1 s early, 1.6 s 0.1 s late.
+        for (beat, pending) in [(1_900, -0.1), (1_600, 0.1)] {
+            let t0 = Instant::now();
+            let mut tempo = Tempo::new();
+            tempo.push(at(t0, 0), at(t0, 500), 500, 0.9, true);
+            tempo.push(at(t0, 1_000), at(t0, beat), 500, 0.9, true);
+            assert!((tempo.pending - pending).abs() < 1e-4, "{}", tempo.pending);
+        }
+    }
+
+    #[test]
+    fn it_is_gone_only_past_four_seconds_of_silence() {
+        let t0 = Instant::now();
+        let mut tempo = Tempo::new();
+        tempo.push(at(t0, 0), at(t0, 400), 500, 0.9, true);
+        assert!(tempo.step(at(t0, 4_000), 0.0).is_some());
+        assert_eq!(tempo.step(at(t0, 4_500), 0.0), None);
+    }
+
+    #[test]
+    fn at_two_seconds_the_gain_still_follows_the_confidence() {
+        let t0 = Instant::now();
+        let mut tempo = Tempo::new();
+        tempo.push(at(t0, 0), at(t0, 400), 600, 0.9, true);
+        tempo.step(at(t0, 0), 0.0);
+        tempo.step(at(t0, 2_000), 0.0);
+        // One step of the longest frame, 0.25 s, towards 0.9 with a time constant of 0.4 s.
+        let want = 0.9 * (1.0 - (-0.625f32).exp());
+        assert!((tempo.locked_gain() - want).abs() < 1e-4);
+        assert!((tempo.period_ms() - 600.0).abs() < 1e-3);
     }
 }

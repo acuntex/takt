@@ -110,4 +110,13 @@ mod tests {
             assert_eq!(*layer as usize, i, "the table follows the enum's order");
         }
     }
+
+    #[test]
+    fn the_variable_names_the_layers_to_leave_out() {
+        std::env::set_var("TAKT_LAYERS", "ring");
+        let layers = Layers::read();
+        std::env::remove_var("TAKT_LAYERS");
+        assert_eq!(layers, Layers::parse("ring"));
+        assert_ne!(layers, Layers::default());
+    }
 }

@@ -207,44 +207,8 @@ impl Tempo {
             (self.acf[lag] + COMB * self.acf[2 * lag]) * (-0.5 * octaves * octaves).exp()
         };
         let scores: Vec<f32> = (MIN_LAG..=MAX_LAG).map(score).collect();
-        let (best, top) = scores
-            .iter()
-            .copied()
-            .enumerate()
-            .fold((0, 0.0f32), |b, (k, s)| if s > b.1 { (k, s) } else { b });
-        if top <= 0.0 {
+        let Some((lag_f, ratio)) = peak(&scores) else {
             return self.unlocked_estimate();
-        }
-        let mut sorted = scores.clone();
-        sorted.sort_by(f32::total_cmp);
-        let median = sorted[sorted.len() / 2];
-        let mut ratio = ((top - median) / top).clamp(0.0, 1.0);
-        // A rival peak almost as high and not an octave away: the period is ambiguous.
-        let rival = scores.iter().enumerate().any(|(k, &s)| {
-            let peak =
-                (k == 0 || s > scores[k - 1]) && (k + 1 == scores.len() || s >= scores[k + 1]);
-            // A tenth of the best lag or more away, counted in whole hops.
-            let far = 10 * k.abs_diff(best) >= best + MIN_LAG;
-            // Within 4 % of double or half the best lag.
-            let (low, high) = (k.min(best) + MIN_LAG, k.max(best) + MIN_LAG);
-            let octave = 25 * high.abs_diff(2 * low) <= 2 * low;
-            peak && far && !octave && s >= RIVAL * top
-        });
-        if rival {
-            ratio = ratio.min(AMBIGUOUS_CAP);
-        }
-        // Parabolic interpolation of the peak.
-        let lag = best + MIN_LAG;
-        let lag_f = if best > 0 && best + 1 < scores.len() {
-            let (a, b, c) = (scores[best - 1], scores[best], scores[best + 1]);
-            let d = a - 2.0 * b + c;
-            if d.abs() > f32::EPSILON {
-                lag as f32 + 0.5 * (a - c) / d
-            } else {
-                lag as f32
-            }
-        } else {
-            lag as f32
         };
         if acf0 <= f32::EPSILON {
             return self.unlocked_estimate();
@@ -447,6 +411,50 @@ impl Tempo {
         let var = self.jumps.iter().map(|j| (j - mean).powi(2)).sum::<f32>() / n;
         var.sqrt() * 1000.0
     }
+}
+
+/// The highest of the scores of the lags from `MIN_LAG` up: its lag in hops (between whole lags
+/// by a parabola) and how far it stands out, 0 to 1. None when no score is above zero.
+fn peak(scores: &[f32]) -> Option<(f32, f32)> {
+    let (best, top) = scores
+        .iter()
+        .copied()
+        .enumerate()
+        .fold((0, 0.0f32), |b, (k, s)| if s > b.1 { (k, s) } else { b });
+    if top <= 0.0 {
+        return None;
+    }
+    let mut sorted = scores.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let median = sorted[sorted.len() / 2];
+    let mut ratio = ((top - median) / top).clamp(0.0, 1.0);
+    // A rival peak almost as high and not an octave away: the period is ambiguous.
+    let rival = scores.iter().enumerate().any(|(k, &s)| {
+        let peak = (k == 0 || s > scores[k - 1]) && (k + 1 == scores.len() || s >= scores[k + 1]);
+        // A tenth of the best lag or more away, counted in whole hops.
+        let far = 10 * k.abs_diff(best) >= best + MIN_LAG;
+        // Within 4 % of double or half the best lag.
+        let (low, high) = (k.min(best) + MIN_LAG, k.max(best) + MIN_LAG);
+        let octave = 25 * high.abs_diff(2 * low) <= 2 * low;
+        peak && far && !octave && s >= RIVAL * top
+    });
+    if rival {
+        ratio = ratio.min(AMBIGUOUS_CAP);
+    }
+    // Parabolic interpolation of the peak.
+    let lag = best + MIN_LAG;
+    let lag_f = if best > 0 && best + 1 < scores.len() {
+        let (a, b, c) = (scores[best - 1], scores[best], scores[best + 1]);
+        let d = a - 2.0 * b + c;
+        if d.abs() > f32::EPSILON {
+            lag as f32 + 0.5 * (a - c) / d
+        } else {
+            lag as f32
+        }
+    } else {
+        lag as f32
+    };
+    Some((lag_f, ratio))
 }
 
 /// The period folded into 70 to 140 BPM (octaves do not matter for a swing). Four steps are
@@ -1211,5 +1219,93 @@ mod tests {
         let mut tempo = Tempo::new();
         tempo.jumps.extend([0.01; JITTER_OF / 2]);
         assert!(tempo.jitter_ms() < 0.01, "{}", tempo.jitter_ms());
+    }
+
+    /// Scores of 0.5 everywhere but at the given places.
+    fn scores_with(peaks: &[(usize, f32)]) -> Vec<f32> {
+        let mut scores = vec![0.5; MAX_LAG - MIN_LAG + 1];
+        for &(k, s) in peaks {
+            scores[k] = s;
+        }
+        scores
+    }
+
+    #[test]
+    fn of_two_equal_peaks_the_first_is_taken_and_the_other_makes_it_ambiguous() {
+        let (lag, ratio) = peak(&scores_with(&[(10, 2.0), (40, 2.0)])).unwrap();
+        assert_eq!(lag, (10 + MIN_LAG) as f32);
+        assert_eq!(ratio, AMBIGUOUS_CAP);
+    }
+
+    #[test]
+    fn a_lone_peak_stands_out_by_its_lead_over_the_median() {
+        let (_, ratio) = peak(&scores_with(&[(10, 2.0)])).unwrap();
+        assert!((ratio - 0.75).abs() < 1e-6, "{ratio}");
+        assert!(peak(&[0.0; 20]).is_none());
+    }
+
+    #[test]
+    fn only_a_peak_is_a_rival_not_a_slope_or_the_second_point_of_a_plateau() {
+        // The far end of a plateau that begins too near the best to count.
+        let plateau = scores_with(&[(10, 2.0), (13, 1.9), (14, 1.9)]);
+        // The best peak's own flank.
+        let flank = scores_with(&[(10, 2.0), (11, 1.95), (12, 1.9), (13, 1.85), (14, 1.8)]);
+        let rise = scores_with(&[(37, 1.75), (38, 1.8), (39, 1.9), (40, 2.0)]);
+        for scores in [plateau, flank, rise] {
+            let (_, ratio) = peak(&scores).unwrap();
+            assert!((ratio - 0.75).abs() < 1e-6, "{ratio} {scores:?}");
+        }
+    }
+
+    #[test]
+    fn a_peak_at_about_double_or_half_the_best_lag_is_no_rival() {
+        // Lags 40 and 80, then 40 and 83 (within 4 % of double), each way round.
+        for (best, other) in [(12, 52), (52, 12), (12, 55), (55, 12)] {
+            let (_, ratio) = peak(&scores_with(&[(best, 2.0), (other, 1.9)])).unwrap();
+            assert!((ratio - 0.75).abs() < 1e-6, "{best} {other}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_peak_at_either_end_keeps_its_whole_lag() {
+        for best in [0, MAX_LAG - MIN_LAG] {
+            let (lag, _) = peak(&scores_with(&[(best, 2.0)])).unwrap();
+            assert_eq!(lag, (best + MIN_LAG) as f32);
+        }
+    }
+
+    #[test]
+    fn a_parabola_no_more_curved_than_the_float_step_is_not_interpolated() {
+        let mut scores = vec![0.0; 20];
+        scores[10] = f32::EPSILON;
+        scores[11] = f32::EPSILON;
+        assert_eq!(peak(&scores).unwrap().0, (10 + MIN_LAG) as f32);
+    }
+
+    #[test]
+    fn at_the_clean_contrast_the_low_band_does_not_move_the_grid() {
+        let mut tempo = with_curve(500);
+        // Loud half a period after theta 3.25, where a weak grid would be moved to.
+        let hops = 0.5 / HOP_S;
+        tempo.low_values = vec![0.0; 500];
+        for k in 0..10 {
+            tempo.low_values[(3.25 + hops / 2.0 + k as f32 * hops).round() as usize] = 1.0;
+        }
+        update(&mut tempo, 0.8, CONTRAST_LOCK, 2.0, 10.0);
+        assert!(!tempo.gate().unwrap().offbeat);
+    }
+
+    #[test]
+    fn the_next_beat_of_a_late_grid_is_still_within_a_period_of_the_newest_hop() {
+        let mut tempo = with_curve(500);
+        let c = Candidate {
+            period: 0.5,
+            theta: 20.0,
+            contrast: 2.0,
+            score: 1.0,
+        };
+        let next = tempo.finish(c, 0.9, 2.0).next_beat;
+        let newest = 501 * HOP;
+        assert!(next > newest && next <= newest + 24_001, "{next}");
     }
 }

@@ -101,4 +101,9 @@ mod tests {
         // Independent bytes agree one time in 256 per pair.
         assert!(same < NOISE_SIDE * NOISE_SIDE / 50, "{same}");
     }
+
+    #[test]
+    fn the_noise_starts_as_the_xorshift_from_its_seed_does() {
+        assert_eq!(noise_bytes()[..8], [81, 224, 123, 1, 230, 249, 186, 252]);
+    }
 }

@@ -251,10 +251,19 @@ pub struct Engine {
 const WALK_SPEED: f32 = 12.0;
 const TILT_SPEED: f32 = 20.0;
 
+/// From `from` to `to` on the four-segment loop, the short way round: -2 up to 2.
+fn short_way(from: f32, to: f32) -> f32 {
+    let ahead = (to - from).rem_euclid(4.0);
+    if ahead >= 2.0 {
+        ahead - 4.0
+    } else {
+        ahead
+    }
+}
+
 /// The dot's walk `dt` seconds on its way to `target` on the loop, the short way round.
 fn glide_walk(walk: f32, target: f32, dt: f32) -> f32 {
-    let ahead = (target - walk).rem_euclid(4.0);
-    let d = if ahead >= 2.0 { ahead - 4.0 } else { ahead };
+    let d = short_way(walk, target);
     (walk + d.clamp(-WALK_SPEED * dt, WALK_SPEED * dt)).rem_euclid(4.0)
 }
 
@@ -267,8 +276,19 @@ fn glide_tilt(tilt: f32, target: f32, dt: f32) -> f32 {
 /// `to`, taking the short way round: a plain mix would run the dot across the whole path when
 /// one of them has wrapped from 4 to 0.
 fn blend_walk(from: f32, to: f32, g: f32) -> f32 {
-    let d = (to - from + 2.0).rem_euclid(4.0) - 2.0;
-    (from + g * d).rem_euclid(4.0)
+    (from + g * short_way(from, to)).rem_euclid(4.0)
+}
+
+/// The trace of the beats' arrival names the first, the fourth (the ramp starts there) and every
+/// 32nd since the last clear.
+fn traced(beat: u32) -> bool {
+    matches!(beat, 1 | 4) || beat.is_multiple_of(32)
+}
+
+/// What is left of the onsets' accents while the daemon's pulse is locked (by `locked_gain`) and
+/// the server's beats are not there (`beat_ramp` below 1).
+fn giving_way(locked_gain: f32, beat_ramp: f32) -> f32 {
+    1.0 - 0.5 * locked_gain * (1.0 - beat_ramp)
 }
 
 impl Engine {
@@ -371,9 +391,7 @@ impl Engine {
             match frame.data {
                 Data::Beat { downbeat } => {
                     self.beats_seen += 1;
-                    // The trace of the beats' arrival: the first, the fourth (the ramp starts
-                    // there) and every 32nd since the last clear.
-                    if matches!(self.beats_seen, 1 | 4) || self.beats_seen.is_multiple_of(32) {
+                    if traced(self.beats_seen) {
                         crate::log_line(&format!(
                             "beat {} since the clear, due in {:.0} ms",
                             self.beats_seen,
@@ -501,11 +519,11 @@ impl Engine {
         });
         // The pulse's beats drive the figure and the halo too, where the server's do not: the
         // dot's walk on the path, the ms since the last beat and the gain.
-        let pulse_beat = pulse.filter(|(_, g)| *g > 0.01).map(|(phase, g)| {
+        let pulse_beat = pulse.filter(|(_, g)| *g >= 0.01).map(|(phase, g)| {
             let since_ms = phase.rem_euclid(1.0) * self.tempo.period_ms();
             (phase.rem_euclid(4.0), since_ms, g)
         });
-        let o_set = o_set * (1.0 - 0.5 * self.tempo.locked_gain() * (1.0 - beat_ramp));
+        let o_set = o_set * giving_way(self.tempo.locked_gain(), beat_ramp);
         let onset_nod: f32 = self
             .fired_onsets
             .iter()
@@ -527,6 +545,7 @@ impl Engine {
             peak * (t / 0.030).min(1.0) * (-t / 0.330).exp()
         });
         let on = (gain * 4.0).min(1.0);
+        let server_walk = self.conduct(now) * lamp;
         let mut reaction = Reaction {
             nod: (nod * beat_ramp * gain + onset_nod * o_gain * o_set).clamp(-0.28, 1.0)
                 * self.settle.value(now),
@@ -547,8 +566,8 @@ impl Engine {
             ring_ms: self.last_ring(beat_ramp, o_gain * o_set, pulse_beat).0,
             // A crossfade from the server's beats to the pulse's, so the dot does not hop.
             conduct: match pulse_beat {
-                Some((walk, _, g)) => blend_walk(self.conduct(now) * lamp, walk, g) * on,
-                None => self.conduct(now) * lamp * on,
+                Some((walk, _, g)) => blend_walk(server_walk, walk, g) * on,
+                None => server_walk * on,
             },
             pop: 1.0
                 + (self.pop(now) - 1.0) * lamp * on
@@ -1379,8 +1398,12 @@ mod tests {
     /// The reactions of an engine that gets the locked pulse of `pulse_sway_at` and no beats, at
     /// `times_ms`.
     fn pulse_reactions(times_ms: &[u64]) -> Vec<Reaction> {
+        pulse_reactions_at(Intensity::Lively, times_ms)
+    }
+
+    fn pulse_reactions_at(intensity: Intensity, times_ms: &[u64]) -> Vec<Reaction> {
         let t0 = Instant::now();
-        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        let mut engine = Engine::new(intensity, t0).with_availability(t0);
         play(&mut engine, t0, (0, 4_000), false);
         let mut out = Vec::new();
         let mut ms = 4_000;
@@ -2473,6 +2496,121 @@ mod tests {
             ms += 10;
         }
         assert!((a - b).abs() < 0.02, "{a} vs {b}");
+    }
+
+    #[test]
+    fn every_beat_is_counted_and_the_first_the_fourth_and_every_32nd_are_traced() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        engine.push(vec![
+            beat(t0, 0, false),
+            beat(t0, 500, false),
+            beat(t0, 1_000, false),
+        ]);
+        assert_eq!(engine.beats_seen, 3);
+        let named: Vec<u32> = (1..=65).filter(|&n| traced(n)).collect();
+        assert_eq!(named, [1, 4, 32, 64]);
+    }
+
+    #[test]
+    fn a_locked_pulse_takes_up_to_half_of_the_accents_where_the_servers_beats_are_missing() {
+        assert_eq!(giving_way(0.8, 0.0), 0.6);
+        assert!((giving_way(0.8, 0.5) - 0.8).abs() < 1e-6);
+        assert_eq!(giving_way(0.0, 0.0), 1.0);
+    }
+
+    /// The hardest nod of onsets twice a second between 6 and 8 s, with a pulse that is locked or
+    /// not and no beats from the server.
+    fn onset_nod_with_pulse(locked: bool) -> f32 {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0).with_availability(t0);
+        play(&mut engine, t0, (0, 4_000), false);
+        let mut hardest = 0.0f32;
+        for ms in (4_005..=8_000).step_by(5) {
+            let mut frames = Vec::new();
+            if ms % 250 == 0 {
+                frames.push(frame(t0, ms, Data::Loudness(50_000)));
+                frames.push(frame(
+                    t0,
+                    ms,
+                    Data::Pulse {
+                        beat: at(t0, ms + 500),
+                        period_ms: 500,
+                        confidence: 0.9,
+                        locked,
+                    },
+                ));
+            }
+            if ms % 500 == 0 {
+                frames.push(onset(t0, ms, 1.0, Band::Low));
+            }
+            engine.push(frames);
+            let nod = engine.step(at(t0, ms), true, false).nod;
+            if ms > 6_000 {
+                hardest = hardest.max(nod);
+            }
+        }
+        hardest
+    }
+
+    #[test]
+    fn the_onsets_nod_gives_way_while_the_pulse_is_locked() {
+        let (free, held) = (onset_nod_with_pulse(false), onset_nod_with_pulse(true));
+        assert!(free > 0.1, "{free}");
+        let share = held / free;
+        assert!((0.5..0.65).contains(&share), "{held} {free}");
+    }
+
+    #[test]
+    fn the_pulse_rocks_to_the_right_side_of_each_beat() {
+        // The grid starts on 4.5 s: 8.0 s is its beat 7, 8.5 s its beat 8.
+        let sway = pulse_sway_at(Intensity::Lively, true, &[8_000, 8_500]);
+        assert!(sway[0] > 0.5 && sway[1] < -0.5, "{sway:?}");
+    }
+
+    #[test]
+    fn the_pulses_pop_is_its_beats_pop_times_its_gain() {
+        let r = pulse_reactions(&[8_020])[0];
+        // The pulse's ring carries its beat's age and 0.7 of its gain.
+        let gain = r.ring_peak / 0.7;
+        let want = 1.0 + (crate::figure::pop(r.ring_ms, 1.45) - 1.0) * gain;
+        assert!(
+            gain < 0.97 && (r.pop - want).abs() < 2e-3,
+            "{} {want}",
+            r.pop
+        );
+    }
+
+    #[test]
+    fn with_the_effects_off_the_pulse_neither_pops_nor_walks_the_dot() {
+        for r in pulse_reactions_at(Intensity::Off, &[8_020, 8_270]) {
+            assert_eq!((r.pop, r.conduct), (1.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn the_crossfade_a_quarter_of_the_way_back_goes_back() {
+        assert!((blend_walk(0.5, 3.5, 0.25) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_pulses_ring_wins_over_an_older_and_weaker_one_only() {
+        let t0 = Instant::now();
+        let mut engine = Engine::new(Intensity::Lively, t0);
+        engine.last = t0;
+        let mut shown = |age_ms: u64, peak: f32, gain: f32| {
+            engine.ring = Some((t0 - Duration::from_millis(age_ms), peak));
+            engine.last_ring(1.0, 0.0, Some((0.0, 100.0, gain)))
+        };
+        // Older and weaker: the pulse's.
+        let (ms, peak) = shown(300, 0.2, 0.9);
+        assert!((ms - 100.0).abs() < 1.0 && (peak - 0.63).abs() < 1e-3);
+        // Younger, though weaker: kept.
+        let (ms, peak) = shown(50, 0.2, 0.9);
+        assert!((ms - 50.0).abs() < 1.0 && (peak - 0.2).abs() < 1e-3);
+        // Older, but stronger than 0.7 of the pulse's gain: kept.
+        let (ms, peak) = shown(300, 0.5, 0.1);
+        assert!((ms - 300.0).abs() < 1.0 && (peak - 0.5).abs() < 1e-3);
     }
 }
 
