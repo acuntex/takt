@@ -1,7 +1,7 @@
 # Mutation testing with cargo-mutants: a mutant that survives the test suite is a test gap.
 #
 # - `mutants (diff)` runs on every pull request over the lines the pull request changes (daemon and
-#   app) and is the one check branch protection can require.
+#   app), split into shards, and is the one check branch protection can require.
 # - The full sweeps (`mutants sweep`) run weekly and on demand, sharded; they report, they do not gate.
 #
 # The settings (what is left out, and why) are in `daemon/.cargo/mutants.toml` and
@@ -25,11 +25,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  diff:
-    name: mutants (diff)
+  # The changed lines' mutants, split over four runners. The same diff and the same denominator in
+  # every shard; `diff` below carries the required check's name.
+  diff-shard:
+    name: mutants (diff shard ${{ matrix.shard }}/4)
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +61,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_BASE: ${{ github.base_ref }}
           PR: ${{ github.event.pull_request.number }}
+          SHARD: ${{ matrix.shard }}/4
         run: |
           ulimit -v 8000000
           # The event payload names the base the pull request had when the event was created. A
@@ -70,14 +77,26 @@ jobs:
             git diff --relative="$crate" "origin/$BASE...HEAD" > "$RUNNER_TEMP/$crate.diff"
             echo "$crate: $(grep -c '^+++ ' "$RUNNER_TEMP/$crate.diff" || true) changed files in the diff"
             # Both crates run even when the first one has a survivor: the author sees every gap at once.
+            args=(--in-place --in-diff "$RUNNER_TEMP/$crate.diff" --minimum-test-timeout 60 --no-shuffle)
             if [ "$crate" = daemon ]; then
               # First pass: the binary's unit tests only, about 17 s a mutant instead of about 65 s.
               # Second pass: the mutants that survived it run again against the full suite
               # (`--iterate` skips the caught ones), so only a mutant no test kills fails the job.
-              (cd daemon && cargo mutants --in-place --in-diff "$RUNNER_TEMP/daemon.diff" --minimum-test-timeout 60 --no-shuffle -- --bin takt) || true
-              (cd daemon && cargo mutants --in-place --in-diff "$RUNNER_TEMP/daemon.diff" --minimum-test-timeout 60 --no-shuffle --iterate) || status=1
+              (cd daemon && cargo mutants "${args[@]}" --shard "$SHARD" -- --bin takt) || true
+              # `--iterate` leaves the caught ones out before `--shard` would split, so the second
+              # pass takes no `--shard`: the other shards' mutants are listed as caught instead.
+              (
+                cd daemon
+                # Chained with `&&`: `set -e` is off in here, and a failed listing would mark every
+                # mutant as caught.
+                mkdir -p mutants.out &&
+                  cargo mutants --list --in-diff "$RUNNER_TEMP/daemon.diff" --shard "$SHARD" > "$RUNNER_TEMP/mine" &&
+                  cargo mutants --list --in-diff "$RUNNER_TEMP/daemon.diff" > "$RUNNER_TEMP/all" &&
+                  { grep -vxFf "$RUNNER_TEMP/mine" "$RUNNER_TEMP/all" >> mutants.out/previously_caught.txt || true; } &&
+                  cargo mutants "${args[@]}" --iterate
+              ) || status=1
             else
-              (cd "$crate" && cargo mutants --in-place --in-diff "$RUNNER_TEMP/$crate.diff" --minimum-test-timeout 60 --no-shuffle) || status=1
+              (cd "$crate" && cargo mutants "${args[@]}" --shard "$SHARD") || status=1
             fi
           done
           exit $status
@@ -85,11 +104,26 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-diff
+          name: mutants-diff-${{ matrix.shard }}
           path: |
             daemon/mutants.out/
             app/mutants.out/
           if-no-files-found: ignore
+
+  # The required check. A skipped required check counts as passed, so it runs whatever the shards
+  # did and accepts nothing but their success.
+  diff:
+    name: mutants (diff)
+    needs: diff-shard
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every shard passed
+        env:
+          RESULT: ${{ needs.diff-shard.result }}
+        run: |
+          echo "shards: $RESULT"
+          [ "$RESULT" = success ]
 
   sweep:
     name: mutants sweep (${{ matrix.crate }} ${{ matrix.shard }}/${{ matrix.total }})
