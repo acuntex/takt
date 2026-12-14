@@ -90,7 +90,11 @@ impl Smoother {
                 shown = target;
                 self.glide = None;
             }
-            self.fade = (next < 2.0 * FADE_MS).then_some(next);
+            self.fade = if next >= 2.0 * FADE_MS {
+                None
+            } else {
+                Some(next)
+            };
         }
         let step = dt / RUN_MS;
         self.run = if input.playing {
@@ -134,8 +138,8 @@ impl Smoother {
     fn output(&self) -> Output {
         let alpha = match self.fade {
             None => 1.0,
-            Some(t) if t < FADE_MS => 1.0 - Curve::InOut.at((t / FADE_MS) as f32),
-            Some(t) => Curve::InOut.at(((t - FADE_MS) / FADE_MS) as f32),
+            Some(t) if t >= FADE_MS => Curve::InOut.at(((t - FADE_MS) / FADE_MS) as f32),
+            Some(t) => 1.0 - Curve::InOut.at((t / FADE_MS) as f32),
         };
         Output {
             position_ms: self.shown.unwrap_or(0.0),
@@ -460,5 +464,76 @@ mod tests {
             last_out = Some(out);
         }
         assert!(worst > 0.0);
+    }
+
+    /// One frame `ms` after the last one.
+    fn after(s: &mut Smoother, c: &mut Clock, ms: u64, input: Input) -> Output {
+        c.ms += ms;
+        s.frame(c.now(), input)
+    }
+
+    fn started(speed: f64) -> (Smoother, Clock) {
+        let (mut s, c) = (Smoother::default(), Clock::new());
+        s.frame(
+            c.now(),
+            Input {
+                speed,
+                ..playing(10_000.0, 1)
+            },
+        );
+        (s, c)
+    }
+
+    #[test]
+    fn a_change_of_track_fades_out_running_resets_at_the_bottom_and_fades_in() {
+        let (mut s, mut c) = started(1.0);
+        for n in 1..=4 {
+            let o = after(&mut s, &mut c, 50, playing(70_000.0, 2));
+            assert_eq!(o.position_ms, 10_000.0 + 50.0 * f64::from(n));
+            assert!(o.out);
+            let alpha = 1.0 - Curve::InOut.at(n as f32 / 5.0);
+            assert!((o.alpha - alpha).abs() < 1e-6, "{n}: {}", o.alpha);
+        }
+        // Exactly at the bottom: on the new track's position, and no longer fading out.
+        let o = after(&mut s, &mut c, 50, playing(70_000.0, 2));
+        assert_eq!((o.position_ms, o.out, o.alpha), (70_045.0, false, 0.0));
+        // The next frame runs on: it does not jump to the target a second time.
+        let o = after(&mut s, &mut c, 50, playing(70_100.0, 2));
+        assert!((o.position_ms - 70_095.5).abs() < 1e-6, "{}", o.position_ms);
+        assert!((o.alpha - Curve::InOut.at(0.2)).abs() < 1e-6, "{}", o.alpha);
+    }
+
+    #[test]
+    fn a_pause_ramps_the_line_down() {
+        let (mut s, mut c) = started(1.0);
+        let paused = Input {
+            playing: false,
+            ..playing(10_000.0, 1)
+        };
+        assert_eq!(after(&mut s, &mut c, 50, paused).position_ms, 10_037.5);
+    }
+
+    #[test]
+    fn an_error_of_exactly_the_drift_limit_does_not_glide() {
+        let (mut s, mut c) = started(1.0);
+        after(&mut s, &mut c, 50, playing(10_000.0 + DRIFT_MS, 1));
+        assert!(!s.gliding());
+    }
+
+    #[test]
+    fn the_catch_up_rate_follows_the_speed_and_stays_inside_its_bounds() {
+        for (speed, error, moved) in [(2.0, 40.0, 94.0), (0.5, 240.0, 37.5), (0.5, -240.0, 12.5)] {
+            let (mut s, mut c) = started(speed);
+            let input = Input {
+                speed,
+                ..playing(10_000.0 + error, 1)
+            };
+            let o = after(&mut s, &mut c, 50, input);
+            assert!(
+                (o.position_ms - 10_000.0 - moved).abs() < 1e-6,
+                "{speed} {error}: {}",
+                o.position_ms
+            );
+        }
     }
 }

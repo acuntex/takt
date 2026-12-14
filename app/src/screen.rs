@@ -1460,4 +1460,21 @@ mod tests {
         artwork(&mut screen, 5, Some(vec![1]), now);
         assert_eq!(screen.image_rev, 3);
     }
+
+    #[test]
+    fn the_sleeve_after_a_held_cover_has_the_next_id_and_the_speed_is_a_factor() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let change = now + Duration::from_secs(200);
+        let next = Status {
+            playback_speed: Some(1500),
+            ..status("Two", 7)
+        };
+        screen.apply(Event::Status(Box::new(next)), change);
+        let held = screen.view(change);
+        assert_eq!(held.speed, 1.5);
+        let sleeve = screen.view(change + ART_HOLD + Duration::from_millis(1));
+        assert_eq!(sleeve.cover_id, held.cover_id + 1);
+    }
 }
