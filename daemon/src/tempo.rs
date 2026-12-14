@@ -1438,16 +1438,16 @@ mod tests {
 
     #[test]
     fn a_phase_scores_its_grid_against_the_half_beat_points() {
-        // Beats of height 8 every 10 hops from hop 2, half beats of height 2.
+        // Beats of height 16 every 10 hops from hop 2, half beats of height 4.
         let mut values = vec![0.0f32; 100];
         for k in 0..10 {
-            values[10 * k + 2] = 8.0;
-            values[10 * k + 7] = 2.0;
+            values[10 * k + 2] = 16.0;
+            values[10 * k + 7] = 4.0;
         }
         let [on, off] = phase_scores(&values, [2.0, 7.0], 10.0);
-        // The curve's mean is 1, so the floor under the division is 0.05.
-        assert!((on - 8.0 / 2.05).abs() < 1e-5, "{on}");
-        assert!((off - 2.0 / 8.05).abs() < 1e-5, "{off}");
+        // The curve's mean is 2, so the floor under the division is 0.1.
+        assert!((on - 16.0 / 4.1).abs() < 1e-5, "{on}");
+        assert!((off - 4.0 / 16.1).abs() < 1e-5, "{off}");
     }
 
     /// The phase picked on a curve with beats of `first` at theta 2 and `second` half a period on.
