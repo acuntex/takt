@@ -1283,4 +1283,21 @@ mod tests {
         let sent: serde_json::Value = serde_json::from_str(&batch.to_json()).unwrap();
         assert_eq!(sent, fixture);
     }
+
+    #[test]
+    fn a_track_keeps_at_most_gate_kept_gate_samples() {
+        let (mut queue, t0) = (VizQueue::new(256), Instant::now());
+        let sample = GateSample {
+            ratio: 0.5,
+            contrast: 1.5,
+            dominance: 1.2,
+            jitter_ms: 10.0,
+            period_ms: 500,
+            locked: true,
+        };
+        for _ in 0..GATE_KEPT + 10 {
+            queue.note_gate(t0, sample);
+        }
+        assert_eq!(queue.tally.gates.len(), GATE_KEPT);
+    }
 }
