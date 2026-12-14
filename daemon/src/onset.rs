@@ -7,8 +7,7 @@
 // here so that every crate that includes this file gets it too.
 #[path = "tempo.rs"]
 pub mod tempo;
-// The beat tracker, built up in layers; nothing uses it until the last one wires it in.
-#[allow(dead_code)]
+// The beat tracker, next to it; `BEAT_TRACKER` picks which of the two the `Tap` runs.
 #[path = "beat.rs"]
 pub mod beat;
 
@@ -255,14 +254,49 @@ fn mono_sample(frame: &[u8; 4]) -> f32 {
     (left + right) / 65_536.0
 }
 
+/// Which pulse estimator the `Tap` runs: the beat tracker instead of the tempo estimator. Off until
+/// the tracker is measured on the TV (docs/viz-harness.md).
+const BEAT_TRACKER: bool = false;
+
+/// The one estimator the `Tap` feeds; both answer with the same `Estimate` and `Gate`.
+enum Pulse {
+    Tempo(tempo::Tempo),
+    Beat(beat::BeatTracker),
+}
+
+impl Pulse {
+    fn new(beat: bool) -> Self {
+        if beat {
+            Self::Beat(beat::BeatTracker::new())
+        } else {
+            Self::Tempo(tempo::Tempo::new())
+        }
+    }
+
+    fn push(&mut self, centre: u64, flux: f32, low: f32) -> Option<tempo::Estimate> {
+        match self {
+            Self::Tempo(t) => t.push(centre, flux, low),
+            Self::Beat(b) => b.push(centre, flux, low),
+        }
+    }
+
+    fn gate(&self) -> Option<tempo::Gate> {
+        match self {
+            Self::Tempo(t) => t.gate(),
+            Self::Beat(b) => b.gate(),
+        }
+    }
+}
+
 /// The detector on the player's byte stream: S16LE stereo at 48 kHz in chunks, dated by when the
 /// chunk was handed over.
 pub struct Tap {
     detector: Detector,
     /// Mono samples fed so far.
     fed: u64,
-    tempo: tempo::Tempo,
-    /// The newest estimate of `tempo` that `take_pulse` has not handed out yet, with the stream
+    tempo: Pulse,
+    beat_tracker: bool,
+    /// The newest estimate of the estimator that `take_pulse` has not handed out yet, with the stream
     /// sample of the hop it came with.
     pulse: Option<(u64, tempo::Estimate)>,
 }
@@ -287,10 +321,15 @@ impl Default for Tap {
 
 impl Tap {
     pub fn new() -> Self {
+        Self::with_tracker(BEAT_TRACKER)
+    }
+
+    fn with_tracker(beat_tracker: bool) -> Self {
         Self {
             detector: Detector::new(),
             fed: 0,
-            tempo: tempo::Tempo::new(),
+            tempo: Pulse::new(beat_tracker),
+            beat_tracker,
             pulse: None,
         }
     }
@@ -356,7 +395,7 @@ impl Tap {
 
     /// The stream restarts (a flush): nothing of the old audio carries over.
     pub fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::with_tracker(self.beat_tracker);
     }
 }
 
@@ -767,6 +806,121 @@ mod tests {
         }
     }
 
+    /// Replays the pulse estimator per excerpt, each with a fresh `Detector` and a fresh tracker.
+    /// `TAKT_DUMP_PCM` is a 48 kHz S16LE stereo file, `TAKT_DUMP_JOBS` a JSON file
+    /// `[{"startByte":u64,"bytes":u64}]` (the excerpts of it) and `TAKT_DUMP_TRACKER` the estimator
+    /// (`tempo` or `beat`). Prints `PULSE <centre> <next beat> <period> <confidence> <locked> <gate>` lines
+    /// with both sample positions absolute in the file (as `dump_onsets` does, so the scorers read
+    /// them) and a closing `TIMING <ms in the tracker> <seconds of audio>` line. Instead of a
+    /// file, `TAKT_DUMP_NOISE=white|pink` with `TAKT_DUMP_NOISE_SECS` (default 300) replays
+    /// generated noise as one job.
+    #[test]
+    #[ignore]
+    fn dump_beats() {
+        let which = std::env::var("TAKT_DUMP_TRACKER").unwrap_or_else(|_| "tempo".into());
+        let fresh = || match which.as_str() {
+            "tempo" => Pulse::new(false),
+            "beat" => Pulse::new(true),
+            other => panic!("TAKT_DUMP_TRACKER: unknown tracker {other}"),
+        };
+        // (first sample of the job in the file, the job's mono samples)
+        // Loaded one at a time: the whole train set held in memory cost 2.6 GB a process.
+        let jobs: Box<dyn Iterator<Item = (u64, Vec<f32>)>> = if let Ok(kind) =
+            std::env::var("TAKT_DUMP_NOISE")
+        {
+            let secs: usize = std::env::var("TAKT_DUMP_NOISE_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(300);
+            let mut seed = 99u32;
+            let mut white = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 8_388_608.0 - 1.0
+            };
+            // Pink noise: white through three one-pole low-passes of different corners, summed
+            // (a rough 1/f over the band, enough for a noise check).
+            let mut poles = [0.0f32; 3];
+            let mut samples = Vec::with_capacity(secs * RATE);
+            for _ in 0..secs * RATE {
+                let w = white();
+                samples.push(match kind.as_str() {
+                    "white" => 0.2 * w,
+                    "pink" => {
+                        poles[0] = 0.99765 * poles[0] + w * 0.099_046;
+                        poles[1] = 0.963 * poles[1] + w * 0.296_516_4;
+                        poles[2] = 0.57 * poles[2] + w * 1.052_691_3;
+                        0.05 * (poles[0] + poles[1] + poles[2] + w * 0.184)
+                    }
+                    other => panic!("TAKT_DUMP_NOISE: white or pink, not {other}"),
+                });
+            }
+            Box::new(std::iter::once((0, samples)))
+        } else {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file =
+                std::fs::File::open(std::env::var("TAKT_DUMP_PCM").expect("TAKT_DUMP_PCM"))
+                    .unwrap();
+            let list =
+                std::fs::read_to_string(std::env::var("TAKT_DUMP_JOBS").expect("TAKT_DUMP_JOBS"))
+                    .unwrap();
+            let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+            Box::new(
+                list.as_array()
+                    .unwrap()
+                    .clone()
+                    .into_iter()
+                    .map(move |job| {
+                        let start = job["startByte"].as_u64().unwrap();
+                        let bytes = job["bytes"].as_u64().unwrap();
+                        let mut raw = vec![0u8; bytes as usize];
+                        file.seek(SeekFrom::Start(start)).unwrap();
+                        file.read_exact(&mut raw).unwrap();
+                        let mono = raw.as_chunks::<4>().0.iter().map(mono_sample).collect();
+                        (start / 4, mono)
+                    }),
+            )
+        };
+        let mut spent = std::time::Duration::ZERO;
+        let mut audio = 0usize;
+        for (first, mono) in jobs {
+            audio += mono.len();
+            let mut detector = Detector::new();
+            let mut tracker = fresh();
+            for chunk in mono.chunks(4_800) {
+                detector.push(chunk);
+                for &(centre, flux, low) in &detector.last_flux {
+                    let began = std::time::Instant::now();
+                    let estimate = tracker.push(centre, flux, low);
+                    spent += began.elapsed();
+                    if let Some(e) = estimate {
+                        // An unset beat stays 0, not the job's offset.
+                        let next = if e.next_beat == 0 {
+                            0
+                        } else {
+                            e.next_beat + first
+                        };
+                        println!(
+                            "PULSE {} {next} {:.4} {:.3} {} {}",
+                            centre + first,
+                            e.period,
+                            e.confidence,
+                            e.locked,
+                            tracker.gate().map_or(String::new(), |g| format!(
+                                "{:.2},{:.2},{:.2},{:.0}",
+                                g.ratio, g.contrast, g.dominance, g.jitter_ms
+                            ))
+                        );
+                    }
+                }
+            }
+        }
+        println!(
+            "TIMING {:.3} {:.1}",
+            spent.as_secs_f64() * 1000.0,
+            audio as f64 / RATE as f64
+        );
+    }
+
     fn stereo(mono: &[f32]) -> Vec<u8> {
         mono.iter()
             .flat_map(|s| {
@@ -891,6 +1045,32 @@ mod tests {
     fn a_quiet_stream_gives_no_pulse() {
         let (_, pulses) = click_pulses(15, 0.05);
         assert!(pulses.is_empty());
+    }
+
+    #[test]
+    fn the_tap_runs_the_tempo_estimator_by_default() {
+        assert!(matches!(Tap::new().tempo, Pulse::Tempo(_)));
+    }
+
+    #[test]
+    fn a_tap_with_the_beat_tracker_gives_a_locked_pulse_of_the_same_format() {
+        let at: Vec<usize> = (0..30).map(|k| 14_400 + k * RATE / 2).collect();
+        let samples = clicks(RATE * 15, &at, 0.8);
+        let start = Instant::now();
+        let mut tap = Tap::with_tracker(true);
+        assert!(matches!(tap.tempo, Pulse::Beat(_)));
+        let mut out = Vec::new();
+        for (i, chunk) in samples.chunks(4_800).enumerate() {
+            let now = start + Duration::from_millis(100 * (i as u64 + 1));
+            tap.feed(&stereo(chunk), 0.5, now);
+            out.extend(tap.take_pulse(0.5, now));
+        }
+        let last = out.last().expect("a pulse");
+        assert!(last.locked);
+        assert!(last.period_ms.abs_diff(500) <= 15, "{}", last.period_ms);
+        assert!(last.beat_at > last.at && last.confidence <= 1000);
+        tap.reset();
+        assert!(matches!(tap.tempo, Pulse::Beat(_)));
     }
 
     #[test]
