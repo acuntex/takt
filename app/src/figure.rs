@@ -208,4 +208,28 @@ mod tests {
         assert!((pop(285.0, 1.3) - (1.0 + 0.3 * (-1.0_f32).exp())).abs() < 1e-5);
         assert!(pop(2_000.0, 1.3) < 1.001);
     }
+
+    fn reaction(conduct: f32, pop: f32) -> Reaction {
+        Reaction {
+            conduct,
+            pop,
+            ..Reaction::REST
+        }
+    }
+
+    #[test]
+    fn the_light_behind_the_dot_breathes_with_its_pop() {
+        for (pop, breath) in [(1.0, 0.0), (1.15, 0.15), (1.3, 0.3), (1.6, 0.3)] {
+            let got = Dot::beats(&reaction(0.0, pop)).breath;
+            assert!((got - breath).abs() < 1e-6, "{pop}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_beat_is_heard_once_the_dot_walks_or_pops() {
+        assert!(!Dot::heard(&reaction(0.0, 1.0)));
+        assert!(!Dot::heard(&reaction(0.0, 1.001)));
+        assert!(Dot::heard(&reaction(0.0, 1.01)));
+        assert!(Dot::heard(&reaction(0.5, 1.0)));
+    }
 }
