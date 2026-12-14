@@ -4,6 +4,7 @@
 //! projected forward to predict the next beat, and a gate says when the estimate may be believed.
 //! Pure: one flux value per hop in, the stream sample of the next beat out; the caller dates it.
 
+use std::collections::VecDeque;
 const HOP: u64 = 512;
 const RATE: f32 = 48_000.0;
 const HOP_S: f32 = HOP as f32 / RATE;
@@ -29,14 +30,173 @@ const TWO_THIRDS: f32 = 0.72;
 /// how wide (in ln of the lag) the held tempo's bonus is.
 const HOLD_K: f32 = 0.5;
 const HOLD_SIGMA: f32 = 0.10;
+/// The cumulative score: how much of it is the earlier score (the rest is the odf), and how sharply
+/// the transition weight falls off as the gap departs from the lag (both from the papers).
+const ALPHA: f32 = 0.9;
+const TIGHTNESS: f32 = 5.0;
+/// The scores kept: `2 * LMAX + 2` hops, as far back as the longest transition (2 lags) reaches.
+const C_KEEP: usize = 2 * LMAX + 2;
 /// The output period is folded into 70 to 140 BPM, as `tempo::Estimate.period`.
 const FOLD_MIN: f32 = 60.0 / 140.0;
 const FOLD_MAX: f32 = 60.0 / 70.0;
+/// A beat that has passed: its hop, its number since the start and the largest odf within one hop.
+#[derive(Clone, Copy)]
+struct Beat {
+    hop: i64,
+    idx: u64,
+    value: f32,
+}
+
+/// Keeps the newest `cap` entries of `buf`.
+fn keep_last<T>(buf: &mut VecDeque<T>, cap: usize) {
+    let extra = buf.len().saturating_sub(cap);
+    buf.drain(..extra);
+}
+
+/// The weight of a beat `v` hops after another when the beat lag is `t`: 1 at `t`, falling with
+/// the log of the ratio. Indexed by `v` (0 for the lags outside `[t / 2, 2 t]`).
+fn transition(t: f32) -> Vec<f32> {
+    let (vmin, vmax) = ((t / 2.0).round() as usize, (2.0 * t).floor() as usize);
+    (0..=vmax)
+        .map(|v| {
+            if v < vmin.max(1) {
+                return 0.0;
+            }
+            let z = TIGHTNESS * (v as f32 / t).ln();
+            (-0.5 * z * z).exp()
+        })
+        .collect()
+}
+
+/// The cumulative score of the newest hop: its odf and the best weighted earlier score one lag
+/// back (`c` holds the earlier scores, newest last).
+fn cumulative(c: &VecDeque<f32>, odf: f32, w: &[f32]) -> f32 {
+    let best = (1..w.len().min(c.len() + 1))
+        .map(|v| w[v] * c[c.len() - v])
+        .fold(0.0f32, f32::max);
+    (1.0 - ALPHA) * odf + ALPHA * best
+}
+
+/// The gate's thresholds: the last `SPREAD_OF` tempo estimates within `SPREAD_MAX` of their median,
+/// the spacing of the last `GATE_BEATS` passed beats within `JITTER_MAX_MS` (standard deviation)
+/// and their onset at least `CONTRAST_MIN` times the window's mean.
+const SPREAD_OF: usize = 6;
+const SPREAD_MAX: f32 = 0.03;
+const GATE_BEATS: usize = 8;
+const JITTER_MAX_MS: f32 = 35.0;
+const CONTRAST_MIN: f32 = 1.3;
+/// A fourth test, added after the host runs: how far the best lag stands out from the median lag
+/// score, `(best - median) / best`. Noise reads 0.65 to 0.69, music's median is 0.88 (tuned on the
+/// train sub-set; without it noise locked 97 % of the time).
+const RATIO_MIN: f32 = 0.72;
 /// The ambiguity rule: how high a rival peak must score (share of the best), how near a metrical
 /// relation it is exempt (ratio band), and the ratio the gate sees then.
 const RIVAL_AT: f32 = 0.5;
 const RELATED_BAND: f32 = 0.08;
 const AMBIGUOUS_CAP: f32 = 0.3;
+/// Tempo updates in a row that hold before it locks, and that fail before it unlocks.
+const LOCK_UPDATES: usize = 4;
+const UNLOCK_UPDATES: usize = 8;
+/// The largest relative distance of the last `SPREAD_OF` periods from their median (infinite
+/// while there are fewer).
+fn spread_of(periods: &VecDeque<f32>) -> f32 {
+    if periods.len() < SPREAD_OF {
+        return f32::INFINITY;
+    }
+    let mut last: Vec<f32> = periods.iter().rev().take(SPREAD_OF).copied().collect();
+    last.sort_by(f32::total_cmp);
+    // Of an even count the upper middle one.
+    let median = last[SPREAD_OF / 2];
+    last.iter()
+        .map(|p| (p / median - 1.0).abs())
+        .fold(0.0, f32::max)
+}
+
+/// The last `GATE_BEATS` passed beats, oldest first (none while there are fewer).
+fn last_beats(beats: &VecDeque<Beat>) -> Option<impl Iterator<Item = &Beat>> {
+    (beats.len() >= GATE_BEATS).then(|| beats.iter().skip(beats.len() - GATE_BEATS))
+}
+
+/// The standard deviation, in ms, of the spacing of the last `GATE_BEATS` passed beats (infinite
+/// while there are fewer beats). The tempo is the lag's business, so only the spread counts.
+fn jitter_ms_of(beats: &VecDeque<Beat>) -> f32 {
+    let Some(last) = last_beats(beats) else {
+        return f32::INFINITY;
+    };
+    let hops: Vec<i64> = last.map(|b| b.hop).collect();
+    let errors: Vec<f32> = hops.windows(2).map(|w| (w[1] - w[0]) as f32).collect();
+    let n = errors.len() as f32;
+    let mean = errors.iter().sum::<f32>() / n;
+    let variance = errors
+        .iter()
+        .map(|e| {
+            let d = e - mean;
+            d * d
+        })
+        .sum::<f32>()
+        / n;
+    variance.sqrt() * HOP_S * 1000.0
+}
+
+/// The mean onset strength at the last `GATE_BEATS` passed beats over the mean of the window
+/// (0 while there are fewer beats or the window is silent).
+fn contrast_of(beats: &VecDeque<Beat>, mean: f32) -> f32 {
+    let Some(last) = last_beats(beats) else {
+        return 0.0;
+    };
+    if mean <= f32::EPSILON {
+        return 0.0;
+    }
+    last.map(|b| b.value).sum::<f32>() / GATE_BEATS as f32 / mean
+}
+
+/// Whether one tempo update passes all tests.
+fn holds(spread: f32, jitter_ms: f32, contrast: f32, ratio: f32) -> bool {
+    spread <= SPREAD_MAX
+        && jitter_ms <= JITTER_MAX_MS
+        && contrast >= CONTRAST_MIN
+        && ratio >= RATIO_MIN
+}
+
+/// The lock: it needs `LOCK_UPDATES` holding updates in a row, and goes after `UNLOCK_UPDATES`
+/// failing ones in a row.
+#[derive(Default)]
+struct Lock {
+    holding: usize,
+    failing: usize,
+    locked: bool,
+}
+
+impl Lock {
+    fn step(&mut self, holds: bool) {
+        if holds {
+            self.holding += 1;
+            self.failing = 0;
+            if self.holding >= LOCK_UPDATES {
+                self.locked = true;
+            }
+        } else {
+            self.failing += 1;
+            self.holding = 0;
+            if self.failing >= UNLOCK_UPDATES {
+                self.locked = false;
+            }
+        }
+    }
+}
+
+/// How far the gate's three measures are from failing, 0 to 1: the product of three easings.
+fn confidence_of(spread: f32, jitter_ms: f32, contrast: f32) -> f32 {
+    smoothstep(0.03, 0.01, spread)
+        * smoothstep(50.0, 20.0, jitter_ms)
+        * smoothstep(1.1, 1.6, contrast)
+}
+
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// `period` folded by factors of two into 60/140 to 60/70 s; none for a period that is not a
 /// positive finite number (the loops below would never end).
 fn fold(mut period: f32) -> Option<f32> {
@@ -265,6 +425,161 @@ mod tests {
         r[75] = 3.0;
         let lag = pick_lag(&r, Some(60.0)).unwrap().lag;
         assert!((lag - 75.0).abs() < 1.0, "{lag}");
+    }
+
+    #[test]
+    fn the_transition_weight_is_1_at_the_lag_and_zero_outside_half_to_twice() {
+        let w = transition(60.0);
+        assert_eq!(w.len(), 121);
+        assert_eq!(w[60], 1.0);
+        assert!(w[59] < 1.0 && w[59] > 0.9 && w[61] < 1.0);
+        assert_eq!(w[29], 0.0, "one under half");
+        assert!(w[30] > 0.0, "half");
+        assert!(w[120] > 0.0, "twice");
+        // 59.6: half is 29.8 (rounds to 30), twice is 119.2 (the whole hops under it).
+        let w = transition(59.6);
+        assert_eq!((w[29], w.len()), (0.0, 120));
+        assert!(w[30] > 0.0 && w[119] > 0.0);
+    }
+
+    #[test]
+    fn the_cumulative_score_adds_the_best_weighted_earlier_score_at_a_lag_back() {
+        let w = transition(60.0);
+        let at_age = |v: usize, value: f32| {
+            let mut c = VecDeque::from(vec![0.0f32; 130]);
+            let last = c.len();
+            c[last - v] = value;
+            cumulative(&c, 10.0, &w)
+        };
+        // 0.1 of the odf, 0.9 of the earlier score at v hops back (the newest earlier is v = 1).
+        assert!((at_age(60, 100.0) - (1.0 + 90.0)).abs() < 1e-3);
+        assert!((at_age(66, 100.0) - (1.0 + 90.0 * w[66])).abs() < 1e-3);
+        assert!((at_age(30, 100.0) - (1.0 + 90.0 * w[30])).abs() < 1e-3);
+        assert!((at_age(120, 100.0) - (1.0 + 90.0 * w[120])).abs() < 1e-3);
+        assert!((at_age(29, 100.0) - 1.0).abs() < 1e-6, "under half");
+        assert!((at_age(121, 100.0) - 1.0).abs() < 1e-6, "over twice");
+        // A short history reads only what exists.
+        let short = VecDeque::from(vec![5.0f32; 40]);
+        assert!((cumulative(&short, 0.0, &w) - 0.9 * 5.0 * w[40]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_gate_tests_hold_at_their_thresholds_and_fail_beyond() {
+        let past = |x: f32| f32::from_bits(x.to_bits() + 1);
+        let before = |x: f32| f32::from_bits(x.to_bits() - 1);
+        let r = RATIO_MIN;
+        assert!(holds(SPREAD_MAX, JITTER_MAX_MS, CONTRAST_MIN, r));
+        assert!(!holds(past(SPREAD_MAX), JITTER_MAX_MS, CONTRAST_MIN, r));
+        assert!(!holds(SPREAD_MAX, past(JITTER_MAX_MS), CONTRAST_MIN, r));
+        assert!(!holds(SPREAD_MAX, JITTER_MAX_MS, before(CONTRAST_MIN), r));
+        assert!(!holds(SPREAD_MAX, JITTER_MAX_MS, CONTRAST_MIN, before(r)));
+        assert!(!holds(f32::INFINITY, 0.0, 9.0, 1.0), "no spread yet");
+        assert!(!holds(0.0, f32::INFINITY, 9.0, 1.0), "no jitter yet");
+        assert!(!holds(0.0, 0.0, 0.0, 1.0), "no contrast");
+        assert_eq!(RATIO_MIN, 0.72);
+        assert_eq!(SPREAD_MAX, 0.03);
+        assert_eq!(JITTER_MAX_MS, 35.0);
+        assert_eq!(CONTRAST_MIN, 1.3);
+    }
+
+    #[test]
+    fn it_locks_after_four_holding_updates_and_unlocks_after_eight_failing() {
+        let mut lock = Lock::default();
+        for _ in 0..3 {
+            lock.step(true);
+            assert!(!lock.locked);
+        }
+        lock.step(false);
+        for _ in 0..3 {
+            lock.step(true);
+            assert!(!lock.locked, "the run starts again after a failure");
+        }
+        lock.step(true);
+        assert!(lock.locked, "the fourth in a row");
+        for _ in 0..7 {
+            lock.step(false);
+            assert!(lock.locked);
+        }
+        lock.step(true);
+        for _ in 0..7 {
+            lock.step(false);
+            assert!(lock.locked, "a holding update restarts the count");
+        }
+        lock.step(false);
+        assert!(!lock.locked, "the eighth in a row");
+        for _ in 0..3 {
+            lock.step(true);
+        }
+        assert!(!lock.locked, "and it needs four again");
+        lock.step(true);
+        assert!(lock.locked);
+    }
+
+    fn beats_at(hops: &[i64], value: f32) -> VecDeque<Beat> {
+        hops.iter()
+            .enumerate()
+            .map(|(i, &hop)| Beat {
+                hop,
+                idx: i as u64,
+                value,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_spread_is_the_widest_distance_from_the_median_of_six() {
+        let periods = |v: &[f32]| VecDeque::from(v.to_vec());
+        assert!(
+            spread_of(&periods(&[0.5; 5])).is_infinite(),
+            "five are too few"
+        );
+        assert_eq!(spread_of(&periods(&[0.5; 6])), 0.0);
+        let s = spread_of(&periods(&[0.5, 0.5, 0.5, 0.5, 0.5, 0.53]));
+        assert!((s - 0.06).abs() < 1e-5, "{s}");
+        // Only the last six count.
+        let s = spread_of(&periods(&[0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]));
+        assert_eq!(s, 0.0);
+        // The median, not the mean: one far value does not move the centre.
+        let s = spread_of(&periods(&[0.5, 0.5, 0.5, 0.5, 0.5, 0.6]));
+        assert!((s - 0.2).abs() < 1e-5, "{s}");
+    }
+
+    #[test]
+    fn the_jitter_is_the_deviation_of_the_beat_spacing_against_the_lag_in_ms() {
+        assert!(jitter_ms_of(&beats_at(&[0, 50, 100, 150, 200, 250, 300], 1.0)).is_infinite());
+        let steady = beats_at(&[0, 50, 100, 150, 200, 250, 300, 350], 1.0);
+        assert!(jitter_ms_of(&steady) < 1e-3);
+        // A steady spacing of 52 hops is not jitter (the lag is the tempo's business).
+        let off = beats_at(&[0, 52, 104, 156, 208, 260, 312, 364], 1.0);
+        assert!(jitter_ms_of(&off) < 1e-3);
+        // Spacings alternating 45 and 55 hops: deviation 5 hops = 53.3 ms.
+        let alt = beats_at(&[0, 45, 100, 145, 200, 245, 300, 345], 1.0);
+        let j = jitter_ms_of(&alt);
+        assert!((j - 5.0 * HOP_S * 1000.0).abs() < 1.5, "{j}");
+        // Only the last eight beats count.
+        let long = beats_at(&[0, 20, 100, 150, 200, 250, 300, 350, 400, 450], 1.0);
+        assert!(jitter_ms_of(&long) < 1e-3);
+    }
+
+    #[test]
+    fn the_contrast_is_the_beats_mean_onset_over_the_windows_mean() {
+        let mut beats = beats_at(&[0, 50, 100, 150, 200, 250, 300, 350], 3.0);
+        assert!((contrast_of(&beats, 1.5) - 2.0).abs() < 1e-6);
+        beats[0].value = 11.0;
+        assert!((contrast_of(&beats, 1.5) - 4.0 / 1.5).abs() < 1e-5);
+        assert_eq!(contrast_of(&beats, 0.0), 0.0, "a silent window");
+        let few = beats_at(&[0, 50], 3.0);
+        assert_eq!(contrast_of(&few, 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_confidence_curves_ease_between_their_edges() {
+        assert_eq!(smoothstep(0.03, 0.01, 0.03), 0.0);
+        assert_eq!(smoothstep(0.03, 0.01, 0.01), 1.0);
+        assert!((smoothstep(0.03, 0.01, 0.02) - 0.5).abs() < 1e-4);
+        assert_eq!(smoothstep(50.0, 20.0, f32::INFINITY), 0.0);
+        assert_eq!(smoothstep(1.1, 1.6, 0.0), 0.0);
+        assert_eq!(smoothstep(1.1, 1.6, 9.0), 1.0);
     }
 
     /// Runs `f` on a thread and fails when it has not finished within two seconds: a mutant that
@@ -544,5 +859,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_spread_is_measured_against_the_median_period() {
+        let periods: VecDeque<f32> = [0.55, 0.54, 0.53, 0.52, 0.51, 0.50].into_iter().collect();
+        assert!((spread_of(&periods) - (1.0 - 0.50 / 0.53)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_score_buffer_keeps_two_longest_lags_and_two_hops() {
+        assert_eq!(C_KEEP, 284);
+    }
+
+    #[test]
+    fn keep_last_drops_the_oldest_entries_only() {
+        let mut v: VecDeque<u32> = (0..10).collect();
+        keep_last(&mut v, 4);
+        assert_eq!(v, VecDeque::from([6, 7, 8, 9]));
+        keep_last(&mut v, 4);
+        keep_last(&mut v, 9);
+        assert_eq!(v, VecDeque::from([6, 7, 8, 9]));
+    }
+
+    #[test]
+    fn the_confidence_is_the_product_of_its_three_easings() {
+        assert!((confidence_of(0.02, 35.0, 1.35) - 0.125).abs() < 1e-4);
+        assert_eq!(confidence_of(0.03, 20.0, 1.6), 0.0);
+        assert_eq!(confidence_of(0.01, 20.0, 1.6), 1.0);
     }
 }
