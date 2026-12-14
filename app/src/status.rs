@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn the_beat_reaction_reads_its_three_names_and_anything_else_is_subtle() {
+    fn the_beat_reaction_reads_its_three_names_and_anything_else_is_lively() {
         use crate::react::Intensity;
         let read = |json: &str| Status::parse(json).unwrap().beat_reaction;
         assert_eq!(read(r#"{"beat_reaction":"off"}"#), Intensity::Off);
@@ -117,8 +117,8 @@ mod tests {
         assert_eq!(read(r#"{"beat_reaction":"lively"}"#), Intensity::Lively);
         for odd in [r#""loud""#, "3", "null", r#""""#] {
             let json = format!(r#"{{"beat_reaction":{odd}}}"#);
-            assert_eq!(read(&json), Intensity::Subtle, "{json}");
+            assert_eq!(read(&json), Intensity::Lively, "{json}");
         }
-        assert_eq!(read(r#"{"state":"idle"}"#), Intensity::Subtle, "absent");
+        assert_eq!(read(r#"{"state":"idle"}"#), Intensity::Lively, "absent");
     }
 }

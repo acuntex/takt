@@ -1053,12 +1053,7 @@ mod tests {
     fn left_and_right_move_the_beat_reaction_one_step_and_stop_at_the_ends() {
         let now = Instant::now();
         let mut s = on_reaction();
-        assert_eq!(s.reaction(), Intensity::Subtle, "the default");
-        assert_eq!(
-            s.key_at(Key::Right, now),
-            Act::SetReaction(Intensity::Lively)
-        );
-        assert_eq!(s.reaction(), Intensity::Lively);
+        assert_eq!(s.reaction(), Intensity::Lively, "the default");
         assert_eq!(s.key_at(Key::Right, now), Act::Nothing, "no wrap");
         assert_eq!(
             s.key_at(Key::Left, now),
@@ -1068,25 +1063,46 @@ mod tests {
         assert_eq!(s.key_at(Key::Left, now), Act::Nothing, "no wrap");
         assert_eq!(s.reaction(), Intensity::Off);
         assert_eq!(s.key_at(Key::Ok, now), Act::Nothing, "OK does nothing here");
+        assert_eq!(
+            s.key_at(Key::Right, now),
+            Act::SetReaction(Intensity::Subtle)
+        );
+        assert_eq!(
+            s.key_at(Key::Right, now),
+            Act::SetReaction(Intensity::Lively)
+        );
+        assert_eq!(s.reaction(), Intensity::Lively);
     }
 
     #[test]
     fn left_and_right_off_the_reaction_row_leave_it_alone() {
         let mut s = open();
-        s.key(Key::Right);
-        assert_eq!(s.reaction(), Intensity::Subtle);
+        s.key(Key::Left);
+        assert_eq!(s.reaction(), Intensity::Lively);
         s.key(Key::Down);
         s.key(Key::Down);
         assert_eq!(s.key(Key::Left), Act::Nothing, "that is the delay row");
-        assert_eq!(s.reaction(), Intensity::Subtle);
+        assert_eq!(s.reaction(), Intensity::Lively);
     }
 
     #[test]
     fn a_click_on_a_reaction_arrow_steps_it_focuses_the_row_and_asks_once() {
         let now = Instant::now();
         let mut s = open();
-        s.pointer_pressed(Some(Row::ReactMore));
+        s.pointer_pressed(Some(Row::ReactLess));
         assert_eq!(s.focus(), Row::Reaction);
+        assert_eq!(
+            s.pointer_released_at(Some(Row::ReactLess), now),
+            Act::SetReaction(Intensity::Subtle)
+        );
+        // Down on one arrow and up on the other steps nothing.
+        s.pointer_pressed(Some(Row::ReactLess));
+        assert_eq!(
+            s.pointer_released_at(Some(Row::ReactMore), now),
+            Act::Nothing
+        );
+        assert_eq!(s.reaction(), Intensity::Subtle);
+        s.pointer_pressed(Some(Row::ReactMore));
         assert_eq!(
             s.pointer_released_at(Some(Row::ReactMore), now),
             Act::SetReaction(Intensity::Lively)
@@ -1097,28 +1113,16 @@ mod tests {
             Act::Nothing,
             "no step past the last level"
         );
-        // Down on one arrow and up on the other steps nothing.
-        s.pointer_pressed(Some(Row::ReactLess));
-        assert_eq!(
-            s.pointer_released_at(Some(Row::ReactMore), now),
-            Act::Nothing
-        );
-        assert_eq!(s.reaction(), Intensity::Lively);
-        s.pointer_pressed(Some(Row::ReactLess));
-        assert_eq!(
-            s.pointer_released_at(Some(Row::ReactLess), now),
-            Act::SetReaction(Intensity::Subtle)
-        );
     }
 
     #[test]
     fn the_reported_reaction_does_not_overwrite_a_choice_still_on_its_way() {
         let t0 = Instant::now();
         let mut s = on_reaction();
-        s.key_at(Key::Right, t0); // chose Lively
-        s.sync_reaction(Intensity::Subtle, t0 + Duration::from_millis(500));
-        assert_eq!(s.reaction(), Intensity::Lively, "an older report waits");
-        s.sync_reaction(Intensity::Lively, t0 + Duration::from_millis(600));
+        s.key_at(Key::Left, t0); // chose Subtle
+        s.sync_reaction(Intensity::Lively, t0 + Duration::from_millis(500));
+        assert_eq!(s.reaction(), Intensity::Subtle, "an older report waits");
+        s.sync_reaction(Intensity::Subtle, t0 + Duration::from_millis(600));
         s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(700));
         assert_eq!(
             s.reaction(),

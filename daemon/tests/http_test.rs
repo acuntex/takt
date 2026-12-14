@@ -1133,7 +1133,7 @@ async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
 
     let forbidden = send(
         &fixture.router,
-        post(json!({"pin": "0000", "beat_reaction": "lively"})),
+        post(json!({"pin": "0000", "beat_reaction": "off"})),
     )
     .await;
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
@@ -1141,7 +1141,7 @@ async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
         Config::load(&fixture.config_path)
             .expect("load")
             .beat_reaction,
-        config::BeatReaction::Subtle
+        config::BeatReaction::Lively
     );
 
     let wrong = send(
@@ -1173,30 +1173,9 @@ async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
         Config::load(&fixture.config_path)
             .expect("load")
             .beat_reaction,
-        config::BeatReaction::Subtle,
+        config::BeatReaction::Lively,
         "the rejected values left the reaction alone"
     );
-    assert_eq!(
-        fixture
-            .shared_state
-            .read()
-            .expect("state lock")
-            .beat_reaction,
-        config::BeatReaction::Subtle
-    );
-
-    let response = send(
-        &fixture.router,
-        post(json!({"pin": TEST_PIN, "beat_reaction": "lively"})),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = json_body(response).await;
-    assert_eq!(body["beat_reaction"], "lively");
-    assert_eq!(body["restart_required"], false, "the reaction is live");
-    let persisted = Config::load(&fixture.config_path).expect("load");
-    assert_eq!(persisted.beat_reaction, config::BeatReaction::Lively);
-    assert_eq!(persisted.player_name, "Takt", "only the reaction changed");
     assert_eq!(
         fixture
             .shared_state
@@ -1206,8 +1185,29 @@ async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
         config::BeatReaction::Lively
     );
 
+    let response = send(
+        &fixture.router,
+        post(json!({"pin": TEST_PIN, "beat_reaction": "subtle"})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["beat_reaction"], "subtle");
+    assert_eq!(body["restart_required"], false, "the reaction is live");
+    let persisted = Config::load(&fixture.config_path).expect("load");
+    assert_eq!(persisted.beat_reaction, config::BeatReaction::Subtle);
+    assert_eq!(persisted.player_name, "Takt", "only the reaction changed");
+    assert_eq!(
+        fixture
+            .shared_state
+            .read()
+            .expect("state lock")
+            .beat_reaction,
+        config::BeatReaction::Subtle
+    );
+
     let status = send(&fixture.router, request("GET", "/api/status", None)).await;
-    assert_eq!(json_body(status).await["beat_reaction"], "lively");
+    assert_eq!(json_body(status).await["beat_reaction"], "subtle");
 
     // A payload without the field leaves it alone.
     let other = send(
@@ -1215,5 +1215,5 @@ async fn the_beat_reaction_is_pin_gated_validated_persisted_and_reported() {
         post(json!({"pin": TEST_PIN, "output_delay_ms": 10})),
     )
     .await;
-    assert_eq!(json_body(other).await["beat_reaction"], "lively");
+    assert_eq!(json_body(other).await["beat_reaction"], "subtle");
 }
