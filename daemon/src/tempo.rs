@@ -202,11 +202,13 @@ impl Tempo {
         if acf0 <= f32::EPSILON {
             return self.unlocked_estimate();
         }
-        let raw = lag_f * HOP_S;
+        let Some(folded) = fold(lag_f * HOP_S) else {
+            return self.unlocked_estimate();
+        };
         // Only the raw peak: its 2:3, 3:2, 3:4 and 4:3 relatives as further candidates picked
         // polyrhythm grids on busy music (docs/viz-harness.md). The list stays a list for them to
         // come back behind a gate.
-        let periods = [fold(raw)];
+        let periods = [folded];
         let mut candidates: Vec<Candidate> = periods
             .into_iter()
             .map(|period| self.candidate(period, acf0))
@@ -448,8 +450,11 @@ fn peak(scores: &[f32]) -> Option<(f32, f32)> {
 }
 
 /// The period folded into 70 to 140 BPM (octaves do not matter for a swing). Four steps are
-/// enough for every lag that is tried.
-fn fold(mut p: f32) -> f32 {
+/// enough for every lag that is tried. None for a period that is not a positive number.
+fn fold(mut p: f32) -> Option<f32> {
+    if !(p.is_finite() && p > 0.0) {
+        return None;
+    }
     for _ in 0..4 {
         if p < FOLD_MIN {
             p *= 2.0;
@@ -458,7 +463,7 @@ fn fold(mut p: f32) -> f32 {
             p /= 2.0;
         }
     }
-    p
+    Some(p)
 }
 
 /// The candidate to believe, from a list with the best score first, and how far its score leads
@@ -922,11 +927,18 @@ mod tests {
 
     #[test]
     fn a_period_is_folded_by_octaves_into_the_range_and_its_edges_stay() {
-        assert_eq!(fold(FOLD_MIN), FOLD_MIN);
-        assert_eq!(fold(FOLD_MAX), FOLD_MAX);
-        assert_eq!(fold(0.3), 0.6);
-        assert_eq!(fold(0.93), 0.465);
-        assert_eq!(fold(0.6), 0.6);
+        assert_eq!(fold(FOLD_MIN), Some(FOLD_MIN));
+        assert_eq!(fold(FOLD_MAX), Some(FOLD_MAX));
+        assert_eq!(fold(0.3), Some(0.6));
+        assert_eq!(fold(0.93), Some(0.465));
+        assert_eq!(fold(0.6), Some(0.6));
+    }
+
+    #[test]
+    fn a_period_that_is_not_a_positive_number_has_no_fold() {
+        for bad in [0.0, -0.3, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(fold(bad), None, "{bad}");
+        }
     }
 
     fn candidate_of(period: f32, score: f32) -> Candidate {
