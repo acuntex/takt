@@ -304,3 +304,33 @@ does not match its constants in `app/src/dither.rs` shows here. Measured on a de
 
 Rounding alone is about 0.29 (a uniform error of one level); a mode near that value does not dither.
 Before the noise moved into the field, `pixel` measured 0.275.
+
+## What a panel may do to the dither
+
+The framebuffer is not what the eye gets: a TV works on the picture after the app, and a stage that
+rounds again can bring back the steps the dither removed. `scripts/viz/panel-model.py` passes the
+same gradient shots through four models of such a stage and prints the ripple that is left:
+
+```sh
+python3 scripts/viz/panel-model.py /path/off.png /path/pixel.png /path/block.png
+```
+
+| Stage     | Stands for                                                                |
+| --------- | ------------------------------------------------------------------------- |
+| `none`    | the shot as it is                                                         |
+| `limited` | a second rounding: full to limited range (16 to 235) and back             |
+| `smooth`  | a noise filter: the mean of a 9x9 box, which takes the grain, then rounds |
+| `quant4`  | fewer bits near black: rounded to steps of 4 levels (6 bits)              |
+
+The ripple is the distance in levels between the mean of every column of the dithered half and the
+ideal ramp, as a moving mean over 16 columns (a contour is wide, the grain is not), peak to peak,
+for the worst channel. Measured on a desktop GPU:
+
+| Mode    | `none` | `limited` | `smooth` | `quant4` |
+| ------- | ------ | --------- | -------- | -------- |
+| `off`   | 0.93   | 1.91      | 0.93     | 3.92     |
+| `pixel` | 0.09   | 0.90      | 0.77     | 2.34     |
+| `block` | 0.16   | 0.83      | 0.61     | 1.73     |
+
+Rounding alone is about 0.9: a mode at that value or above shows contours after that stage. The
+stages are models, not measurements of a TV; which one a panel resembles shows only on the panel.
