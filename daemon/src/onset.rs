@@ -720,6 +720,7 @@ mod tests {
         let mut detector = Detector::new().with_refractory(refractory);
         let flux = std::env::var("TAKT_DUMP_FLUX").is_ok();
         let mut tempo = tempo::Tempo::new();
+        let mut spent = std::time::Duration::ZERO;
         // One hop at a time, so that each push adds at most one flux value.
         for chunk in mono.chunks(if flux { HOP } else { 4_800 }) {
             let seen = detector.fluxes.last().map(|f| f.0);
@@ -728,7 +729,10 @@ mod tests {
             }
             if std::env::var("TAKT_DUMP_PULSE").is_ok() {
                 for &(centre, flux, low) in &detector.last_flux {
-                    if let Some(e) = tempo.push(centre, flux, low) {
+                    let began = std::time::Instant::now();
+                    let estimate = tempo.push(centre, flux, low);
+                    spent += began.elapsed();
+                    if let Some(e) = estimate {
                         println!(
                             "PULSE {centre} {} {:.4} {:.3} {} {} {}",
                             e.next_beat,
@@ -749,6 +753,13 @@ mod tests {
                     println!("FLUX {at} {:.3} {:.3} {:.3}", bands[0], bands[1], bands[2]);
                 }
             }
+        }
+        if std::env::var("TAKT_DUMP_PULSE").is_ok() {
+            println!(
+                "TIMING {:.3} {:.1}",
+                spent.as_secs_f64() * 1000.0,
+                mono.len() as f64 / RATE as f64
+            );
         }
     }
 
