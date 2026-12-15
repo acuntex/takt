@@ -9,10 +9,18 @@ use image::{ImageFormat, ImageReader, Limits};
 const MAX_SIDE: u32 = 2048;
 
 /// Straight-alpha pixels, rows from the top, no padding.
+#[derive(Default)]
 pub struct Rgba {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Rgba {
+    /// Only the size: a picture's pixels would fill a log or a failed assertion.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Rgba({}x{})", self.width, self.height)
+    }
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Rgba, String> {
@@ -70,6 +78,16 @@ mod tests {
             .write_to(&mut Cursor::new(&mut bytes), format)
             .expect("encode");
         bytes
+    }
+
+    #[test]
+    fn a_picture_prints_its_size_not_its_pixels() {
+        let picture = Rgba {
+            width: 3,
+            height: 2,
+            data: vec![7; 24],
+        };
+        assert_eq!(format!("{picture:?}"), "Rgba(3x2)");
     }
 
     #[test]

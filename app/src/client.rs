@@ -21,6 +21,9 @@ pub enum Event {
     Artwork {
         revision: u64,
         image: Option<Vec<u8>>,
+        /// The bytes decoded here, on the client's thread: decoding takes tens of milliseconds on
+        /// the TV, which the drawing loop must not spend.
+        decoded: Option<std::sync::Arc<crate::pixels::Rgba>>,
     },
     /// The beats, loudness and spectrum the daemon announces ahead of time.
     Viz(Box<viz::Batch>),
@@ -129,11 +132,13 @@ fn fetch_artwork(addr: &str, timing: Timing, revision: u64) -> Option<Event> {
     match head.status {
         200 => Some(Event::Artwork {
             revision: head.revision().unwrap_or(revision),
+            decoded: crate::pixels::decode(&body).ok().map(std::sync::Arc::new),
             image: Some(body),
         }),
         404 => Some(Event::Artwork {
             revision,
             image: None,
+            decoded: None,
         }),
         _ => None,
     }
@@ -281,7 +286,9 @@ mod tests {
         let artwork: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Artwork { revision, image } => Some((*revision, image.clone())),
+                Event::Artwork {
+                    revision, image, ..
+                } => Some((*revision, image.clone())),
                 _ => None,
             })
             .collect();
@@ -307,7 +314,8 @@ mod tests {
             events.last(),
             Some(Event::Artwork {
                 revision: 5,
-                image: None
+                image: None,
+                ..
             })
         ));
     }

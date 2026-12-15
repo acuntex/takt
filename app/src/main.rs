@@ -24,10 +24,13 @@ mod idle;
 mod intro;
 mod label;
 mod layers;
+mod memo;
 mod motion;
 mod onsets;
 mod palette;
 mod pixels;
+mod plan;
+mod prep;
 mod progress;
 mod react;
 #[cfg(test)]
@@ -95,6 +98,9 @@ const SDL_GL_CONTEXT_PROFILE_MASK: i32 = 21;
 const SDL_GL_CONTEXT_PROFILE_ES: i32 = 4;
 const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF_0000;
 const SDL_WINDOW_FULLSCREEN_OPENGL: u32 = 0x1 | 0x2;
+
+/// A scene upload that takes this long is logged: what a track change still holds the loop with.
+const SLOW: Duration = Duration::from_millis(15);
 
 /// Writes a line to stderr and, best effort, to the app's log file the TV keeps in `/tmp`.
 pub(crate) fn log_line(line: &str) {
@@ -307,6 +313,19 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
+    let fixed = scene::Fixed::new();
+    // Its own fonts: the thread that makes the playing scene's pictures needs them too.
+    let prep = prep::Worker::spawn(
+        move || Fonts::open(sdl, ttf),
+        |fonts: &Result<Fonts, String>, (revision, spec): (u64, plan::Spec)| {
+            let made = fonts
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|fonts| plan::make(fonts, &spec));
+            (revision, made)
+        },
+    );
+    let mut preparing: Option<u64> = None;
     let mut smoother = progress::Smoother::default();
     let mut last_fraction = 0.0_f32;
     // The window is hidden or minimised: events are still read, nothing is drawn.
@@ -522,7 +541,38 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
-        stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
+        match plan::Spec::of(&view) {
+            // A playing track's pictures take a few hundred milliseconds on the TV: a worker makes
+            // them while the loop keeps drawing the scene that is shown.
+            Some(spec) if stage.stale(&view) => {
+                if preparing != Some(view.revision) {
+                    prep.submit((view.revision, spec.clone()));
+                    preparing = Some(view.revision);
+                }
+                // The first scene waits for the pictures made ahead instead of freezing the intro.
+                while let Some((revision, plan)) = fixed.ready().then(|| prep.poll()).flatten() {
+                    if revision == view.revision {
+                        let uploading = Instant::now();
+                        stage.update(
+                            &view,
+                            || Scene::from_plan(&renderer, &fixed, &spec, plan?),
+                            started,
+                        )?;
+                        preparing = None;
+                        // Uploads are the one part of a track change the loop still does itself.
+                        let took = uploading.elapsed();
+                        if took >= SLOW {
+                            log_line(&format!("scene upload took {} ms", took.as_millis()));
+                        }
+                    }
+                }
+            }
+            _ => stage.update(
+                &view,
+                || Scene::build(&renderer, &fonts, &fixed, &view),
+                started,
+            )?,
+        }
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
         // Without a dominant frequency the pitch is neutral, not low.
