@@ -332,5 +332,6 @@ for the worst channel. Measured on a desktop GPU:
 | `pixel` | 0.09   | 0.90      | 0.77     | 2.34     |
 | `block` | 0.16   | 0.83      | 0.61     | 1.73     |
 
-Rounding alone is about 0.9: a mode at that value or above shows contours after that stage. The
-stages are models, not measurements of a TV; which one a panel resembles shows only on the panel.
+The bar of a stage is its `off` value: what that stage leaves of a gradient with no dither at all. A
+mode near the `off` value of a column shows contours after that stage. The stages are models, not
+measurements of a TV; which one a panel resembles shows only on the panel.
