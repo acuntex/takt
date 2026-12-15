@@ -335,3 +335,38 @@ for the worst channel. Measured on a desktop GPU:
 The bar of a stage is its `off` value: what that stage leaves of a gradient with no dither at all. A
 mode near the `off` value of a column shows contours after that stage. The stages are models, not
 measurements of a TV; which one a panel resembles shows only on the panel.
+
+### What one panel did
+
+Seen once, on the maintainer's webOS 4 TV, from the seat. These are observations of one panel, not
+measurements, and nothing in the harness reproduces them:
+
+- The app's frame is not the cause: read back on the TV's GPU, the gradient test measures the same
+  as on the host, and the idle room is the host's picture in about 95 % of its pixels (the app's own
+  shot on each).
+- The panel shows 8 bits: the grey test strip without dither has the steps of the frame, and with
+  the dither it is nearly smooth.
+- The room's dark violet still shows contour lines, at rest and worse while the lights pulse with
+  the music, when the lines move. No picture mode or picture option of the TV changes that.
+- A ramp in the room's violet shows steps with the dither where the grey one does not. The likely
+  reason, not measured: the noise is the same for red, green and blue, so it is noise in brightness
+  only, and a stage that works on colour separately gets no dither there. The models above look at
+  one channel at a time and cannot show this.
+
+What was tried on the room, none of it in the code:
+
+| Change                                             | Seen on the panel                           |
+| -------------------------------------------------- | ------------------------------------------- |
+| Noise of 3 levels in blocks                        | weaker lines, grain too coarse              |
+| Noise per pixel (`pixel`)                          | no difference                               |
+| An ordered pattern in place of the random noise    | the lines came back                         |
+| A room picture of 960x540 in place of 480x270      | a little better                             |
+| A noise of its own per colour, standing            | clearly weaker at rest, more flicker played |
+| ... new noise every frame                          | smoother, but it flickers                   |
+| ... the same noise, its sign turned every frame    | better, and calm                            |
+| ... with the 960x540 picture and 3 levels of noise | weaker again, calm; the moving lines stay   |
+| ... with 5 levels                                  | as with 3                                   |
+
+The best of these weakens the contours and does not remove them. By the code, the room rounds to 8
+bits twice: its picture, then its field, and the dither is built for the second. That a TV rounds a
+third time after the frame is assumed from what the panel showed.
