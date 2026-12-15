@@ -21,13 +21,16 @@ Takt also appears in the central `webosbrew/apps-repo` once it is listed there.
 
 The install never opens Takt. Start it from the launcher when you want it.
 
-On that first start the app runs `setup.sh`, which registers the service and starts the daemon; the
+Every time the app starts it runs `setup.sh` through the Homebrew Channel, and again after about 5 s
+and 12 s while the daemon is silent. The script registers the service and starts the daemon; the
 daemon creates `/media/internal/takt.json`. Then:
 
 - **Daemon answers** → the UI opens and Music Assistant can stream to Takt.
-- **Daemon does not answer** → **“Takt needs one restart”** appears with **Reboot now** / **Later**.
-  After the reboot the daemon starts by itself, and Music Assistant can stream without opening the
-  app again.
+- **Daemon still silent after about 30 s** → **“Takt needs one restart”** appears with **Reboot
+  now** / **Not now**. **Reboot now** restarts the TV; if that fails the screen says so. After the
+  reboot the daemon starts by itself, and Music Assistant can stream without opening the app again.
+  **Not now** (or Back) returns to the waiting screen, which keeps saying that Takt is not running
+  yet.
 
 The identity copy is **not** the master: the daemon creates and keeps its configuration in
 `/media/internal/takt.json`. `setup.sh` copies it next to the service binary when that sibling is
@@ -66,6 +69,9 @@ Do this before any reboot, and only after the user confirmed it in chat:
 Install the newer IPK from the same repository. The update recreates the service directory, so open
 Takt once afterwards to reinstall the service descriptor; the settings and the Music Assistant
 approval stay. The launcher rescan needs a reboot only when the app id or name changes.
+
+After updating from 0.1.1, open Takt once and then restart the TV: the old daemon keeps running and
+answers, so no hint appears, and the new screen talks to it until the restart replaces it.
 
 _Developers building or deploying from this repository use `CONTRIBUTING.md`;
 `scripts/install-tv.sh` and `scripts/deploy.sh` are maintainer tools, not the supported install
