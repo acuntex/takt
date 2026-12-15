@@ -144,10 +144,23 @@ pub enum Action {
     StoreOutputDelay(u16),
 }
 
+/// The format a stream announced, as the stream start line names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamFormat {
+    /// Codec identifier as on the wire (`flac`, `pcm`, `opus`, ...).
+    pub codec: String,
+    /// Sample rate in hertz.
+    pub rate: u32,
+    /// Bits per sample.
+    pub bits: u8,
+    /// Interleaved channels.
+    pub channels: u8,
+}
+
 /// One client event as the playback mapping acts on it.
 ///
 /// This is the daemon's view of [`Event`]: it carries only what the mapping needs, so the
-/// stream format (which the sink owns) is dropped and future client events map to
+/// stream format is reduced to what the log line names and future client events map to
 /// [`PlaybackEvent::Other`]. Tests can build these values directly, which a
 /// `syncspin_client::AudioFormat` (non-exhaustive, constructed only by the client) would not
 /// allow.
@@ -161,7 +174,10 @@ pub enum PlaybackEvent {
         encrypted: bool,
     },
     /// A new stream was announced; the sink is already open and primed.
-    StreamStart,
+    StreamStart {
+        /// What the stream announced, for the log line.
+        format: StreamFormat,
+    },
     /// The player stream ended.
     StreamEnd {
         /// Why it ended.
@@ -247,7 +263,14 @@ impl From<Event> for PlaybackEvent {
                 server_id,
                 encrypted,
             },
-            Event::StreamStart { .. } => Self::StreamStart,
+            Event::StreamStart { format } => Self::StreamStart {
+                format: StreamFormat {
+                    codec: format.codec.to_string(),
+                    rate: format.sample_rate,
+                    bits: format.bit_depth,
+                    channels: format.channels,
+                },
+            },
             Event::StreamEnd { reason } => Self::StreamEnd { reason },
             Event::StreamClear { from_timestamp } => Self::StreamClear { from_timestamp },
             Event::LateAudio { late_by, dropped } => Self::LateAudio { late_by, dropped },
@@ -409,12 +432,12 @@ impl App {
                 self.connection_established();
                 Vec::new()
             }
-            PlaybackEvent::StreamStart => {
+            PlaybackEvent::StreamStart { format } => {
                 // Whatever the seek was waiting for has arrived.
                 self.set_seeking(false);
                 // The client already opened the sink, which restarted both children and wrote the
                 // stream's codec header before the first frame; only the TV and MA view remain.
-                self.log_stream_event("start");
+                self.log_stream_event("start", &format.describe());
                 // Only a transition out of a non-playing state is a playback start worth
                 // auto-opening for. A stream start while already playing is a track change or a
                 // reconnect that kept the state, and must neither steal focus nor re-open the UI.
@@ -434,7 +457,7 @@ impl App {
                 actions
             }
             PlaybackEvent::StreamEnd { reason } => {
-                self.log_stream_event(&format!("end reason={}", end_reason_name(reason)));
+                self.log_stream_event(&format!("end reason={}", end_reason_name(reason)), "");
                 // Pause stops the sink. Killing the player child discards everything it still
                 // buffers — its stdin pipe and PulseAudio's queue — which is this pipeline's
                 // equivalent of `snd_pcm_drop`; the client's next `stream/start` opens fresh
@@ -447,10 +470,13 @@ impl App {
                 ]
             }
             PlaybackEvent::StreamClear { from_timestamp } => {
-                self.log_stream_event(&format!(
-                    "clear from={}",
-                    from_timestamp.map_or_else(|| "-".to_owned(), |value| value.to_string())
-                ));
+                self.log_stream_event(
+                    &format!(
+                        "clear from={}",
+                        from_timestamp.map_or_else(|| "-".to_owned(), |value| value.to_string())
+                    ),
+                    "",
+                );
                 // Seek: restarting both children discards decoder, bridge, and player buffers,
                 // and re-primes the fresh decoder with the cached header before any later frame.
                 vec![Action::RestartSink]
@@ -887,7 +913,7 @@ impl App {
                         }
                     }
                     let event: PlaybackEvent = event.into();
-                    if matches!(event, PlaybackEvent::StreamStart) {
+                    if matches!(event, PlaybackEvent::StreamStart { .. }) {
                         played = true;
                     }
                     let actions = self.handle_event(event);
@@ -977,7 +1003,7 @@ impl App {
     /// currently known track title so a track change can be correlated with sink restarts.
     /// (`stream/start` arrives before the new track's metadata, so its title is usually the
     /// previous track or `-`; the following track event carries the new title.)
-    fn log_stream_event(&self, phase: &str) {
+    fn log_stream_event(&self, phase: &str, detail: &str) {
         let title = self
             .state
             .read()
@@ -985,9 +1011,13 @@ impl App {
             .title
             .clone();
         eprintln!(
-            "[takt] stream/{phase} ts_ms={} title={}",
-            unix_millis(),
-            title.as_deref().unwrap_or("-")
+            "{}",
+            stream_event_line(
+                phase,
+                unix_millis(),
+                title.as_deref().unwrap_or("-"),
+                detail
+            )
         );
     }
 
@@ -1133,6 +1163,21 @@ fn theme_colors(scheme: ColorScheme) -> ThemeColors {
     }
 }
 
+/// One `stream/<phase>` log line; `detail` (empty or starting with a space) follows the title.
+fn stream_event_line(phase: &str, ts_ms: u128, title: &str, detail: &str) -> String {
+    format!("[takt] stream/{phase} ts_ms={ts_ms} title={title}{detail}")
+}
+
+impl StreamFormat {
+    /// What the stream start line adds after the title.
+    fn describe(&self) -> String {
+        format!(
+            " codec={} rate={} bits={} channels={}",
+            self.codec, self.rate, self.bits, self.channels
+        )
+    }
+}
+
 /// Wall-clock milliseconds since the Unix epoch, for correlating daemon log lines with MA and
 /// `pactl` observation on the TV.
 fn unix_millis() -> u128 {
@@ -1177,6 +1222,46 @@ fn artwork_line(channel: u8, image: Option<&ArtworkImage>) -> String {
 mod tests {
     use super::*;
     use syncspin_client::NORMAL_PLAYBACK_SPEED;
+
+    #[test]
+    fn the_stream_start_line_names_the_announced_format() {
+        let format = StreamFormat {
+            codec: "flac".to_string(),
+            rate: 48_000,
+            bits: 16,
+            channels: 2,
+        };
+        assert_eq!(
+            stream_event_line("start", 1234, "T", &format.describe()),
+            "[takt] stream/start ts_ms=1234 title=T codec=flac rate=48000 bits=16 channels=2"
+        );
+    }
+
+    #[test]
+    fn the_other_stream_lines_keep_their_shape() {
+        assert_eq!(
+            stream_event_line("end reason=end", 7, "-", ""),
+            "[takt] stream/end reason=end ts_ms=7 title=-"
+        );
+    }
+
+    #[test]
+    fn the_announced_format_of_the_client_reaches_the_event() {
+        let event = Event::StreamStart {
+            format: syncspin_client::AudioFormat::pcm(44_100, 2, 16),
+        };
+        assert_eq!(
+            PlaybackEvent::from(event),
+            PlaybackEvent::StreamStart {
+                format: StreamFormat {
+                    codec: "pcm".to_string(),
+                    rate: 44_100,
+                    bits: 16,
+                    channels: 2,
+                }
+            }
+        );
+    }
 
     #[test]
     fn a_disconnect_run_shows_error_only_after_the_timeout() {
