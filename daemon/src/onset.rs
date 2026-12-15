@@ -1283,4 +1283,57 @@ mod tests {
         ));
         assert!(tap.take_pulse(0.5).is_none());
     }
+
+    /// Steady 100 ms chunks for `secs`, then one more handed over `late` seconds late: how far that
+    /// one moved the anchor, in seconds.
+    fn moved_by_a_late_hand_over(secs: u64, late: f64) -> f64 {
+        let start = Instant::now();
+        let chunk = stereo(&vec![0.0; 4_800]);
+        let mut tap = Tap::new();
+        for i in 0..secs * 10 {
+            tap.feed(&chunk, 0.5, start + Duration::from_millis(100 * i));
+        }
+        let before = tap.anchor.unwrap().1;
+        let on_time = Duration::from_millis(100 * secs * 10);
+        tap.feed(&chunk, 0.5, start + on_time + Duration::from_secs_f64(late));
+        tap.anchor.unwrap().1 - before
+    }
+
+    #[test]
+    fn a_late_hand_over_moves_the_anchor_by_its_share_of_at_most_ten_seconds() {
+        // After 6 s the anchor is the mean of 61 chunks: one that is 150 ms late moves it by 150 / 61.
+        let early = moved_by_a_late_hand_over(6, 0.15);
+        assert!((early - 0.15 / 61.0).abs() < 1e-6, "{early}");
+        // After 20 s it is the mean of about the last 10 s, 100 chunks: 150 / 100.
+        let settled = moved_by_a_late_hand_over(20, 0.15);
+        assert!((settled - 0.0015).abs() < 1e-6, "{settled}");
+    }
+
+    #[test]
+    fn a_hand_over_exactly_the_jump_off_the_anchor_is_still_followed() {
+        // 0.25 s of audio handed over at `start`, the next 0.25 s after 0.45 s: 0.2 s late, which in
+        // floating point is exactly the jump (0.45 - 0.5 + 0.25).
+        let start = Instant::now();
+        let chunk = stereo(&vec![0.0; 12_000]);
+        let mut tap = Tap::new();
+        tap.feed(&chunk, 0.5, start);
+        tap.feed(&chunk, 0.5, start + Duration::from_millis(450));
+        // The mean of the two, not the second alone.
+        let anchor = tap.anchor.unwrap().1;
+        assert!((anchor - (-0.25 + 0.1)).abs() < 1e-9, "{anchor}");
+    }
+
+    #[test]
+    fn a_sample_heard_before_the_first_hand_over_is_dated_before_it() {
+        let base = Instant::now() + Duration::from_secs(60);
+        let mut tap = Tap::new();
+        // Ten seconds of audio were fed by the first hand-over.
+        tap.anchor = Some((base, -10.0));
+        // Sample 48 000 is 9 s older than that and heard LEAD later.
+        assert_eq!(
+            tap.heard(48_000),
+            Some(base - Duration::from_secs(9) + LEAD)
+        );
+        assert_eq!(tap.heard(480_000), Some(base + LEAD));
+    }
 }
