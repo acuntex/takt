@@ -101,6 +101,14 @@ mod tests {
     }
 
     #[test]
+    fn a_target_one_epsilon_away_is_still_a_new_target() {
+        let base = Instant::now();
+        let mut tween = Tween::new(0.0, 1.0, base);
+        tween.set(base, f32::EPSILON, 1000.0, Curve::Lin);
+        assert_eq!(tween.value(ms(base, 1000)), f32::EPSILON);
+    }
+
+    #[test]
     fn the_curves_start_at_0_and_end_at_1() {
         for curve in [
             Curve::Out,
