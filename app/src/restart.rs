@@ -98,10 +98,11 @@ impl Hint {
         let elapsed = now.saturating_duration_since(self.started);
         // The first run belongs to every start (an update from 0.1.1 has a daemon that answers
         // at once); the retries only to a daemon that stays silent.
-        while self.setups_run < SETUP_AT.len()
-            && elapsed >= SETUP_AT[self.setups_run]
-            && (self.setups_run == 0 || (!online && self.stage != Stage::Gone))
-        {
+        for due in &SETUP_AT[self.setups_run..] {
+            let retry = !online && self.stage != Stage::Gone;
+            if elapsed < *due || !(self.setups_run == 0 || retry) {
+                break;
+            }
             self.setups_run += 1;
             if let Some(call) = spawn.spawn(luna::EXEC_URI, &luna::setup_payload()) {
                 self.setups.push(call);
