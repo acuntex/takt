@@ -25,6 +25,7 @@ mod idle;
 mod intro;
 mod label;
 mod layers;
+mod luna;
 mod memo;
 mod motion;
 mod onsets;
