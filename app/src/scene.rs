@@ -78,8 +78,8 @@ pub(crate) const ROOM_W: u32 = 480;
 pub(crate) const ROOM_H: u32 = 270;
 const GAP: f32 = 22.0;
 const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
-const LIGHT: [u8; 3] = [253, 240, 185];
-const SAND: [u8; 3] = [182, 172, 163];
+pub const LIGHT: [u8; 3] = [253, 240, 185];
+pub const SAND: [u8; 3] = [182, 172, 163];
 const NEON: [u8; 3] = [184, 53, 192];
 
 /// The pictures that depend on constants only (sizes), built on first use and then shared by every

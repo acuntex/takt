@@ -38,6 +38,7 @@ mod react;
 #[cfg(test)]
 mod replay;
 mod restart;
+mod restart_draw;
 mod scene;
 mod screen;
 mod settings;
@@ -339,12 +340,24 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut last_fraction = 0.0_f32;
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
+    // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
+    let mut hint = restart::Hint::new(Instant::now());
+    let mut luna = luna::Real;
+    let mut hint_art: Option<restart_draw::HintArt> = None;
+    let mut hint_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
             heard |= matches!(event, Event::Artwork { .. });
             screen.apply(event, started);
         }
+        hint.tick(started, screen.answered(), &mut luna);
+        // TAKT_SHOT_RESTART=ready|failed makes a screenshot show the restart hint at once.
+        let shot_restart = shot
+            .as_ref()
+            .and_then(|_| std::env::var("TAKT_SHOT_RESTART").ok());
+        screen.set_restart(hint.visible() || shot_restart.is_some());
+        screen.set_not_now(hint.waiting_line_changed());
         screen.tick(started);
         let mut view = screen.view(started);
         // The line between updates: by time, with drift and jumps reconciled (see `progress`).
@@ -379,7 +392,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // A sent Play or Pause shows before the daemon has confirmed it.
         playing.playing = dock.settle(view.playing, started);
         // An open layer keeps normal idle off; it dims and closes itself instead (see `Settings`).
-        if settings.is_open() {
+        if settings.is_open() || hint.visible() {
             idle.hold(started);
         } else {
             idle.update(started, idle::Kind::of(&view));
@@ -425,6 +438,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         event::Window::FocusLost => dock.close(),
                         event::Window::FocusGained => {}
                     },
+                    Some(event::Input::Motion { x, y }) if hint.visible() => {
+                        hint.pointer_moved(restart_draw::hit(x as f32, y as f32));
+                    }
+                    Some(event::Input::Press { x, y }) if hint.visible() => {
+                        hint.pointer_pressed(restart_draw::hit(x as f32, y as f32));
+                    }
+                    Some(event::Input::Release { x, y }) if hint.visible() => {
+                        let target = restart_draw::hit(x as f32, y as f32);
+                        hint.pointer_released_at(target, started, &mut luna);
+                    }
                     Some(event::Input::Motion { x, y }) if settings.is_open() => {
                         settings.pointer_moved(settings_target(&settings, x as f32, y as f32));
                     }
@@ -485,6 +508,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                                 dock.raise(started);
                             }
                         }
+                        // The hint takes its keys before the dock and Settings do; Back closes
+                        // only the hint.
+                        if hint.key(key, started, &mut luna) == restart::Taken::Yes {
+                            continue;
+                        }
                         if settings.is_open() {
                             let act = settings.key_at(key, started);
                             settings_act(
@@ -526,7 +554,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // The chip follows the daemon's reports; it needs a link that answers.
         let reachable = !matches!(
             view.mode,
-            Mode::Offline | Mode::Brand(screen::Empty::Waiting)
+            Mode::Offline
+                | Mode::Brand(
+                    screen::Empty::Waiting | screen::Empty::Restart | screen::Empty::Stalled
+                )
         );
         volume.observe(
             (view.volume, view.muted),
@@ -769,6 +800,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 behind,
                 at,
             )?;
+            if let Some(what) = &shot_restart {
+                let art = hint_art.get_or_insert_with(|| restart_draw::HintArt::build(&renderer));
+                let view = restart::View {
+                    focus: restart::Button::Reboot,
+                    held: None,
+                    pending: false,
+                    failed: what == "failed",
+                };
+                // The first call aims the focus tweens, the second draws them settled.
+                art.draw(&renderer, &fonts, view, 0.001, at)?;
+                art.draw(&renderer, &fonts, view, 1.0, at + Duration::from_secs(1))?;
+            }
             // TAKT_VOLUME=<0-100>|muted shows the chip.
             if let Ok(what) = std::env::var("TAKT_VOLUME") {
                 let shown = match what.parse::<u8>() {
@@ -892,6 +935,17 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             behind,
             started,
         )?;
+        // The restart hint's buttons come in softly and leave shorter.
+        if hint.visible() {
+            hint_tween.set(started, 1.0, HINT_IN_MS, anim::Curve::Out);
+        } else {
+            hint_tween.set(started, 0.0, HINT_OUT_MS, anim::Curve::CoverOut);
+        }
+        let hint_amount = hint_tween.value(started);
+        if hint_amount > 0.0 {
+            let art = hint_art.get_or_insert_with(|| restart_draw::HintArt::build(&renderer));
+            art.draw(&renderer, &fonts, hint.shown(), hint_amount, started)?;
+        }
         if let Some(shown) = volume.shown().filter(|_| volume.amount(started) > 0.0) {
             let art = volume_art.get_or_insert_with(|| VolumeArt::build(&renderer));
             art.draw(
@@ -1024,6 +1078,9 @@ enum Hand {
 
 /// With no status yet, the first screen is not waited for longer than this after the landing.
 const WAIT_FOR_STATUS_MS: f32 = 700.0;
+/// The restart hint's buttons fade in over this long, and out over the other.
+const HINT_IN_MS: f32 = 400.0;
+const HINT_OUT_MS: f32 = 250.0;
 
 /// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
 /// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).

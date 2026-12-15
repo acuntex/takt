@@ -25,7 +25,7 @@ pub const PANEL: Rect = Rect {
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
 /// The panel and the text on it: one ink, one sand. Sand on ink is about 9:1.
-const INK: [u8; 3] = [23, 22, 28];
+pub const INK: [u8; 3] = [23, 22, 28];
 const SAND: [u8; 3] = [184, 176, 160];
 /// Six rows from one template, each [`ROW_H`] high: PIN, Server, Player name, TV audio delay, beat
 /// reaction, About. The label sits 16 px below the top, the value 46 px, and every control is
@@ -756,41 +756,85 @@ impl SettingsArt {
         for (rect, outer, inner, label, ink, (f, h)) in buttons {
             let focused = self.focused[f].value(now);
             let held = self.pressed[h].value(now);
-            let s = button_scale(focused, held, 0.05);
-            let r = place(rect);
-            let grown = Rect {
-                x: r.x - r.w * (s - 1.0) / 2.0,
-                y: r.y - r.h * (s - 1.0) / 2.0,
-                w: r.w * s,
-                h: r.h * s,
+            let art = ButtonArt {
+                outer,
+                inner,
+                label,
+                ink,
             };
-            renderer.draw(outer, grown, tint(light, 0.35 + 0.65 * focused));
-            if focused < 1.0 {
-                let inset = Rect {
-                    x: grown.x + 2.0 * scale * s,
-                    y: grown.y + 2.0 * scale * s,
-                    w: grown.w - 4.0 * scale * s,
-                    h: grown.h - 4.0 * scale * s,
-                };
-                renderer.draw(inner, inset, tint(INK, 0.95 * (1.0 - focused)));
-            }
-            for (text, a) in [(label, 1.0 - focused), (ink, focused)] {
-                if let Some(t) = &text.texture {
-                    let (w, h) = (t.width as f32 * scale * s, t.height as f32 * scale * s);
-                    renderer.draw(
-                        t,
-                        Rect {
-                            x: grown.x + (grown.w - w) / 2.0,
-                            y: grown.y + (grown.h - h) / 2.0,
-                            w,
-                            h,
-                        },
-                        tint([255, 255, 255], a),
-                    );
-                }
-            }
+            draw_button(
+                renderer,
+                &art,
+                place(rect),
+                scale,
+                light,
+                (focused, held),
+                alpha,
+            );
         }
         Ok(())
+    }
+}
+
+/// The pictures of one pill button: its ring, its fill, and its label in the two colours it takes
+/// (the label colour at rest, the ink on the focused, filled button).
+pub struct ButtonArt<'a> {
+    pub outer: &'a Texture,
+    pub inner: &'a Texture,
+    pub label: &'a Label,
+    pub ink: &'a Label,
+}
+
+/// One pill button at `at`: the ring in `light`, the dark fill fading out as the focus comes in, the
+/// label turning to ink. `(focused, held)` are the tweens' values; `alpha` fades the whole button.
+pub fn draw_button(
+    renderer: &Renderer,
+    art: &ButtonArt,
+    at: Rect,
+    scale: f32,
+    light: [u8; 3],
+    (focused, held): (f32, f32),
+    alpha: f32,
+) {
+    let tint = |[r, g, b]: [u8; 3], a: f32| {
+        [
+            f32::from(r) / 255.0,
+            f32::from(g) / 255.0,
+            f32::from(b) / 255.0,
+            a * alpha,
+        ]
+    };
+    let s = button_scale(focused, held, 0.05);
+    let grown = Rect {
+        x: at.x - at.w * (s - 1.0) / 2.0,
+        y: at.y - at.h * (s - 1.0) / 2.0,
+        w: at.w * s,
+        h: at.h * s,
+    };
+    renderer.draw(art.outer, grown, tint(light, 0.35 + 0.65 * focused));
+    if focused < 1.0 {
+        let inset = Rect {
+            x: grown.x + 2.0 * scale * s,
+            y: grown.y + 2.0 * scale * s,
+            w: grown.w - 4.0 * scale * s,
+            h: grown.h - 4.0 * scale * s,
+        };
+        renderer.draw(art.inner, inset, tint(INK, 0.95 * (1.0 - focused)));
+    }
+    for (text, a) in [(art.label, 1.0 - focused), (art.ink, focused)] {
+        if let Some(t) = &text.texture {
+            let (w, h) = (t.width as f32 * scale * s, t.height as f32 * scale * s);
+            renderer.draw(
+                t,
+                Rect {
+                    x: grown.x + (grown.w - w) / 2.0,
+                    y: grown.y + (grown.h - h) / 2.0,
+                    w,
+                    h,
+                },
+                tint([255, 255, 255], a),
+            );
+        }
     }
 }
 

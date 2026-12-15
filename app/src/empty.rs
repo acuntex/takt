@@ -86,7 +86,6 @@ pub struct Column {
     pub title: Rect,
     /// The three dots, left to right.
     pub dots: [Rect; 3],
-    pub hint: Rect,
     /// The lines of the body: just `hint`, or the restart screen's wrapped paragraph.
     pub body: Vec<Rect>,
     pub identity_dot: Rect,
@@ -125,7 +124,6 @@ pub fn layout(title: (f32, f32), hint: (f32, f32), identity: Option<(f32, f32)>)
         symbol,
         title: title_rect,
         dots,
-        hint: hint_rect,
         body: vec![hint_rect],
         identity_dot: Rect {
             x: left,
@@ -196,7 +194,6 @@ pub fn restart_layout(title: (f32, f32), lines: &[(f32, f32)]) -> Column {
         symbol,
         title: title_rect,
         dots: [none; 3],
-        hint: none,
         body: lines,
         identity_dot: none,
         identity: none,
@@ -247,8 +244,8 @@ mod tests {
         assert_eq!(c.symbol.h, 200.0);
         assert_eq!(c.symbol.x + c.symbol.w / 2.0, 960.0);
         assert_eq!(c.title.y - (c.symbol.y + c.symbol.h), 44.0);
-        assert_eq!(c.hint.y - (c.title.y + c.title.h), 18.0);
-        assert_eq!(c.identity.y - (c.hint.y + c.hint.h), 44.0);
+        assert_eq!(c.body[0].y - (c.title.y + c.title.h), 18.0);
+        assert_eq!(c.identity.y - (c.body[0].y + c.body[0].h), 44.0);
         let top = c.symbol.y;
         let bottom = c.identity.y + c.identity.h;
         assert!((top - (1080.0 - bottom)).abs() < 0.01, "centred both ways");
@@ -269,7 +266,7 @@ mod tests {
     #[test]
     fn without_an_identity_the_column_ends_at_the_hint() {
         let c = layout((700.0, 130.0), (800.0, 46.0), None);
-        let bottom = c.hint.y + c.hint.h;
+        let bottom = c.body[0].y + c.body[0].h;
         assert!((c.symbol.y - (1080.0 - bottom)).abs() < 0.01);
     }
 

@@ -174,6 +174,11 @@ impl Screen {
         }
     }
 
+    /// Whether the daemon has answered, now or ever: a status is kept when the link drops.
+    pub fn answered(&self) -> bool {
+        self.online || self.status.is_some()
+    }
+
     /// Whether the restart hint is up. Takes effect with the next `tick`.
     pub fn set_restart(&mut self, on: bool) {
         self.restart = on;
