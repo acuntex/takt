@@ -177,7 +177,7 @@ fn start_playback(app: &mut App) {
 fn stream_start_resets_the_output_and_reports_the_mute_state() {
     let (mut app, _tv) = test_app();
     // Luna (the idle TV) establishes the authoritative volume before MA starts playback.
-    assert!(!app.handle_external_volume(9, false));
+    assert!(!app.handle_external_volume(Some(9), false, None));
 
     let actions = app.handle_event(stream_start());
 
@@ -385,7 +385,7 @@ async fn resume_after_pause_reopens_the_pipeline_without_muting_the_tv() {
 #[test]
 fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
     let (mut app, _tv) = test_app();
-    assert!(!app.handle_external_volume(30, false));
+    assert!(!app.handle_external_volume(Some(30), false, None));
     start_playback(&mut app);
 
     let mute = app.handle_event(mute_command(true));
@@ -439,7 +439,7 @@ fn an_explicit_ma_mute_reaches_the_tv_and_survives_a_later_stream_start() {
 #[test]
 fn a_user_mute_survives_a_pause_stop() {
     let (mut app, _tv) = test_app();
-    assert!(!app.handle_external_volume(30, false));
+    assert!(!app.handle_external_volume(Some(30), false, None));
     start_playback(&mut app);
 
     app.handle_event(mute_command(true));
@@ -593,7 +593,7 @@ fn remote_tv_mute_is_recorded_reported_and_survives_a_stream_start() {
 
     // The viewer pressed mute on the remote: recorded, and reported to MA while playing.
     assert!(
-        app.handle_external_volume(30, true),
+        app.handle_external_volume(Some(30), true, None),
         "a playing player reports the external mute to MA"
     );
     assert!(app.shared_state().read().expect("state lock").muted);
@@ -618,7 +618,7 @@ fn remote_tv_mute_is_recorded_reported_and_survives_a_stream_start() {
 #[test]
 fn initial_tv_mute_survives_a_stream_start() {
     let (app, _tv) = test_app();
-    let mut app = app.with_tv_volume(20, true);
+    let mut app = app.with_tv_volume(Some(20), true, None);
 
     let start = app.handle_event(stream_start());
     assert!(
@@ -996,7 +996,7 @@ async fn ma_volume_command_changes_nothing_and_is_answered() {
 
     // Before and after the first TV snapshot alike: nothing is written, MA is answered.
     let before = app.handle_event(volume_command());
-    assert!(!app.handle_external_volume(9, false));
+    assert!(!app.handle_external_volume(Some(9), false, None));
     let after = app.handle_event(volume_command());
 
     assert_eq!(before, vec![Action::ReportPlayerState(false)]);
@@ -1032,7 +1032,7 @@ fn music_assistant_is_told_full_volume() {
 #[test]
 fn ma_mute_is_applied_and_updates_the_mute_state() {
     let (mut app, _tv) = test_app();
-    assert!(!app.handle_external_volume(30, false));
+    assert!(!app.handle_external_volume(Some(30), false, None));
 
     let actions = app.handle_event(mute_command(true));
 
@@ -1094,7 +1094,7 @@ async fn a_failed_mute_command_restores_and_reports_the_previous_state() {
     // (state before, command): a mute, an unmute and a repeated mute.
     for (before, command) in [(false, true), (true, false), (true, true)] {
         let mut app = App::new(test_config(), Box::new(FailingMuteTvControl::default()));
-        app.handle_external_volume(30, before);
+        app.handle_external_volume(Some(30), before, None);
         start_playback(&mut app);
         let actions = app.handle_event(mute_command(command));
 
@@ -1103,7 +1103,7 @@ async fn a_failed_mute_command_restores_and_reports_the_previous_state() {
         assert_eq!(report, Some(before), "{before} -> {command}");
         assert_eq!(app.shared_state().read().expect("state lock").muted, before);
         assert!(
-            app.handle_external_volume(30, !before),
+            app.handle_external_volume(Some(30), !before, None),
             "a later remote change is still reported"
         );
     }
@@ -1121,19 +1121,19 @@ async fn a_successful_mute_command_needs_no_report() {
 #[test]
 fn only_a_mute_change_is_sent_to_ma_while_playing() {
     let (mut app, _tv) = test_app();
-    assert!(!app.handle_external_volume(30, false));
+    assert!(!app.handle_external_volume(Some(30), false, None));
     start_playback(&mut app);
 
     assert!(
-        !app.handle_external_volume(63, false),
+        !app.handle_external_volume(Some(63), false, None),
         "a level is not sent"
     );
     assert!(
-        app.handle_external_volume(63, true),
+        app.handle_external_volume(Some(63), true, None),
         "a remote mute is sent"
     );
     assert!(
-        !app.handle_external_volume(12, true),
+        !app.handle_external_volume(Some(12), true, None),
         "nor is a muted level"
     );
 
@@ -1147,7 +1147,7 @@ fn only_a_mute_change_is_sent_to_ma_while_playing() {
 fn external_volume_while_idle_updates_state_without_ma_report() {
     let (mut app, _tv) = test_app();
 
-    assert!(!app.handle_external_volume(9, false));
+    assert!(!app.handle_external_volume(Some(9), false, None));
 
     let state = app.shared_state();
     let state = state.read().expect("state lock");
@@ -1161,7 +1161,7 @@ fn external_volume_while_paused_updates_state_without_ma_report() {
     start_playback(&mut app);
     app.handle_event(stream_end());
 
-    assert!(!app.handle_external_volume(12, true));
+    assert!(!app.handle_external_volume(Some(12), true, None));
 
     let state = app.shared_state();
     let state = state.read().expect("state lock");
@@ -1552,5 +1552,75 @@ fn the_status_does_not_show_the_artwork_bookkeeping() {
             .iter()
             .any(|k| k.contains("awaited") || k.contains("pending")),
         "{keys:?}"
+    );
+}
+
+#[test]
+fn a_level_after_an_unknown_level_is_shown_again_with_the_scenario_of_each() {
+    let (mut app, _tv) = test_app();
+    let route = Some("mastervolume_ext_speaker_urcu_oss".to_owned());
+    let speakers = Some("mastervolume_tv_speaker".to_owned());
+
+    app.handle_external_volume(Some(30), false, speakers.clone());
+    {
+        let state = app.shared_state();
+        let state = state.read().expect("state lock");
+        assert_eq!(state.volume, Some(30));
+        assert_eq!(state.volume_scenario, speakers);
+    }
+    app.handle_external_volume(None, false, route.clone());
+    {
+        let state = app.shared_state();
+        let state = state.read().expect("state lock");
+        assert_eq!(state.volume, None, "the old level is not true any more");
+        assert_eq!(state.volume_scenario, route);
+    }
+    app.handle_external_volume(Some(20), false, speakers.clone());
+    let state = app.shared_state();
+    let state = state.read().expect("state lock");
+    assert_eq!(state.volume, Some(20));
+    assert_eq!(state.volume_scenario, speakers);
+}
+
+#[test]
+fn a_mute_that_comes_without_a_level_is_still_sent_to_ma_while_playing() {
+    let (mut app, _tv) = test_app();
+    app.handle_external_volume(
+        None,
+        false,
+        Some("mastervolume_ext_speaker_urcu_oss".to_owned()),
+    );
+    start_playback(&mut app);
+
+    assert!(
+        app.handle_external_volume(
+            None,
+            true,
+            Some("mastervolume_ext_speaker_urcu_oss".to_owned())
+        ),
+        "a remote mute is sent although the level is unknown"
+    );
+    assert!(app.shared_state().read().expect("state lock").muted);
+}
+
+#[test]
+fn the_status_names_the_scenario_and_has_a_null_level_until_one_is_read() {
+    let (mut app, _tv) = test_app();
+    let status =
+        |app: &App| serde_json::to_value(&*app.shared_state().read().expect("state lock")).unwrap();
+    let before = status(&app);
+    assert!(before["volume"].is_null());
+    assert!(before["volume_scenario"].is_null());
+
+    app.handle_external_volume(
+        None,
+        false,
+        Some("mastervolume_ext_speaker_urcu_oss".to_owned()),
+    );
+    let after = status(&app);
+    assert!(after["volume"].is_null());
+    assert_eq!(
+        after["volume_scenario"],
+        "mastervolume_ext_speaker_urcu_oss"
     );
 }

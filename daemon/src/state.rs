@@ -104,6 +104,10 @@ pub struct AppState {
     /// snapshot or a later external change). Only the UI and `/api/status` use it: Takt never
     /// writes it, and Music Assistant is told a fixed level.
     pub volume: Option<u8>,
+    /// The audio scenario of the TV's last volume reading (for example
+    /// `mastervolume_ext_speaker_arc`), so a reader can tell an external speaker, whose level the
+    /// TV cannot know, from a level of the TV's own. `None` until a reading names one.
+    pub volume_scenario: Option<String>,
     pub muted: bool,
     pub server: String,
     pub player_name: String,
@@ -139,6 +143,7 @@ impl AppState {
             metadata_revision: 0,
             seeking: false,
             volume: None,
+            volume_scenario: None,
             muted: false,
             server: config.server.clone(),
             player_name: config.player_name.clone(),

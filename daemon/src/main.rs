@@ -98,7 +98,7 @@ impl TvControl for LunaTvControl {
 
 type TvSetup = (
     Box<dyn TvControl>,
-    Option<tokio::sync::mpsc::UnboundedReceiver<(u8, bool)>>,
+    Option<tokio::sync::mpsc::UnboundedReceiver<app::VolumeReading>>,
     Option<Arc<TvPower<LunaWorker>>>,
 );
 
@@ -216,11 +216,13 @@ async fn main() -> Result<()> {
                     let audio = Arc::clone(&subscribe_audio);
                     let sender = volume_sender.clone();
                     let result = tokio::task::spawn_blocking(move || {
-                        audio.subscribe(move |volume, muted| {
+                        audio.subscribe(move |volume, muted, scenario| {
                             println!(
-                                "[takt] external TV volume event volume={volume} muted={muted}"
+                                "[takt] external TV volume event volume={} muted={muted} scenario={}",
+                                volume.map_or_else(|| "unknown".to_owned(), |level| level.to_string()),
+                                scenario.as_deref().unwrap_or("-")
                             );
-                            let _ = sender.send((volume, muted));
+                            let _ = sender.send((volume, muted, scenario));
                         })
                     })
                     .await;
@@ -269,10 +271,13 @@ async fn main() -> Result<()> {
     let initial_volume = match volume_events.take() {
         Some(mut receiver) => {
             match tokio::time::timeout(INITIAL_VOLUME_TIMEOUT, receiver.recv()).await {
-                Ok(Some((volume, muted))) => {
-                    println!("[takt] initial TV volume {volume} muted={muted}");
+                Ok(Some((volume, muted, scenario))) => {
+                    println!(
+                        "[takt] initial TV volume {volume:?} muted={muted} scenario={}",
+                        scenario.as_deref().unwrap_or("-")
+                    );
                     volume_events = Some(receiver);
-                    Some((volume, muted))
+                    Some((volume, muted, scenario))
                 }
                 Ok(None) => {
                     eprintln!("[takt] Luna volume channel closed before the initial snapshot");
@@ -323,8 +328,8 @@ async fn main() -> Result<()> {
         .with_visual(Arc::clone(&visual))
         .with_viz(Arc::clone(&viz))
         .with_output_delay(Arc::clone(&output_delay));
-    if let Some((volume, muted)) = initial_volume {
-        app = app.with_tv_volume(volume, muted);
+    if let Some((volume, muted, scenario)) = initial_volume {
+        app = app.with_tv_volume(volume, muted, scenario);
     }
     if let Some(volume_events) = volume_events {
         app = app.with_volume_events(volume_events);

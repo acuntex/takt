@@ -13,7 +13,10 @@ Takt's own PulseAudio sink `pcm_output` (override with `TAKT_PULSE_SINK`) is set
 stream start, so no level left behind there adds to the TV volume. A missing or failing `pactl` is
 logged and affects neither playback nor the daemon.
 
-The TV UI and `/api/status` show the TV's own level.
+The TV UI and `/api/status` show the TV's own level. When the sound goes to an external speaker
+(ARC, optical) the TV often knows no level: `/api/status` then has `volume: null` (never a
+made-up 0) and `volume_scenario` names the route, such as `mastervolume_ext_speaker_arc`. Mute still
+follows the TV.
 
 Mute works from both sides: a Music Assistant mute sets the TV mute, and a mute from the remote is
 reported to Music Assistant while playing. A mute or unmute the TV does not take is undone: Takt and
