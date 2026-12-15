@@ -27,8 +27,10 @@ use crate::wrap;
 use crate::{empty, shapes};
 
 pub(crate) const COVER: f32 = 600.0;
-const COVER_X: f32 = 150.0;
-const COVER_Y: f32 = 190.0;
+/// The cover's top left corner at rest: the one place the layout is written down (the idle figure
+/// and the glow derive from it).
+pub(crate) const COVER_X: f32 = 150.0;
+pub(crate) const COVER_Y: f32 = 190.0;
 /// How far the hit ring's halo reaches beyond the cover's edge in its picture.
 const HALO_MARGIN: f32 = 100.0;
 const COLUMN_X: f32 = 870.0;
