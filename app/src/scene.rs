@@ -15,6 +15,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
+use crate::figure::Dot;
 use crate::figure_draw::FigureArt;
 use crate::layers::Layer;
 use crate::motion::{self, Kind, Pose, Shown};
@@ -936,6 +937,7 @@ impl Scene {
         let Some((art, area)) = &self.figure else {
             return;
         };
+        let beats = Dot::beats(react);
         // It belongs to the text: it goes with it when the screen idles.
         let (mut stroke, mut dot) = figure_look(self.text_colour, self.acc);
         stroke[3] *= renderer.text();
@@ -943,10 +945,10 @@ impl Scene {
         art.draw(
             renderer,
             *area,
-            react.conduct,
-            react.pop,
+            beats.phase,
+            beats.pop,
             (stroke, dot),
-            &[],
+            &beats.trail,
         );
     }
 
@@ -964,16 +966,17 @@ impl Scene {
         if alpha <= 0.0 {
             return;
         }
+        let beats = Dot::beats(react);
         let (mut stroke, mut dot) = figure_look(self.text_colour, self.acc);
         stroke[3] = IDLE_FIGURE_STROKE * alpha;
         dot[3] = alpha;
         art.draw(
             renderer,
             idle_figure_area(),
-            react.conduct,
-            react.pop,
+            beats.phase,
+            beats.pop,
             (stroke, dot),
-            &[],
+            &beats.trail,
         );
     }
 

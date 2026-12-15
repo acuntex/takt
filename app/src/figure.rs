@@ -9,7 +9,48 @@
 // The widget that draws the figure comes in the next piece.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::react::Reaction;
 use crate::shapes::symbol_points;
+
+/// What every Taktfigur shows of its dot at a moment: where it is, how big, the ghosts behind it
+/// and the light's breath. All figures (status, idle, the splash's waiting and flying one) get
+/// it from here, so they behave alike: the music's beats move them all the same way, and a
+/// figure that has a motion of its own when no beat comes (the splash) names it as a fallback.
+pub struct Dot {
+    pub phase: f32,
+    pub pop: f32,
+    /// Phases of the ghost dots, newest first (empty: none).
+    pub trail: Vec<f32>,
+    /// The alpha of the light behind the dot, 0 to 0.3.
+    pub breath: f32,
+}
+
+impl Dot {
+    /// The dot of the beats: the reaction's phase and pop (rest: beat 1, size 1).
+    pub fn beats(react: &Reaction) -> Self {
+        Self {
+            phase: react.conduct,
+            pop: react.pop,
+            trail: Vec::new(),
+            breath: 0.3 * ((react.pop - 1.0) / 0.3).clamp(0.0, 1.0),
+        }
+    }
+
+    /// The dot of the beats once one has come (`heard`: the caller latches it, so the dot never
+    /// goes back to the fallback between two beats or after they stop); before that, `fallback`.
+    pub fn follow(heard: bool, react: &Reaction, fallback: impl FnOnce() -> Self) -> Self {
+        if heard {
+            Self::beats(react)
+        } else {
+            fallback()
+        }
+    }
+
+    /// Whether a beat has moved the figure: the dot has walked off beat 1, or it pops.
+    pub fn heard(react: &Reaction) -> bool {
+        react.conduct > 0.0 || react.pop > 1.001
+    }
+}
 
 /// The polyline index of each beat point; the top is both the end (73) and the start (0).
 const BEAT_AT: [usize; 4] = [1, 25, 49, 73];
@@ -166,5 +207,29 @@ mod tests {
         assert!((pop(7.0, 1.5) - 1.1).abs() < 1e-6, "{}", pop(7.0, 1.5));
         assert!((pop(285.0, 1.3) - (1.0 + 0.3 * (-1.0_f32).exp())).abs() < 1e-5);
         assert!(pop(2_000.0, 1.3) < 1.001);
+    }
+
+    fn reaction(conduct: f32, pop: f32) -> Reaction {
+        Reaction {
+            conduct,
+            pop,
+            ..Reaction::REST
+        }
+    }
+
+    #[test]
+    fn the_light_behind_the_dot_breathes_with_its_pop() {
+        for (pop, breath) in [(1.0, 0.0), (1.15, 0.15), (1.3, 0.3), (1.6, 0.3)] {
+            let got = Dot::beats(&reaction(0.0, pop)).breath;
+            assert!((got - breath).abs() < 1e-6, "{pop}: {got}");
+        }
+    }
+
+    #[test]
+    fn a_beat_is_heard_once_the_dot_walks_or_pops() {
+        assert!(!Dot::heard(&reaction(0.0, 1.0)));
+        assert!(!Dot::heard(&reaction(0.0, 1.001)));
+        assert!(Dot::heard(&reaction(0.0, 1.01)));
+        assert!(Dot::heard(&reaction(0.5, 1.0)));
     }
 }
