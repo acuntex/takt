@@ -162,6 +162,28 @@ a quarter period apart by the contrast of the low band (the kick) was tried as w
 79 %, phase median 8 to 130 ms), so it was not adopted and the 100 BPM track stays a known false
 lock. Tempi above 140 BPM are folded and not claimed: the corpus has no long clip of 150 to 180 BPM.
 
+### The estimator per excerpt
+
+`dump_beats` replays the estimator over many excerpts of one recording, each with a fresh onset
+detector and a fresh estimator, which is how a set of short clips (a public dataset cut into one
+file) is scored without the state of one clip leaking into the next:
+
+```sh
+cd daemon && TAKT_DUMP_TRACKER=tempo TAKT_DUMP_PCM=<dir>/pcm.raw TAKT_DUMP_JOBS=<jobs.json> \
+  cargo test --locked --release dump_beats -- --ignored --nocapture \
+  | grep ^PULSE | cut -d' ' -f2- > <pulse.txt>
+```
+
+`TAKT_DUMP_PCM` is 48 kHz S16LE stereo, `TAKT_DUMP_JOBS` a JSON list `[{"startByte":N,"bytes":N}]`
+(one entry per excerpt) and `TAKT_DUMP_TRACKER` the estimator (`tempo` or `beat`). The lines are
+those of `dump_onsets` but for the `PULSE` line (centre, next beat, period, confidence, locked,
+gate), with the centre and the next beat as sample positions in the whole file, and a closing
+`TIMING` line gives the time spent in the estimator against the seconds of audio. With
+`TAKT_DUMP_NOISE=white` or `pink` (and `TAKT_DUMP_NOISE_SECS`, default 300) the replay runs on
+generated noise instead, to check that noise stays unlocked. For the beat tracker, white and pink
+noise stay 0 % locked, and a recorded 10-minute pad (a PCM file replayed as one job) 0.00 % (the old
+estimator 1.03 %).
+
 In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
 the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
 the cover with the same amplitudes as the beats, walks the figure's dot and rings the halo on its
