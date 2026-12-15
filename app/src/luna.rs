@@ -156,6 +156,16 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
+    /// Writes a script and starts it as one step. Tests run on parallel threads, and a fork that
+    /// happens while another thread still holds a script's write handle makes that script's exec
+    /// fail with "text file busy"; the lock keeps write and spawn apart from the other tests'.
+    fn start(name: &str, body: &str, uri: &str) -> Option<Box<dyn Call>> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let send = script(name, body);
+        Real::running(&send).spawn(uri, "{}")
+    }
+
     /// Polls until the call answers, up to five seconds.
     fn answer(call: &mut dyn Call) -> Option<Reply> {
         for _ in 0..500 {
@@ -169,28 +179,20 @@ mod tests {
 
     #[test]
     fn a_started_call_is_polled_until_its_reply_is_in() {
-        let send = script(
-            "done",
-            "sleep 0.2; echo '{\"returnValue\":true}'; cat >/dev/null",
-        );
-        let mut call = Real::running(&send)
-            .spawn(EXEC_URI, "{}")
-            .expect("the script starts");
+        let body = "sleep 0.5; echo '{\"returnValue\":true}'; cat >/dev/null";
+        let mut call = start("done", body, EXEC_URI).expect("the script starts");
         assert_eq!(call.poll(), None, "no reply yet: poll does not wait");
         assert_eq!(answer(call.as_mut()), Some(Reply::Done));
 
-        let send = script("failed", "echo '{\"returnValue\":false}'; cat >/dev/null");
-        let mut call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        let body = "echo '{\"returnValue\":false}'; cat >/dev/null";
+        let mut call = start("failed", body, EXEC_URI).unwrap();
         assert_eq!(answer(call.as_mut()), Some(Reply::Failed));
     }
 
     #[test]
     fn the_call_gets_the_uri_and_the_payload() {
-        let send = script(
-            "args",
-            "[ \"$1 $2 $3 $4\" = \"-n 1 luna://x/y {}\" ] && echo '{\"returnValue\":true}'; cat >/dev/null",
-        );
-        let mut call = Real::running(&send).spawn("luna://x/y", "{}").unwrap();
+        let body = "[ \"$1 $2 $3 $4\" = \"-n 1 luna://x/y {}\" ] && echo '{\"returnValue\":true}'; cat >/dev/null";
+        let mut call = start("args", body, "luna://x/y").unwrap();
         assert_eq!(answer(call.as_mut()), Some(Reply::Done));
     }
 
@@ -203,8 +205,7 @@ mod tests {
 
     #[test]
     fn a_program_that_leaves_without_a_reply_has_failed() {
-        let send = script("silent", "exit 0");
-        let mut call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        let mut call = start("silent", "exit 0", EXEC_URI).unwrap();
         assert_eq!(answer(call.as_mut()), Some(Reply::Failed));
     }
 
@@ -212,11 +213,8 @@ mod tests {
     fn dropping_a_call_ends_its_process() {
         let pid_file = std::env::temp_dir().join(format!("takt-luna-pid-{}", std::process::id()));
         let _ = std::fs::remove_file(&pid_file);
-        let send = script(
-            "hang",
-            &format!("echo $$ > {}; sleep 30", pid_file.display()),
-        );
-        let call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        let body = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+        let call = start("hang", &body, EXEC_URI).unwrap();
         let mut pid = None;
         for _ in 0..500 {
             if let Ok(text) = std::fs::read_to_string(&pid_file) {
@@ -234,5 +232,6 @@ mod tests {
             !std::path::Path::new(&format!("/proc/{pid}")).exists(),
             "the process is gone once the call is dropped"
         );
+        let _ = std::fs::remove_file(&pid_file);
     }
 }
