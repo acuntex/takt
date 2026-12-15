@@ -655,7 +655,7 @@ async fn pump_bridge_to_player(
                 let now = Instant::now();
                 let level = levels.level.max(last_level);
                 let found = tap.feed(&buf[..n], level, now);
-                let pulse = tap.take_pulse(level, now);
+                let pulse = tap.take_pulse(level);
                 last_level = levels.level;
                 if !found.is_empty() || pulse.is_some() {
                     let mut gate_line = None;

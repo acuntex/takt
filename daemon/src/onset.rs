@@ -228,9 +228,15 @@ impl Detector {
 
 use std::time::{Duration, Instant};
 
-/// How long after a chunk is handed to the player it is heard: the player's own cushion (see
+/// How long after audio is handed to the player it is heard: the player's own cushion (see
 /// `PLAYER_ARGS` in the sink). A measured value belongs here once the corpus run has one.
 pub const LEAD: Duration = Duration::from_millis(500);
+/// Over how many seconds of audio the sample clock's anchor follows the hand-overs: long against
+/// their bursts (three writes every 96 ms on the host), short against the drift of the player's clock.
+const ANCHOR_SECS: f64 = 10.0;
+/// A hand-over further than this (seconds) off the anchor sets it anew: the player's fill changed (it
+/// ran dry, or the stream paused without a flush). Above any single write that hangs.
+const ANCHOR_JUMP: f64 = 0.2;
 /// Below this loudness (the 0 to 1 scale of `VisualLevels::level`) nothing is reported.
 pub const LEVEL_FLOOR: f32 = 0.08;
 
@@ -288,12 +294,18 @@ impl Pulse {
     }
 }
 
-/// The detector on the player's byte stream: S16LE stereo at 48 kHz in chunks, dated by when the
-/// chunk was handed over.
+/// The detector on the player's byte stream: S16LE stereo at 48 kHz in chunks, dated on the
+/// stream's sample clock. The chunks are handed over in bursts, so a single hand-over says little
+/// about when its audio is heard; the anchor of the clock is their mean, followed slowly.
 pub struct Tap {
     detector: Detector,
     /// Mono samples fed so far.
     fed: u64,
+    /// The sample clock: the instant of the first hand-over, and the smoothed offset in seconds of
+    /// stream sample 0 from it. None until a chunk was fed.
+    anchor: Option<(Instant, f64)>,
+    /// Mono samples fed since the anchor was set anew.
+    anchored: u64,
     tempo: Pulse,
     beat_tracker: bool,
     /// The newest estimate of the estimator that `take_pulse` has not handed out yet, with the stream
@@ -328,6 +340,8 @@ impl Tap {
         Self {
             detector: Detector::new(),
             fed: 0,
+            anchor: None,
+            anchored: 0,
             tempo: Pulse::new(beat_tracker),
             beat_tracker,
             pulse: None,
@@ -336,10 +350,11 @@ impl Tap {
 
     /// Feeds one chunk handed to the player at `now`, with the loudness the analyzer reports for
     /// it; returns the onsets that became certain, dated. A chunk below the loudness floor still
-    /// feeds the detector (its history stays true) but reports nothing.
+    /// feeds the detector and the sample clock (their history stays true) but reports nothing.
     pub fn feed(&mut self, pcm: &[u8], level: f32, now: Instant) -> Vec<Timed> {
         let mono: Vec<f32> = pcm.as_chunks::<4>().0.iter().map(mono_sample).collect();
         self.fed += mono.len() as u64;
+        self.track(mono.len() as u64, now);
         let found = self.detector.push(&mono);
         for &(centre, flux, low) in &self.detector.last_flux {
             if let Some(estimate) = self.tempo.push(centre, flux, low) {
@@ -351,15 +366,52 @@ impl Tap {
         }
         found
             .into_iter()
-            .map(|onset| {
-                let behind = Duration::from_secs_f64((self.fed - onset.at) as f64 / 48_000.0);
-                Timed {
-                    at: (now + LEAD).checked_sub(behind).unwrap_or(now),
+            .filter_map(|onset| {
+                Some(Timed {
+                    at: self.heard(onset.at)?,
                     strength: onset.strength,
                     band: onset.band,
-                }
+                })
             })
             .collect()
+    }
+
+    /// Moves the anchor with a chunk of `frames` samples handed over at `now`.
+    fn track(&mut self, frames: u64, now: Instant) {
+        if frames == 0 {
+            return;
+        }
+        let Some((base, anchor)) = self.anchor else {
+            self.anchored = frames;
+            self.anchor = Some((now, -(self.fed as f64 / 48_000.0)));
+            return;
+        };
+        // Where this hand-over puts stream sample 0, seen from the first one.
+        let since = now.saturating_duration_since(base).as_secs_f64();
+        let offset = since - self.fed as f64 / 48_000.0;
+        if (offset - anchor).abs() > ANCHOR_JUMP {
+            self.anchored = frames;
+            self.anchor = Some((base, offset));
+            return;
+        }
+        // The mean of all hand-overs at first, of about the last `ANCHOR_SECS` after that.
+        self.anchored += frames;
+        let weight = frames as f64 / (self.anchored as f64).min(ANCHOR_SECS * 48_000.0);
+        self.anchor = Some((base, anchor + (offset - anchor) * weight.min(1.0)));
+    }
+
+    /// When a stream sample is heard: its place on the sample clock plus the lead.
+    fn heard(&self, sample: u64) -> Option<Instant> {
+        let (base, offset) = self.anchor?;
+        let secs = offset + sample as f64 / 48_000.0 + LEAD.as_secs_f64();
+        if secs >= 0.0 {
+            Some(base + Duration::from_secs_f64(secs))
+        } else {
+            Some(
+                base.checked_sub(Duration::from_secs_f64(-secs))
+                    .unwrap_or(base),
+            )
+        }
     }
 
     /// What the pulse's gate saw in the newest estimate (for the log).
@@ -369,24 +421,14 @@ impl Tap {
 
     /// The newest pulse estimate since the last call, dated like the onsets, or none when the
     /// stream is below the loudness floor or the estimator has nothing new.
-    pub fn take_pulse(&mut self, level: f32, now: Instant) -> Option<TimedPulse> {
+    pub fn take_pulse(&mut self, level: f32) -> Option<TimedPulse> {
         let (centre, estimate) = self.pulse.take()?;
         if level < LEVEL_FLOOR || estimate.next_beat == 0 {
             return None;
         }
-        let heard = |sample: u64| {
-            let offset = (sample as f64 - self.fed as f64) / 48_000.0;
-            let base = now + LEAD;
-            if offset >= 0.0 {
-                base + Duration::from_secs_f64(offset)
-            } else {
-                base.checked_sub(Duration::from_secs_f64(-offset))
-                    .unwrap_or(now)
-            }
-        };
         Some(TimedPulse {
-            at: heard(centre),
-            beat_at: heard(estimate.next_beat),
+            at: self.heard(centre)?,
+            beat_at: self.heard(estimate.next_beat)?,
             period_ms: (estimate.period * 1000.0).round() as u32,
             confidence: thousandths_of(estimate.confidence),
             locked: estimate.locked,
@@ -931,7 +973,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_is_dated_by_when_its_chunk_was_handed_over_plus_the_lead() {
+    fn on_a_steady_stream_a_click_is_dated_by_its_hand_over_plus_the_lead() {
         let click_at = RATE; // one second into the stream
         let samples = clicks(RATE * 3, &[click_at], 0.8);
         let start = Instant::now();
@@ -986,7 +1028,7 @@ mod tests {
         for (i, chunk) in samples.chunks(4_800).enumerate() {
             let now = start + Duration::from_millis(100 * (i as u64 + 1));
             tap.feed(&stereo(chunk), level, now);
-            out.extend(tap.take_pulse(level, now));
+            out.extend(tap.take_pulse(level));
         }
         (start, out)
     }
@@ -1063,7 +1105,7 @@ mod tests {
         for (i, chunk) in samples.chunks(4_800).enumerate() {
             let now = start + Duration::from_millis(100 * (i as u64 + 1));
             tap.feed(&stereo(chunk), 0.5, now);
-            out.extend(tap.take_pulse(0.5, now));
+            out.extend(tap.take_pulse(0.5));
         }
         let last = out.last().expect("a pulse");
         assert!(last.locked);
@@ -1080,7 +1122,7 @@ mod tests {
         let mut tap = Tap::new();
         tap.feed(&stereo(&vec![0.3; 3_000]), 0.5, Instant::now());
         tap.reset();
-        assert!(tap.take_pulse(0.5, Instant::now()).is_none());
+        assert!(tap.take_pulse(0.5).is_none());
     }
 
     #[test]
@@ -1089,13 +1131,16 @@ mod tests {
         tap.feed(&stereo(&vec![0.3; 3_000]), 0.5, Instant::now());
         tap.reset();
         assert_eq!(tap.fed, 0);
+        assert!(tap.anchor.is_none());
     }
 
     #[test]
-    fn a_pulse_is_dated_from_the_newest_hand_over_plus_the_lead() {
+    fn a_pulse_is_dated_on_the_sample_clock_plus_the_lead() {
         let now = Instant::now();
         let mut tap = Tap::new();
+        // One second of audio is fed and its end was handed over at `now`.
         tap.fed = 48_000;
+        tap.anchor = Some((now, -1.0));
         tap.pulse = Some((
             24_000,
             tempo::Estimate {
@@ -1105,14 +1150,190 @@ mod tests {
                 locked: true,
             },
         ));
-        let pulse = tap.take_pulse(0.5, now).unwrap();
-        // The estimate's newest hop is half a second older than the hand-over, the beat half a second
-        // ahead of it; everything is heard LEAD later.
+        let pulse = tap.take_pulse(0.5).unwrap();
+        // The estimate's newest hop is half a second older than the end of the audio fed, the beat half
+        // a second ahead of it; everything is heard LEAD later.
         assert_eq!(pulse.at, now + LEAD - Duration::from_millis(500));
         assert_eq!(pulse.beat_at, now + LEAD + Duration::from_millis(500));
         assert_eq!(
             (pulse.period_ms, pulse.confidence, pulse.locked),
             (457, 250, true)
         );
+    }
+
+    /// Clicks every 47 hops from sample 48 128, so that the detector's own error is the same for
+    /// each of them.
+    const EVERY: usize = 47 * HOP;
+    const FIRST: usize = 48_128;
+
+    fn spaced_clicks(secs: usize) -> Vec<f32> {
+        let at: Vec<usize> = (FIRST..RATE * secs).step_by(EVERY).collect();
+        clicks(RATE * secs, &at, 0.8)
+    }
+
+    /// An onset's date less the stream time of the click it belongs to, in seconds from `start`.
+    fn off_its_click(start: Instant, onset: &Timed) -> f64 {
+        let heard = onset.at.duration_since(start).as_secs_f64();
+        let click = |k: f64| (FIRST as f64 + k * EVERY as f64) / RATE as f64;
+        let k = ((heard - 0.6 - click(0.0)) / (EVERY as f64 / RATE as f64)).round();
+        heard - click(k)
+    }
+
+    /// Feeds `samples` in chunks of `frames`, chunk `i` handed over at `at(i)`.
+    fn fed_at(samples: &[f32], frames: usize, at: impl Fn(usize) -> Instant) -> Vec<Timed> {
+        let mut tap = Tap::new();
+        samples
+            .chunks(frames)
+            .enumerate()
+            .flat_map(|(i, chunk)| tap.feed(&stereo(chunk), 0.5, at(i)))
+            .collect()
+    }
+
+    #[test]
+    fn bursts_of_hand_overs_do_not_move_an_onsets_date() {
+        // As measured on the host: 4608 frames arrive every 96 ms and are handed over at once as
+        // writes of 2048, 2048 and 512 frames.
+        let samples = spaced_clicks(20);
+        let start = Instant::now();
+        let mut tap = Tap::new();
+        let mut found = Vec::new();
+        for (i, arrived) in samples.chunks(4_608).enumerate() {
+            let now = start + Duration::from_millis(96 * (i as u64 + 1));
+            for write in arrived.chunks(2_048) {
+                found.extend(tap.feed(&stereo(write), 0.5, now));
+            }
+        }
+        assert!(found.len() >= 35, "{}", found.len());
+        let off: Vec<f64> = found.iter().map(|o| off_its_click(start, o)).collect();
+        let spread = off.iter().fold(f64::MIN, |m, &d| m.max(d))
+            - off.iter().fold(f64::MAX, |m, &d| m.min(d));
+        assert!(spread < 0.0107, "spread {spread}");
+    }
+
+    #[test]
+    fn the_anchor_follows_a_clock_that_drifts() {
+        // Two minutes of 100 ms chunks handed over every 100.1 ms: the player runs 1000 ppm slow.
+        let samples = spaced_clicks(120);
+        let start = Instant::now();
+        let found = fed_at(&samples, 4_800, |i| {
+            start + Duration::from_micros(100_100 * (i as u64 + 1))
+        });
+        let last = found.last().unwrap();
+        // By then the hand-overs are 0.12 s late; on a steady stream a click is off by the lead.
+        let late = off_its_click(start, last) - LEAD.as_secs_f64();
+        assert!((late - 0.12).abs() < 0.02, "{late}");
+    }
+
+    #[test]
+    fn a_hand_over_far_off_the_anchor_sets_it_anew() {
+        // Five seconds steady, then every hand-over 400 ms later: the player ran dry in between.
+        let samples = clicks(RATE * 8, &[RATE * 6], 0.8);
+        let start = Instant::now();
+        let found = fed_at(&samples, 4_800, |i| {
+            start + Duration::from_millis(100 * (i as u64 + 1) + if i >= 50 { 400 } else { 0 })
+        });
+        assert_eq!(found.len(), 1, "{found:?}");
+        let heard = found[0].at.duration_since(start).as_secs_f64();
+        assert!(
+            (heard - (6.0 + 0.4 + LEAD.as_secs_f64())).abs() < 0.03,
+            "{heard}"
+        );
+    }
+
+    #[test]
+    fn one_late_hand_over_hardly_moves_the_anchor() {
+        // As measured on the host: a single write that hung, by less than the jump.
+        let samples = clicks(RATE * 8, &[RATE * 6], 0.8);
+        let start = Instant::now();
+        let found = fed_at(&samples, 4_800, |i| {
+            start + Duration::from_millis(100 * (i as u64 + 1) + if i == 59 { 150 } else { 0 })
+        });
+        assert_eq!(found.len(), 1, "{found:?}");
+        let heard = found[0].at.duration_since(start).as_secs_f64();
+        assert!(
+            (heard - (6.0 + LEAD.as_secs_f64())).abs() < 0.015,
+            "{heard}"
+        );
+    }
+
+    #[test]
+    fn a_chunk_without_a_whole_frame_leaves_the_anchor_alone() {
+        let now = Instant::now();
+        let mut tap = Tap::new();
+        tap.feed(&stereo(&vec![0.3; 4_800]), 0.5, now);
+        let anchor = tap.anchor;
+        assert!(anchor.is_some());
+        let later = now + Duration::from_secs(3_600);
+        tap.feed(&[], 0.5, later);
+        tap.feed(&[0, 0, 0], 0.5, later);
+        assert_eq!(tap.anchor, anchor);
+    }
+
+    #[test]
+    fn no_pulse_before_the_first_chunk() {
+        let mut tap = Tap::new();
+        tap.pulse = Some((
+            24_000,
+            tempo::Estimate {
+                period: 0.5,
+                next_beat: 72_000,
+                confidence: 0.5,
+                locked: true,
+            },
+        ));
+        assert!(tap.take_pulse(0.5).is_none());
+    }
+
+    /// Steady 100 ms chunks for `secs`, then one more handed over `late` seconds late: how far that
+    /// one moved the anchor, in seconds.
+    fn moved_by_a_late_hand_over(secs: u64, late: f64) -> f64 {
+        let start = Instant::now();
+        let chunk = stereo(&vec![0.0; 4_800]);
+        let mut tap = Tap::new();
+        for i in 0..secs * 10 {
+            tap.feed(&chunk, 0.5, start + Duration::from_millis(100 * i));
+        }
+        let before = tap.anchor.unwrap().1;
+        let on_time = Duration::from_millis(100 * secs * 10);
+        tap.feed(&chunk, 0.5, start + on_time + Duration::from_secs_f64(late));
+        tap.anchor.unwrap().1 - before
+    }
+
+    #[test]
+    fn a_late_hand_over_moves_the_anchor_by_its_share_of_at_most_ten_seconds() {
+        // After 6 s the anchor is the mean of 61 chunks: one that is 150 ms late moves it by 150 / 61.
+        let early = moved_by_a_late_hand_over(6, 0.15);
+        assert!((early - 0.15 / 61.0).abs() < 1e-6, "{early}");
+        // After 20 s it is the mean of about the last 10 s, 100 chunks: 150 / 100.
+        let settled = moved_by_a_late_hand_over(20, 0.15);
+        assert!((settled - 0.0015).abs() < 1e-6, "{settled}");
+    }
+
+    #[test]
+    fn a_hand_over_exactly_the_jump_off_the_anchor_is_still_followed() {
+        // 0.25 s of audio handed over at `start`, the next 0.25 s after 0.45 s: 0.2 s late, which in
+        // floating point is exactly the jump (0.45 - 0.5 + 0.25).
+        let start = Instant::now();
+        let chunk = stereo(&vec![0.0; 12_000]);
+        let mut tap = Tap::new();
+        tap.feed(&chunk, 0.5, start);
+        tap.feed(&chunk, 0.5, start + Duration::from_millis(450));
+        // The mean of the two, not the second alone.
+        let anchor = tap.anchor.unwrap().1;
+        assert!((anchor - (-0.25 + 0.1)).abs() < 1e-9, "{anchor}");
+    }
+
+    #[test]
+    fn a_sample_heard_before_the_first_hand_over_is_dated_before_it() {
+        let base = Instant::now() + Duration::from_secs(60);
+        let mut tap = Tap::new();
+        // Ten seconds of audio were fed by the first hand-over.
+        tap.anchor = Some((base, -10.0));
+        // Sample 48 000 is 9 s older than that and heard LEAD later.
+        assert_eq!(
+            tap.heard(48_000),
+            Some(base - Duration::from_secs(9) + LEAD)
+        );
+        assert_eq!(tap.heard(480_000), Some(base + LEAD));
     }
 }

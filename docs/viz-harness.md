@@ -58,6 +58,17 @@ On the 2.10 release candidate it reads +2 ms median (-1 to +8 ms between the 10t
 percentile) with every click matched, so the detector adds no lead of its own. What stays unmeasured
 on the host is `LEAD`, the player's own cushion before a chunk is heard: that needs the TV.
 
+The daemon dates an onset and the pulse on the stream's sample clock: an anchor, plus the sample
+over 48 000, plus `LEAD`. The anchor is the mean of the hand-over times less the audio handed over
+by then. It follows them with a time constant of 10 s, so it keeps up with a player clock that
+drifts, and a hand-over more than 200 ms off sets it anew (the player ran dry or paused). One
+hand-over alone says little about when its audio is heard. On the host the audio arrives every 96 ms
+and goes to the player at once as three writes (8192, 8192 and 2048 bytes), 629 s of hand-overs
+spread by 22 ms in three groups. Dating each chunk by its own hand-over therefore put the onsets
+into two groups 40 ms apart: the recorded dates less the same onsets replayed on the recorded audio
+had a standard deviation of 27.3 ms over 1795 onsets. On the sample clock the same measurement reads
+0.7 ms over 505 onsets, in one group.
+
 ## Replay
 
 `cargo test` in `app/` replays synthetic music, click, fade, pause and clear streams through the
