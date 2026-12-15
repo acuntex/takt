@@ -485,6 +485,7 @@ impl App {
                     // metadata waits for the next image.
                     state.artwork_bound_revision = state.artwork_pending;
                     state.artwork_awaited = state.artwork_pending == 0;
+                    state.artwork_awaited_by_clear = false;
                     state.artwork_pending = 0;
                 } else if state.artwork_url.is_none() {
                     state.artwork_bound_revision = 0;
@@ -530,8 +531,15 @@ impl App {
                             state.artwork_pending = 0;
                             state.artwork_bound_revision = 0;
                             state.artwork_awaited = state.artwork_url.is_some();
+                            state.artwork_awaited_by_clear = state.artwork_awaited;
                         } else if state.artwork_awaited {
                             state.artwork_bound_revision = state.artwork_revision;
+                            // After a clear the metadata that follows may be the next title's:
+                            // it binds this image too. An image a metadata waited for is its own.
+                            if state.artwork_awaited_by_clear {
+                                state.artwork_pending = state.artwork_revision;
+                            }
+                            state.artwork_awaited_by_clear = false;
                             state.artwork_awaited = false;
                         } else {
                             state.artwork_pending = state.artwork_revision;

@@ -1480,3 +1480,70 @@ fn a_cleared_cover_binds_nothing_and_does_not_take_the_next_covers_place() {
     app.handle_event(cover());
     assert_eq!(bound(&app), 3, "the cover that came after the clear");
 }
+
+fn cleared() -> PlaybackEvent {
+    PlaybackEvent::Artwork {
+        channel: 0,
+        image: None,
+    }
+}
+
+#[test]
+fn a_cleared_cover_then_an_image_before_the_new_metadata_binds_to_that_metadata() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(cover());
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    // The server clears the cover and sends the next one before the next title.
+    app.handle_event(cleared());
+    app.handle_event(cover());
+    app.handle_event(track_with_art("Two", "http://198.51.100.20/b"));
+    assert_eq!(bound(&app), 3, "the image that came before the metadata");
+    // Nothing is awaited any more: the next image waits for the next new url, it is not bound
+    // to the title it follows.
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 3);
+    app.handle_event(track_with_art("Three", "http://198.51.100.20/c"));
+    assert_eq!(
+        bound(&app),
+        4,
+        "the second image binds to the second metadata"
+    );
+}
+
+#[test]
+fn a_cleared_cover_then_the_metadata_then_the_image_binds_as_before() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(cover());
+    app.handle_event(track_with_art("One", "http://198.51.100.20/a"));
+    app.handle_event(cleared());
+    app.handle_event(track_with_art("Two", "http://198.51.100.20/b"));
+    assert_eq!(bound(&app), 0, "no image of this title yet");
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 3);
+}
+
+#[test]
+fn an_image_a_metadata_waited_for_is_not_the_next_metadatas_image() {
+    let (mut app, _tv) = test_app();
+    app.handle_event(track_with_art("Two", "http://198.51.100.20/b"));
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 1);
+    // The next title has no image yet: the previous one's must not be bound to it.
+    app.handle_event(track_with_art("Three", "http://198.51.100.20/c"));
+    assert_eq!(bound(&app), 0);
+    app.handle_event(cover());
+    assert_eq!(bound(&app), 2);
+}
+
+#[test]
+fn the_status_does_not_show_the_artwork_bookkeeping() {
+    let (app, _tv) = test_app();
+    let json = serde_json::to_value(&*app.shared_state().read().expect("state lock")).unwrap();
+    let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k.contains("awaited") || k.contains("pending")),
+        "{keys:?}"
+    );
+}
