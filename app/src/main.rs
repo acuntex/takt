@@ -19,6 +19,7 @@ mod field;
 mod figure;
 mod figure_draw;
 mod frames;
+mod handover;
 mod http;
 mod idle;
 mod intro;
@@ -295,8 +296,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
         return Ok(());
     }
-    // The landed figure flies into the status line's figure over the screen that appears now.
-    let mut flight_from = played.then(Instant::now);
+    // The landed figure keeps conducting until the first screen is ready; then the dot turns the
+    // room on (see `handover`) and the figure flies into its place.
+    let mut hand = if played {
+        Hand::Waiting(Instant::now())
+    } else {
+        Hand::Done
+    };
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut frames = frames::Frames::new(Instant::now());
     let mut first = true;
@@ -727,7 +733,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             let flight_shot = std::env::var("TAKT_SHOT_FLIGHT_MS")
                 .ok()
                 .and_then(|v| v.parse::<f32>().ok());
-            stage.hold_figure(flight_shot.is_some());
+            stage.hold_figure(flight_shot.is_some_and(|ms| ms < intro::FLIGHT_MS));
+            if let Some(ms) = flight_shot {
+                stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
+            }
             draw_scene(
                 &stage,
                 &renderer,
@@ -738,10 +747,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &react::Reaction::REST,
             );
             if let Some(ms) = flight_shot {
-                draw_hand_over(&renderer, ms);
-                if let Some((target, text, acc)) = stage.status_figure_target() {
-                    draw_flight(&renderer, &figure, ms, target, (text, acc));
-                }
+                draw_flight(&renderer, &figure, ms, 0.0, stage.status_figure_target());
             }
             draw_settings(
                 &mut layer_art,
@@ -791,26 +797,52 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             settings_tween.set(started, 0.0, SETTINGS_OUT_MS, anim::Curve::CoverOut);
         }
         let behind = settings_tween.value(started);
-        // The flight and the hold of the small figure agree on every frame.
-        let flight_ms = flight_from
-            .map(|since| started.saturating_duration_since(since).as_secs_f32() * 1000.0);
-        if flight_ms.is_some_and(|ms| ms >= intro::FLIGHT_MS) {
-            flight_from = None;
+        // The hand-over from the intro: wait for the first screen, then run it from a beat point.
+        if let Hand::Waiting(landed) = hand {
+            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
+            // The empty "waiting" screen is not worth turning the room on for: the first status
+            // comes within this time or the screen shows what it has.
+            let ready = stage.has_scene()
+                && !stage.stale(&view)
+                && (!matches!(view.mode, screen::Mode::Brand(screen::Empty::Waiting))
+                    || since >= WAIT_FOR_STATUS_MS);
+            if ready {
+                hand = Hand::Armed(landed, handover::next_beat(since));
+            }
         }
-        stage.hold_figure(flight_from.is_some());
-        draw_scene(
-            &stage,
-            &renderer,
-            &idle,
-            &view,
-            (1.0 - dock_amount, behind),
-            started,
-            &reaction,
-        );
-        if let (Some(ms), Some(_)) = (flight_ms, flight_from) {
-            draw_hand_over(&renderer, ms);
-            if let Some((target, text, acc)) = stage.status_figure_target() {
-                draw_flight(&renderer, &figure, ms, target, (text, acc));
+        if let Hand::Armed(landed, at) = hand {
+            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
+            if since >= at {
+                let begins = landed + Duration::from_secs_f32(at / 1000.0);
+                stage.start_hand_over(begins);
+                hand = Hand::Running(begins, at);
+            }
+        }
+        if let Hand::Running(begins, _) = hand {
+            let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
+            if ms >= handover::DONE_MS {
+                hand = Hand::Done;
+            }
+        }
+        stage.hold_figure(matches!(hand, Hand::Running(begins, _)
+            if started.saturating_duration_since(begins).as_secs_f32() * 1000.0 < intro::FLIGHT_MS));
+        if let Hand::Waiting(landed) | Hand::Armed(landed, _) = hand {
+            // No screen yet: the splash colour with the figure, conducting.
+            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
+            draw_waiting(&renderer, &figure, &stage, since);
+        } else {
+            draw_scene(
+                &stage,
+                &renderer,
+                &idle,
+                &view,
+                (1.0 - dock_amount, behind),
+                started,
+                &reaction,
+            );
+            if let Hand::Running(begins, at) = hand {
+                let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
+                draw_flight(&renderer, &figure, ms, at, stage.status_figure_target());
             }
         }
         draw_dock(
@@ -866,35 +898,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
 }
 
-/// The splash colour over the whole screen, as much as the real screen has not come in `ms` after
-/// the landing (nothing once it has).
-fn draw_hand_over(renderer: &Renderer, ms: f32) {
-    let covered = 1.0 - intro::entry(ms);
-    if covered > 0.0 {
-        let [r, g, b] = intro::BACKGROUND.map(|c| f32::from(c) / 255.0);
-        renderer.fill(
-            draw::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 1920.0,
-                h: 1080.0,
-            },
-            [r, g, b, covered],
-        );
-    }
-}
-
-/// The landed figure `ms` after the landing on its way into the status line: the target's box and
-/// the colours it settles into.
-fn draw_flight(
-    renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    ms: f32,
-    target: (f32, f32, f32),
-    (text, acc): ([u8; 3], [u8; 3]),
-) {
-    let progress = intro::flight(ms);
-    let (left, top, side) = intro::flight_box(progress, target);
+/// Where the intro stands while the first screen is not ready: the splash colour, the figure and
+/// its dot conducting on (`since` ms after the landing), the dot's light breathing on each beat.
+fn draw_waiting(renderer: &Renderer, figure: &figure_draw::FigureArt, stage: &Stage, since: f32) {
+    renderer.clear(intro::BACKGROUND);
+    stage.waiting_light(renderer, handover::breath(since), 160.0);
+    let (left, top, side) = intro::BOX;
+    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
     figure.draw(
         renderer,
         draw::Rect {
@@ -903,12 +913,72 @@ fn draw_flight(
             w: side,
             h: side,
         },
-        intro::LAND_PHASE,
-        intro::flight_pop(ms),
-        intro::flight_colours(progress, text, acc),
-        &intro::flight_trail(ms),
+        handover::conduct_phase(since),
+        handover::conduct_pop(since),
+        (colour(intro::STROKE), colour(intro::DOT)),
+        &handover::conduct_trail(since),
     );
 }
+
+/// The figure `ms` after the hand-over began (`at` ms after the landing, on a beat point), on its way into the
+/// figure of the first screen: the target's box and the colours it settles into. A screen without
+/// a figure (paused, offline) lets it fade out where it is.
+fn draw_flight(
+    renderer: &Renderer,
+    figure: &figure_draw::FigureArt,
+    ms: f32,
+    at: f32,
+    target: Option<scene::FigureTarget>,
+) {
+    if ms >= intro::FLIGHT_MS {
+        return;
+    }
+    let progress = intro::flight(ms);
+    let (rect, colours) = match target {
+        Some((target, text, acc, end)) => {
+            let (left, top, side) = intro::flight_box(progress, target);
+            (
+                (left, top, side),
+                intro::flight_colours(progress, text, acc, end),
+            )
+        }
+        None => {
+            let (mut stroke, mut dot) = intro::flight_colours(0.0, [0; 3], [0; 3], 1.0);
+            let fade = 1.0 - anim::Curve::Out.at((ms / 400.0).clamp(0.0, 1.0));
+            stroke[3] *= fade;
+            dot[3] *= fade;
+            (intro::BOX, (stroke, dot))
+        }
+    };
+    figure.draw(
+        renderer,
+        draw::Rect {
+            x: rect.0,
+            y: rect.1,
+            w: rect.2,
+            h: rect.2,
+        },
+        handover::arrival_phase(handover::conduct_phase(at), progress),
+        handover::conduct_pop(at + ms),
+        colours,
+        &handover::conduct_trail(at + ms),
+    );
+}
+
+/// Where the start stands once the intro has landed.
+#[derive(Clone, Copy)]
+enum Hand {
+    /// The first screen is not ready: the figure conducts on (landed at this time).
+    Waiting(Instant),
+    /// It is: the hand-over starts at this many ms after the landing, on a beat point.
+    Armed(Instant, f32),
+    /// The hand-over began at this time, this many ms after the landing (a beat point).
+    Running(Instant, f32),
+    Done,
+}
+
+/// With no status yet, the first screen is not waited for longer than this after the landing.
+const WAIT_FOR_STATUS_MS: f32 = 700.0;
 
 /// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
 /// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).

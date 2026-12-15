@@ -31,7 +31,7 @@ pub const LAND_PHASE: f32 = 8.0;
 const PEAK: f32 = 1.30;
 const LAND_PEAK: f32 = 1.40;
 /// How far back each ghost of the trail looks.
-const TRAIL_MS: [f32; 5] = [16.0, 32.0, 48.0, 64.0, 80.0];
+pub const TRAIL_MS: [f32; 5] = [16.0, 32.0, 48.0, 64.0, 80.0];
 
 /// How long frame 0 stands still before the rise, so the rise is not lost while the OS is still
 /// taking its splash away: the splash and frame 0 are the same picture.
@@ -187,14 +187,19 @@ pub fn flight_box(progress: f32, target: (f32, f32, f32)) -> (f32, f32, f32) {
 
 /// The stroke and the dot (RGBA, 0 to 1) on the way from the intro's colours to the status
 /// line's: the stroke to the text colour at 0.35, the dot to the accent.
-pub fn flight_colours(progress: f32, text: [u8; 3], acc: [u8; 3]) -> ([f32; 4], [f32; 4]) {
+pub fn flight_colours(
+    progress: f32,
+    text: [u8; 3],
+    acc: [u8; 3],
+    end_alpha: f32,
+) -> ([f32; 4], [f32; 4]) {
     let unit = |c: u8| f32::from(c) / 255.0;
     let mix = |from: [u8; 3], to: [u8; 3], alpha: f32| {
         let channel = |i: usize| unit(from[i]) + (unit(to[i]) - unit(from[i])) * progress;
         [channel(0), channel(1), channel(2), alpha]
     };
     (
-        mix(STROKE, text, 1.0 + (0.35 - 1.0) * progress),
+        mix(STROKE, text, 1.0 + (end_alpha - 1.0) * progress),
         mix(DOT, acc, 1.0),
     )
 }
@@ -438,16 +443,16 @@ mod tests {
         let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
         let text = [200, 100, 0];
         let acc = [0, 255, 51];
-        let (stroke, dot) = flight_colours(0.0, text, acc);
+        let (stroke, dot) = flight_colours(0.0, text, acc, 0.35);
         assert!(near(
             stroke,
             [253.0 / 255.0, 240.0 / 255.0, 185.0 / 255.0, 1.0]
         ));
         assert!(near(dot, [184.0 / 255.0, 53.0 / 255.0, 192.0 / 255.0, 1.0]));
-        let (stroke, dot) = flight_colours(1.0, text, acc);
+        let (stroke, dot) = flight_colours(1.0, text, acc, 0.35);
         assert!(near(stroke, [200.0 / 255.0, 100.0 / 255.0, 0.0, 0.35]));
         assert!(near(dot, [0.0, 1.0, 51.0 / 255.0, 1.0]));
-        let (stroke, _) = flight_colours(0.5, text, acc);
+        let (stroke, _) = flight_colours(0.5, text, acc, 0.35);
         assert!((stroke[3] - 0.675).abs() < 1e-6);
     }
 }

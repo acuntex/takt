@@ -55,9 +55,9 @@ const WORD_FADE_MS: f32 = 200.0;
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
 const DANGER: [u8; 3] = [232, 84, 75];
-/// Where the status figure is (left, top, side) and the colours it settles into (the text
-/// colour, the accent).
-pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3]);
+/// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
+/// stroke ends at.
+pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
 
 /// The status figure's side, and the gap between the state word and it.
 const FIGURE: u32 = 32;
@@ -917,8 +917,13 @@ impl Scene {
     /// Where the status figure is (left, top, side) and the colours it settles into (the text
     /// colour, the accent): the intro's big figure flies there.
     pub fn status_figure_target(&self) -> Option<FigureTarget> {
+        if let Some(brand) = &self.brand {
+            // An empty screen's logo is the same figure: the intro's one lands on it.
+            let rect = brand.symbol.rect;
+            return Some(((rect.x, rect.y, rect.w), LIGHT, NEON, 1.0));
+        }
         let (_, area) = self.figure.as_ref()?;
-        Some(((area.x, area.y, area.w), self.text_colour, self.acc))
+        Some(((area.x, area.y, area.w), self.text_colour, self.acc, 0.35))
     }
 
     /// The status figure: the stroke quiet in the text colour, the dot in the accent walking the
@@ -995,7 +1000,12 @@ impl Scene {
     }
 
     /// The progress line, the one thing that moves between rebuilds.
-    pub fn progress(&self, renderer: &Renderer, progress: f32, (alpha, fill): (f32, f32)) {
+    pub fn progress(
+        &self,
+        renderer: &Renderer,
+        progress: f32,
+        (alpha, fill, grow): (f32, f32, f32),
+    ) {
         if !renderer.layer(Layer::Progress) {
             return;
         }
@@ -1003,7 +1013,12 @@ impl Scene {
             return;
         }
         let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
-        renderer.fill(PROGRESS, [1.0, 1.0, 1.0, 0.14 * alpha]);
+        // The track draws from the left while it grows in (the hand-over).
+        let track = Rect {
+            w: PROGRESS.w * grow,
+            ..PROGRESS
+        };
+        renderer.fill(track, [1.0, 1.0, 1.0, 0.14 * alpha]);
         let done = Rect {
             w: PROGRESS.w * progress.clamp(0.0, 1.0),
             ..PROGRESS
@@ -1092,6 +1107,111 @@ pub struct Stage {
     word: Option<(Scene, Tween)>,
     /// The status figure is not drawn while the intro's big figure flies to its place.
     hold_figure: bool,
+    /// When the hand-over from the intro began (see `handover`); `None` in steady playback.
+    hand_over: Option<Instant>,
+    /// The pictures of the hand-over, made on first use.
+    art: std::cell::OnceCell<HandOverArt>,
+}
+
+/// A round light: white with an alpha that falls smoothly from the middle to the edge.
+fn soft_disc(side: u32) -> Rgba {
+    let mut image = Rgba {
+        width: side,
+        height: side,
+        data: vec![255; (side * side * 4) as usize],
+    };
+    let half = side as f32 / 2.0;
+    for y in 0..side {
+        for x in 0..side {
+            let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
+            let t = (1.0 - (dx * dx + dy * dy).sqrt() / half).clamp(0.0, 1.0);
+            let alpha = t * t * (3.0 - 2.0 * t);
+            image.data[((y * side + x) * 4 + 3) as usize] = (alpha * 255.0).round() as u8;
+        }
+    }
+    image
+}
+
+/// The veil that lets the room bloom from a point, and the dot's light.
+struct HandOverArt {
+    veil: Texture,
+    light: Texture,
+}
+
+impl HandOverArt {
+    fn new(renderer: &Renderer) -> Self {
+        // White with an alpha that is 0 inside and rises to 1 from `FEATHER` of the radius.
+        const SIDE: u32 = 128;
+        const FEATHER: f32 = crate::handover::VEIL_FEATHER;
+        let mut veil = Rgba {
+            width: SIDE,
+            height: SIDE,
+            data: vec![255; (SIDE * SIDE * 4) as usize],
+        };
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let (dx, dy) = (x as f32 + 0.5 - 64.0, y as f32 + 0.5 - 64.0);
+                let t = (((dx * dx + dy * dy).sqrt() / 64.0 - FEATHER) / (1.0 - FEATHER))
+                    .clamp(0.0, 1.0);
+                let smooth = t * t * (3.0 - 2.0 * t);
+                veil.data[((y * SIDE + x) * 4 + 3) as usize] = (smooth * 255.0).round() as u8;
+            }
+        }
+        Self {
+            veil: renderer.upload(&veil),
+            light: renderer.upload(&soft_disc(128)),
+        }
+    }
+
+    /// The splash colour over everything the bloom has not reached yet.
+    fn veil(&self, renderer: &Renderer, h: f32) {
+        let [r, g, b] = crate::intro::BACKGROUND.map(|c| f32::from(c) / 255.0);
+        let colour = [r, g, b, 1.0];
+        let reach = crate::handover::veil_half_size(h);
+        let (cx, cy) = crate::handover::ORIGIN;
+        let (left, right) = ((cx - reach).max(0.0), (cx + reach).min(1920.0));
+        let (top, bottom) = ((cy - reach).max(0.0), (cy + reach).min(1080.0));
+        let fill = |x: f32, y: f32, w: f32, h: f32| {
+            if w > 0.0 && h > 0.0 {
+                renderer.fill(Rect { x, y, w, h }, colour);
+            }
+        };
+        fill(0.0, 0.0, 1920.0, top);
+        fill(0.0, bottom, 1920.0, 1080.0 - bottom);
+        fill(0.0, top, left, bottom - top);
+        fill(right, top, 1920.0 - right, bottom - top);
+        if reach > 0.0 {
+            renderer.draw(
+                &self.veil,
+                Rect {
+                    x: cx - reach,
+                    y: cy - reach,
+                    w: 2.0 * reach,
+                    h: 2.0 * reach,
+                },
+                colour,
+            );
+        }
+    }
+
+    /// The dot's light: a neon disc that grows and fades.
+    fn light(&self, renderer: &Renderer, alpha: f32, radius: f32) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let [r, g, b] = crate::intro::DOT.map(|c| f32::from(c) / 255.0);
+        let (cx, cy) = crate::handover::ORIGIN;
+        renderer.draw(
+            &self.light,
+            Rect {
+                x: cx - radius,
+                y: cy - radius,
+                w: 2.0 * radius,
+                h: 2.0 * radius,
+            },
+            [r, g, b, alpha],
+        );
+    }
 }
 
 impl Default for Stage {
@@ -1102,6 +1222,8 @@ impl Default for Stage {
             leaving: Vec::new(),
             word: None,
             hold_figure: false,
+            hand_over: None,
+            art: std::cell::OnceCell::new(),
             cover: Tween::new(1.0, COVER_SPAN, now),
             dim: Tween::new(0.0, DIM_SPAN, now),
         }
@@ -1109,6 +1231,18 @@ impl Default for Stage {
 }
 
 impl Stage {
+    /// Whether a scene is shown yet.
+    pub fn has_scene(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// The dot's light while the first screen is awaited.
+    pub fn waiting_light(&self, renderer: &Renderer, alpha: f32, radius: f32) {
+        self.art
+            .get_or_init(|| HandOverArt::new(renderer))
+            .light(renderer, alpha, radius);
+    }
+
     /// Whether the shown scene is not the one `view` asks for.
     pub fn stale(&self, view: &View) -> bool {
         self.shown
@@ -1287,6 +1421,26 @@ impl Stage {
         !self.leaving.is_empty()
     }
 
+    /// Starts the hand-over from the intro at `at`: the room blooms from the dot and the layers come
+    /// in on their own tweens (see `handover`).
+    pub fn start_hand_over(&mut self, at: Instant) {
+        self.hand_over = Some(at);
+        // Whatever the first scene replaced (the empty screen shown while it was built) was never
+        // seen: it must not fade out under the bloom or after it.
+        self.leaving.clear();
+        self.word = None;
+        if let Some(entry) = &mut self.shown {
+            entry.kind = Kind::Cut;
+            entry.since = at;
+        }
+    }
+
+    /// How long the hand-over has been going, while it is.
+    fn hand_over_ms(&self, now: Instant) -> Option<f32> {
+        let ms = now.saturating_duration_since(self.hand_over?).as_secs_f32() * 1000.0;
+        (ms < crate::handover::DONE_MS).then_some(ms)
+    }
+
     /// Hides or shows the status figure, and where it is (see `Scene::status_figure_target`).
     pub fn hold_figure(&mut self, hold: bool) {
         self.hold_figure = hold;
@@ -1351,6 +1505,10 @@ impl Stage {
         let level = self.level(now);
         let lights = scene.lights(react, block);
         let rest = [Pose::REST; 4];
+        if let Some(h) = self.hand_over_ms(now) {
+            self.draw_hand_over(renderer, entry, h, (progress, line, fill), now, react);
+            return;
+        }
         match (self.leaving.as_slice(), entry.kind) {
             (leaving @ [_, ..], Kind::Slide) => {
                 // The oldest room is the opaque base; each later one lies over it at the strength it
@@ -1572,7 +1730,7 @@ impl Stage {
             }
         }
         renderer.set_block(None);
-        scene.progress(renderer, progress, (line, fill));
+        scene.progress(renderer, progress, (line, fill, 1.0));
         renderer.set_block(block);
         for old in &self.leaving {
             if let Some(fading) = old.fading(now) {
@@ -1596,6 +1754,81 @@ impl Stage {
         };
         scene.brand_column(renderer, ms, alpha, symbol);
         renderer.set_block(None);
+    }
+}
+
+impl Stage {
+    /// The first screen after the intro: the dot turns the room on (see `handover`).
+    fn draw_hand_over(
+        &self,
+        renderer: &Renderer,
+        entry: &Entry,
+        h: f32,
+        (progress, line, fill): (f32, f32, f32),
+        now: Instant,
+        react: &Reaction,
+    ) {
+        let scene = &entry.scene;
+        let art = self.art.get_or_init(|| HandOverArt::new(renderer));
+        let level = self.level(now);
+        // The paused dim rises with the bloom.
+        let (rise, tilt) = crate::handover::cover(h);
+        // The shadow lies under the cover only as far as the cover is there.
+        let dimmed = Level {
+            cover: level.cover * rise.alpha,
+            dim: level.dim * crate::handover::bloom(h),
+        };
+        let lights = scene.lights(react, None);
+        renderer.set_block(Some(Block {
+            scale: crate::handover::exhale(h),
+            dx: 0.0,
+            dy: 0.0,
+            alpha: 1.0,
+        }));
+        scene.room(renderer, 1.0, true, dimmed, None, lights);
+        renderer.set_block(None);
+        art.veil(renderer, h);
+        let (radius, alpha) = crate::handover::dot_light(h);
+        art.light(renderer, alpha, radius);
+
+        // The reactions come in through one gain; glow and bands are live from the start.
+        let gain = crate::handover::reactions(h);
+        let felt = Reaction {
+            nod: react.nod * gain,
+            ring: react.ring * gain,
+            sway: react.sway * gain,
+            on: react.on * gain,
+            ..*react
+        };
+        let pose = Pose {
+            scale: rise.scale * (1.0 + NOD_SCALE * felt.nod),
+            ..rise
+        };
+        let lean = tilt + felt.sway;
+        scene.ring(renderer, pose, level, lean, crate::stage::ring_now(&felt));
+        scene.cover_tilted(renderer, pose, level, lean);
+        scene.sheen(
+            renderer,
+            pose,
+            level,
+            lean,
+            crate::stage::sheen(felt.treble, felt.gate, felt.lively) * felt.on,
+        );
+        scene.texts(renderer, &[0, 1, 2, 3].map(|i| crate::handover::text(i, h)));
+        if !self.hold_figure {
+            scene.status_figure(renderer, &felt);
+        }
+        renderer.set_block(None);
+        let (grow, filled) = crate::handover::progress(h);
+        scene.progress(renderer, progress, (line, fill * filled, grow));
+        // An empty screen: its column comes in with the title's line, and its logo shows where the
+        // intro's figure has landed on it.
+        let symbol = if h >= crate::intro::FLIGHT_MS {
+            1.0
+        } else {
+            0.0
+        };
+        scene.brand_column(renderer, h, crate::handover::text(1, h).alpha, symbol);
     }
 }
 
