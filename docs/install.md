@@ -70,8 +70,9 @@ Install the newer IPK from the same repository. The update recreates the service
 Takt once afterwards to reinstall the service descriptor; the settings and the Music Assistant
 approval stay. The launcher rescan needs a reboot only when the app id or name changes.
 
-After updating from 0.1.1, open Takt once and then restart the TV: the old daemon keeps running and
-answers, so no hint appears, and the new screen talks to it until the restart replaces it.
+After updating from 0.1.1, open Takt once: the update stops the old daemon, and the app starts the
+new one (the screen asks for a restart only if that does not work). The settings and the Music
+Assistant approval stay.
 
 _Developers building or deploying from this repository use `CONTRIBUTING.md`;
 `scripts/install-tv.sh` and `scripts/deploy.sh` are maintainer tools, not the supported install
