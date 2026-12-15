@@ -36,8 +36,7 @@ Preconditions:
   `build-ipk.sh`). Without `cargo-zigbuild` or `zig` the build exits 1; `ALLOW_HOST_BUILD=1`
   re-enables a host build for local experiments only and must never be used for a device check — the
   result is not the glibc 2.24 artifact.
-- GNU `ar` (used by `install-tv.sh` and `build-ipk.sh`) and Node 22 (`scripts/tv/inspect.js` uses
-  the built-in `WebSocket`; Node 20 fails there).
+- GNU `ar` (used by `install-tv.sh` and `build-ipk.sh`).
 
 Then:
 
@@ -72,7 +71,7 @@ Then:
    failure. Stop when `alive` is not printed. The failure arm uses `false` rather than `exit 1`
    because these lines are pasted into an interactive shell.
 
-4. Close and reopen Takt, with permission. An open page keeps serving the old assets:
+4. Close and reopen Takt, with permission. An app that stays open keeps running the old binary:
 
    ```sh
    TV_HOST=<tv-ip> TV_PASSWORD=... bash scripts/tv-ssh.sh 'sleep 3 | luna-send -n 1 luna://com.webos.applicationManager/closeByAppId "{\"id\":\"com.github.acuntex.takt\"}"'
@@ -114,7 +113,7 @@ Two blocks, because the two cycles test different artifacts. Both name the IPK b
 ```
 Device check
 - build: build-ipk.sh <ipk basename> sha256 <hash>
-- asset: <viceNN> (inspect.js page URL and resources line)
+- binaries: takt <sha256>, takt-app <sha256> (equal to the artifact)
 - seen: <what was exercised, on which screen>
 - not reproducible: <symptom> — <why>, covered by <test>
 - TV left: <app open / daemon running / volume unchanged>
@@ -124,7 +123,7 @@ Device check
 Channel check
 - install: build-channel-ipk.sh <ipk basename> sha256 <hash>
 - version: <version> (appinfo.json read from the TV)
-- asset: <viceNN> (inspect.js page URL and resources line)
+- binaries: takt <sha256>, takt-app <sha256> (equal to the artifact)
 - seen: <what was exercised, on which screen>
 - MA approval: still present
 - TV left: <app open / daemon running / volume unchanged>
@@ -162,9 +161,9 @@ or absolute path.
   add a placeholder job.
 
 _Release order_ builds and publishes, _The Channel check itself_ tests the user path. You need: GNU
-`ar` (used by `build-ipk.sh` and the generator), Node 22 (`inspect.js`, `ma.mjs`), `cargo-zigbuild`,
-`zig`, `npx` with network access (the Channel IPK is packaged with `@webos-tools/cli@3.2.6`), Python
-3 (`build-channel-ipk.sh` and the generator read `appinfo.json` with it), an authenticated `gh`, and
+`ar` (used by `build-ipk.sh` and the generator), Node 22 (`ma.mjs`), `cargo-zigbuild`, `zig`, `npx`
+with network access (the Channel IPK is packaged with `@webos-tools/cli@3.2.6`), Python 3
+(`build-channel-ipk.sh` and the generator read `appinfo.json` with it), an authenticated `gh`, and
 for the TV step `TV_HOST`, `TV_PASSWORD` (or `TV_ASKPASS`) and nobody watching. Refreshing the
 repository, updating and opening Takt is asked for, like every TV action.
 
@@ -331,7 +330,7 @@ With permission, and only when nobody is watching:
      'Channel check' \
      '- install: build-channel-ipk.sh <ipk basename> sha256 <hash>' \
      '- version: <version> (appinfo.json read from the TV)' \
-     '- asset: <viceNN> (inspect.js page URL and resources line)' \
+     '- binaries: takt <sha256>, takt-app <sha256> (equal to the artifact)' \
      '- seen: <what was exercised, on which screen>' \
      '- MA approval: still present' \
      '- TV left: <app open / daemon running / volume unchanged>')"
@@ -358,9 +357,8 @@ Never leave a half-published index.
 ## Local versus CI
 
 CI runs `lint` (`cargo fmt`, `cargo clippy --all-targets --all-features --locked`), `test`
-(`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (syntax, helper tests, skills-check,
-version check, hook tests), `ui` (headless Chrome), `format` (pinned Prettier), `secrets` (gitleaks)
-and `pr title`.
+(`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (skills-check, version check, hook
+tests), `format` (pinned Prettier), `secrets` (gitleaks) and `pr title`.
 
 Local and only local: `shellcheck` and editorconfig (lefthook pre-commit checks, not CI jobs), the
 `build-ipk.sh` packaging step, a deploy and the Channel check.
