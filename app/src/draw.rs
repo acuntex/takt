@@ -269,9 +269,8 @@ pub struct Renderer {
     /// The noise the dither reads, on texture unit 1 for good.
     _noise: Texture,
     tilt: TiltProgram,
-    /// The room's noise in levels, read once at start.
-    // Temporary for issue #305: back to the mode alone before merge.
-    dither_levels: f32,
+    /// How the room's noise is laid, read once at start.
+    dither: crate::dither::Mode,
     /// The layers left out by the start-up switch, read once at start.
     layers: crate::layers::Layers,
     white: Texture,
@@ -377,7 +376,7 @@ impl Renderer {
             field_key: std::cell::Cell::new(None),
             _noise: noise,
             tilt,
-            dither_levels: crate::dither::read_levels(dither),
+            dither,
             layers: crate::layers::Layers::read(),
             white,
             block: std::cell::Cell::new(None),
@@ -586,7 +585,7 @@ impl Renderer {
             let [r, g, b] = lights.bands_high;
             (self.gl.glUniform3f)(self.room.band_high, r, g, b);
             (self.gl.glUniform1f)(self.room.band_alpha, lights.bands_alpha);
-            (self.gl.glUniform1f)(self.room.dither, self.dither_levels);
+            (self.gl.glUniform1f)(self.room.dither, self.dither.field_levels());
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);

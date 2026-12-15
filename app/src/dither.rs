@@ -59,27 +59,6 @@ impl Mode {
     }
 }
 
-// Temporary for issue #305: removed before merge.
-/// The noise in levels: the mode's own, or what `text` names, held to 0 to 8. `Off` stays without
-/// noise; junk and numbers that are not finite keep the mode's own.
-pub fn levels(text: Option<&str>, mode: Mode) -> f32 {
-    if mode == Mode::Off {
-        return 0.0;
-    }
-    text.and_then(|t| t.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-        .map_or(mode.field_levels(), |v| v.clamp(0.0, 8.0))
-}
-
-// Temporary for issue #305: removed before merge.
-/// `levels` on the variable `TAKT_DITHER_LEVELS`, or on the TV the content of the file.
-pub fn read_levels(mode: Mode) -> f32 {
-    let text = std::env::var("TAKT_DITHER_LEVELS")
-        .ok()
-        .or_else(|| std::fs::read_to_string("/tmp/takt-dither-levels").ok());
-    levels(text.as_deref(), mode)
-}
-
 #[cfg(test)]
 /// The brightest channel after the floor, in levels: 16 up to 12, the picture's own from 20, and a
 /// quadratic between that meets both without a step in the value or the slope.
@@ -122,19 +101,6 @@ mod tests {
         assert_eq!(Mode::Block.field_levels(), 1.5);
         assert_eq!(Mode::Pixel.field_levels(), 1.0);
         assert_eq!(Mode::Off.field_levels(), 0.0);
-    }
-
-    #[test]
-    fn the_switch_sets_the_amplitude_and_junk_keeps_the_modes_own() {
-        assert_eq!(levels(None, Mode::Block), 1.5);
-        assert_eq!(levels(Some("3\n"), Mode::Block), 3.0);
-        assert_eq!(levels(Some("2.5"), Mode::Pixel), 2.5);
-        assert_eq!(levels(Some("3"), Mode::Off), 0.0);
-        assert_eq!(levels(Some("-1"), Mode::Block), 0.0);
-        assert_eq!(levels(Some("99"), Mode::Block), 8.0);
-        for junk in ["", "abc", "nan", "inf"] {
-            assert_eq!(levels(Some(junk), Mode::Block), 1.5, "{junk}");
-        }
     }
 
     #[test]
