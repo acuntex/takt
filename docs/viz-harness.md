@@ -148,7 +148,15 @@ node scripts/viz/pulse.js <dir> <pulse.txt>
 
 It prints per track how often the estimate is locked, the tempo within 3 % while locked, the phase
 error while locked (median, share within 50 ms) and the false lock (share more than 100 ms off) and
-the time to the first lock. The estimator is meant for steady, clear rhythms. The gate takes the raw
+the time to the first lock. Its last two columns tell a steady lag from a wandering phase, which the
+distance columns cannot: the information gain of the phase errors while locked (after the beat
+evaluation of `mir_eval`: 41 bins over the beat interval, log2(41) = 5.36 bit minus the entropy of
+their histogram, so one steady error holds all of it and a phase that wanders next to none) and
+their signed median (Music Assistant's beat minus the estimate's next beat: positive when the
+estimate comes first). The gain does not see how large a steady error is, a steady sit on a wrong
+strong point reads as high as a steady lag, and an error of about half a period spreads over the two
+end bins and reads up to 1 bit lower; so it stands next to the other columns and the click track
+run, not in their place. The estimator is meant for steady, clear rhythms. The gate takes the raw
 autocorrelation peak folded into 70 to 140 BPM, finds the phase as the argmax of the envelope on the
 beat grid, and locks only if the grid stands out from the half-beat points (contrast at least 1.30)
 and the peak ratio, the jitter and the ambiguity rule hold. Off-beat music (reggae: the skank on the
@@ -165,13 +173,16 @@ BPM tracks has 10 % more than 100 ms off). A 100 BPM track locks to 81 % of its 
 period but a steady 75 to 125 ms off Music Assistant's beats: with `scripts/viz/grids.js` the
 contrast of Music Assistant's grid (minus the output delay) is 1.41, the estimator's 1.15 and the
 estimator's shifted half a period 0.82, so the estimator sits on the wrong strong point and Music
-Assistant's dating is not the cause. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as
-extra candidates (scored comb times contrast) made a 120 BPM track worse (locked 24 %, 46 % more
-than 100 ms off, on 4:3 and 3:2 grids), so only the raw peak is used. Choosing among the four phases
-a quarter period apart by the contrast of the low band (the kick) was tried as well: it moved the
-100 BPM track from 81 % to 74 % false lock but made a 120 BPM track much worse (false lock 10 % to
-79 %, phase median 8 to 130 ms), so it was not adopted and the 100 BPM track stays a known false
-lock. Tempi above 140 BPM are folded and not claimed: the corpus has no long clip of 150 to 180 BPM.
+Assistant's dating is not the cause. Its gain is 1.90 bit with a signed median of +122 ms (the
+estimate comes first), against 4.96 bit and +12 ms on the click track, 3.43 bit on the drum solo and
+3.13 bit on the 111 BPM track: the error has a clear centre but is far less steady than on the
+tracks that lock well. Trying the 2:3, 3:2, 3:4 and 4:3 relatives of the raw peak as extra
+candidates (scored comb times contrast) made a 120 BPM track worse (locked 24 %, 46 % more than 100
+ms off, on 4:3 and 3:2 grids), so only the raw peak is used. Choosing among the four phases a
+quarter period apart by the contrast of the low band (the kick) was tried as well: it moved the 100
+BPM track from 81 % to 74 % false lock but made a 120 BPM track much worse (false lock 10 % to 79 %,
+phase median 8 to 130 ms), so it was not adopted and the 100 BPM track stays a known false lock.
+Tempi above 140 BPM are folded and not claimed: the corpus has no long clip of 150 to 180 BPM.
 
 ### The estimator per excerpt
 
