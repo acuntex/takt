@@ -25,6 +25,13 @@ pub struct Colors {
     pub on_light: Option<[u8; 3]>,
 }
 
+impl Colors {
+    /// No color at all: the server's way to say "nothing" between two songs.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Every field has a default and unknown keys are ignored, so a newer or older daemon still parses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
