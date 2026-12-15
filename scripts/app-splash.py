@@ -78,4 +78,5 @@ def main():
     write_png(target, width, height, rgb)
 
 
-main()
+if __name__ == "__main__":
+    main()

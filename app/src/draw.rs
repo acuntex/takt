@@ -114,21 +114,19 @@ void main() {
 }";
 
 /// The field stretched over the frame: the field as it is (its texels are the blocks of the
-/// dither), a fresh noise of `shade.y` levels at every pixel of the frame from the other two
-/// channels of the noise texture, and the room's alpha (`shade.x`). The field is stored upside
-/// down (a texture drawn into starts at the bottom), hence the flip. The precision is high where
-/// there is one: the noise lookup's coordinate runs to 30 and a half-float one would repeat texels.
+/// dither, which is all in the field: noise added here to a value already rounded could not
+/// dither it) and the room's alpha (`shade`). The field is stored upside down (a texture drawn
+/// into starts at the bottom), hence the flip. The precision is high where there is one, so that
+/// the coordinate meets its texel exactly.
 const COMPOSE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 varying vec2 v;
-uniform sampler2D image; uniform sampler2D noise; uniform vec2 shade;
+uniform sampler2D image; uniform float shade;
 void main() {
-  vec3 c = texture2D(image, vec2(v.x, 1.0 - v.y)).rgb;
-  vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
-  gl_FragColor = vec4(c + (n.b + n.a - 1.0) * shade.y / 255.0, shade.x);
+  gl_FragColor = vec4(texture2D(image, vec2(v.x, 1.0 - v.y)).rgb, shade);
 }";
 
 /// A rectangle in screen pixels, from the top left.
@@ -312,11 +310,12 @@ impl Renderer {
                 id: compose_program,
                 shade: (gl.glGetUniformLocation)(compose_program, c"shade".as_ptr()),
             };
-            // Both programs read the noise from texture unit 1, bound below.
-            for id in [room_program, compose_program] {
-                (gl.glUseProgram)(id);
-                (gl.glUniform1i)((gl.glGetUniformLocation)(id, c"noise".as_ptr()), 1);
-            }
+            // The room reads the noise from texture unit 1, bound below.
+            (gl.glUseProgram)(room_program);
+            (gl.glUniform1i)(
+                (gl.glGetUniformLocation)(room_program, c"noise".as_ptr()),
+                1,
+            );
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
             (gl.glEnableVertexAttribArray)(0);
@@ -359,7 +358,10 @@ impl Renderer {
             (gl.glBindTexture)(GL_TEXTURE_2D, noise.id);
             (gl.glActiveTexture)(GL_TEXTURE0);
         }
-        let (field_width, field_height) = crate::field::Size::read().of(WIDTH, HEIGHT);
+        let dither = crate::dither::Mode::read();
+        let (field_width, field_height) = dither
+            .field_size(crate::field::Size::read())
+            .of(WIDTH, HEIGHT);
         let field = Field::new(&gl, field_width, field_height)?;
         Ok(Self {
             gl,
@@ -374,7 +376,7 @@ impl Renderer {
             field_key: std::cell::Cell::new(None),
             _noise: noise,
             tilt,
-            dither: crate::dither::Mode::read(),
+            dither,
             layers: crate::layers::Layers::read(),
             white,
             block: std::cell::Cell::new(None),
@@ -527,7 +529,7 @@ impl Renderer {
         unsafe {
             (self.gl.glUseProgram)(self.compose.id);
             (self.gl.glBindTexture)(GL_TEXTURE_2D, self.field.texture.id);
-            (self.gl.glUniform2f)(self.compose.shade, alpha, self.dither.quad_levels());
+            (self.gl.glUniform1f)(self.compose.shade, alpha);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);

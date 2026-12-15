@@ -9,9 +9,11 @@ const FLOOR_LEVELS: f32 = 16.0;
 #[cfg(test)]
 const KNEE_LEVELS: f32 = 8.0;
 
-/// How the room's noise is laid: the default is 2x2 blocks (a texel of the room's field) at plus or
-/// minus 1.5 levels, which the TV's own filters spare more than single pixels. The switch file or variable `TAKT_DITHER`
-/// (`pixel`, `off`) picks the others, for looking at them side by side.
+/// How the room's noise is laid, always in the field before it rounds to 8 bits: the default is
+/// 2x2 blocks (a texel of the room's half field) at plus or minus 1.5 levels, which the TV's own
+/// filters spare more than single pixels. The switch file or variable `TAKT_DITHER` (`pixel`,
+/// `off`) picks the others, for looking at them side by side: `pixel` is plus or minus 1 level at
+/// every pixel of the frame, for which the field is worked out at the frame's own size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Block,
@@ -37,21 +39,22 @@ impl Mode {
         text.map_or(Mode::Block, |t| Mode::parse(&t))
     }
 
-    /// The noise the room's field carries, in levels (a texel of the field is a 2x2 block of the
-    /// frame): plus or minus this much, triangular.
+    /// The noise the room's field carries at each of its texels, in levels: plus or minus this
+    /// much, triangular.
     pub fn field_levels(self) -> f32 {
         match self {
             Mode::Block => 1.5,
-            Mode::Pixel | Mode::Off => 0.0,
+            Mode::Pixel => 1.0,
+            Mode::Off => 0.0,
         }
     }
 
-    /// The fresh noise the frame's quad adds at every pixel, in levels.
-    pub fn quad_levels(self) -> f32 {
+    /// The size of the field: the whole frame for the pixel mode (a texel of noise per pixel),
+    /// `asked` for the others.
+    pub fn field_size(self, asked: crate::field::Size) -> crate::field::Size {
         match self {
-            Mode::Block => 0.5,
-            Mode::Pixel => 1.0,
-            Mode::Off => 0.0,
+            Mode::Pixel => crate::field::Size::Full,
+            Mode::Block | Mode::Off => asked,
         }
     }
 }
@@ -93,20 +96,20 @@ mod tests {
         assert_eq!(Mode::parse("off"), Mode::Off);
         assert_eq!(Mode::parse("block"), Mode::Block);
         assert_eq!(Mode::parse("nonsense"), Mode::Block);
-        // The block is a texel of the field at 1.5 levels and a finer 0.5 on top; the pixel mode
-        // is the frame's own noise alone; off has none.
-        assert_eq!(
-            (Mode::Block.field_levels(), Mode::Block.quad_levels()),
-            (1.5, 0.5)
-        );
-        assert_eq!(
-            (Mode::Pixel.field_levels(), Mode::Pixel.quad_levels()),
-            (0.0, 1.0)
-        );
-        assert_eq!(
-            (Mode::Off.field_levels(), Mode::Off.quad_levels()),
-            (0.0, 0.0)
-        );
+        // All the noise is laid in the field, before it rounds: 1.5 levels per texel of the half
+        // field for the block, 1 level per pixel for the pixel mode, none for off.
+        assert_eq!(Mode::Block.field_levels(), 1.5);
+        assert_eq!(Mode::Pixel.field_levels(), 1.0);
+        assert_eq!(Mode::Off.field_levels(), 0.0);
+    }
+
+    #[test]
+    fn the_pixel_mode_takes_the_whole_frame_for_its_field() {
+        use crate::field::Size;
+        assert_eq!(Mode::Pixel.field_size(Size::Half), Size::Full);
+        assert_eq!(Mode::Pixel.field_size(Size::Quarter), Size::Full);
+        assert_eq!(Mode::Block.field_size(Size::Quarter), Size::Quarter);
+        assert_eq!(Mode::Off.field_size(Size::Half), Size::Half);
     }
 
     #[test]

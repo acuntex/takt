@@ -8,9 +8,11 @@ pub const NOISE_SIDE: usize = 64;
 
 /// How big the field is: the frame over two (the default), or over four where half did not reach
 /// the frame budget. `TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res` on the TV, where an app
-/// gets no environment) picks the quarter; anything else is the half.
+/// gets no environment) picks the quarter; anything else is the half. The whole frame is what the
+/// pixel dither takes (`dither::Mode::field_size`); no text names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Size {
+    Full,
     Half,
     Quarter,
 }
@@ -34,6 +36,7 @@ impl Size {
     /// The field's width and height in texels for a frame of `width` x `height`.
     pub fn of(self, width: u32, height: u32) -> (u32, u32) {
         let by = match self {
+            Size::Full => 1,
             Size::Half => 2,
             Size::Quarter => 4,
         };
@@ -43,7 +46,7 @@ impl Size {
 
 /// The noise texture's bytes: four independent uniform channels per texel from a fixed generator,
 /// so the same noise lays itself every start (the dither never moves). Two channels make the
-/// triangular noise of the field, the other two that of the frame's quad.
+/// triangular noise of the field; the other two are not read.
 pub fn noise_bytes() -> Vec<u8> {
     let mut state: u32 = 0x9E37_79B9;
     (0..NOISE_SIDE * NOISE_SIDE * 4)
@@ -73,6 +76,7 @@ mod tests {
         assert_eq!(Size::parse(""), Size::Half);
         assert_eq!(Size::parse("nonsense"), Size::Half);
         assert_eq!(Size::parse("480\n"), Size::Quarter);
+        assert_eq!(Size::Full.of(1920, 1080), (1920, 1080));
         assert_eq!(Size::Half.of(1920, 1080), (960, 540));
         assert_eq!(Size::Quarter.of(1920, 1080), (480, 270));
     }

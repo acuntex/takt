@@ -259,7 +259,48 @@ for a buffer, so the frame cost is in the GPU or the compositor and not in the a
 The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
 it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and
 stretched by one quad, and only when something it is made of changes (the picture, the look, the
-lights, the veil). The dither's blocks are the texels of that field, with a finer noise added at
-every pixel of the frame by the quad (`TAKT_DITHER`: `block`, the default, `pixel` or `off`).
-`TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res`) makes the field a quarter of the frame, the
-fallback if half does not keep the budget (`draw` p95 about 21 ms, 240 frames per 5 s or more).
+lights, the veil). The dither's blocks are the texels of that field; the quad adds no noise
+(`TAKT_DITHER`: `block`, the default, `pixel` or `off`, see below). `TAKT_ROOM_RES=480` (or the file
+`/tmp/takt-room-res`) makes the field a quarter of the frame, the fallback if half does not keep the
+budget (`draw` p95 about 21 ms, 240 frames per 5 s or more).
+
+## What the dither does to a gradient
+
+The room's noise is laid in its field, before the field rounds to 8 bits: noise added to a value
+that is already rounded blurs the edge of a step but cannot dither the gradient between two levels.
+`TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV) picks how:
+
+| Mode    | Noise (triangular)   | Field                                     |
+| ------- | -------------------- | ----------------------------------------- |
+| `block` | 1.5 levels per texel | half the frame, so a texel is a 2x2 block |
+| `pixel` | 1 level per pixel    | the whole frame, whatever `TAKT_ROOM_RES` |
+| `off`   | none                 | half the frame                            |
+
+`pixel` is for comparison only: its field has four times the texels of the default.
+
+A host with GL measures the modes on the gradient test (a dark ramp through the room's pass over the
+top half of the frame). The app needs a daemon to reach its screen; the fake one will do:
+
+```sh
+(cd app && cargo build --release --locked)
+node scripts/app-fake-daemon.js empty 39511 &
+for mode in off pixel block; do
+  TAKT_DAEMON=127.0.0.1:39511 TAKT_GRADIENT_TEST=1 TAKT_DITHER=$mode \
+    TAKT_SHOT=/path/$mode.png ./app/target/release/takt-app
+done
+python3 scripts/dither-ramp.py /path/off.png /path/pixel.png /path/block.png
+```
+
+`scripts/dither-ramp.py` prints, per shot, the RMS distance in levels between the mean of every
+column of the dithered half and the ideal ramp (the strip as the GPU stretches it, then the floor).
+The ideal is worked out in the script from the same formulas as the shader, so a mode whose noise
+does not match its constants in `app/src/dither.rs` shows here. Measured on a desktop GPU:
+
+| Mode    | All channels |
+| ------- | ------------ |
+| `off`   | 0.269        |
+| `pixel` | 0.054        |
+| `block` | 0.073        |
+
+Rounding alone is about 0.29 (a uniform error of one level); a mode near that value does not dither.
+Before the noise moved into the field, `pixel` measured 0.275.
