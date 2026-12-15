@@ -1,8 +1,8 @@
 # Takt
 
 Takt is a native Music Assistant client for LG webOS 4 TVs: a Rust daemon (Noise-encrypted Sendspin,
-GStreamer, PulseAudio) plus a dependency-free ES5 TV UI served by the daemon. What is deployed and
-what comes next: `.work/HANDOFF.md` - local, git-ignored scratch. Keep it current.
+GStreamer, PulseAudio) plus a native TV screen (SDL2, GLES2). What is deployed and what comes next:
+`.work/HANDOFF.md` - local, git-ignored scratch. Keep it current.
 
 This file is for agents and contributors working in this repository.
 
@@ -10,17 +10,16 @@ Language: everything in the repository, issues, pull requests and commits is Eng
 
 ## Layout
 
-| Path            | Contents                                                                                    |
-| --------------- | ------------------------------------------------------------------------------------------- |
-| `daemon/`       | Crate `takt`: protocol, sink, Luna bridge, HTTP API, SSE                                    |
-| `daemon/tests/` | Hermetic integration suites; `fixtures/fake-gst.sh`/`fake-pacat.sh`                         |
-| `app/`          | Crate `takt-app`: native TV screen (SDL2, GLES2), not packaged yet                          |
-| `web/`          | TV UI (ES5, no build step), `include_str!`-embedded into the binary                         |
-| `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                                                 |
-| `scripts/`      | Host harnesses: TV SSH, CDP, MA CLI, headless UI test, `scripts/viz/` (docs/viz-harness.md) |
-| `.claude/`      | Agent settings, skills, the reviewer agent and small hooks                                  |
-| `tests/hooks/`  | Tests of the hooks and the commit message check                                             |
-| `opencode.json` | Deny and ask rules for OpenCode, which reads this file too                                  |
+| Path            | Contents                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| `daemon/`       | Crate `takt`: protocol, sink, Luna bridge, HTTP API, SSE                                      |
+| `daemon/tests/` | Hermetic integration suites; `fixtures/fake-gst.sh`/`fake-pacat.sh`                           |
+| `app/`          | Crate `takt-app`: native TV screen (SDL2, GLES2), packaged in the IPK                         |
+| `packaging/`    | IPK build, appinfo, LS2 files, init.d entry                                                   |
+| `scripts/`      | Host harnesses: TV SSH, MA CLI, fake daemon for the app, `scripts/viz/` (docs/viz-harness.md) |
+| `.claude/`      | Agent settings, skills, the reviewer agent and small hooks                                    |
+| `tests/hooks/`  | Tests of the hooks and the commit message check                                               |
+| `opencode.json` | Deny and ask rules for OpenCode, which reads this file too                                    |
 
 Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant one before the work.
 
@@ -28,14 +27,11 @@ Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant on
 
 ```sh
 # local checks (same order as the skill verify); everything here is TV-free
-node --check web/app.js && node --check web/visual.js && node --check web/progress.js
-node scripts/test-visual.js && node scripts/test-progress.js
 node scripts/test-viz-analysis.js && node scripts/test-viz-calibrate.js   # the viz harness, docs/viz-harness.md
 node scripts/version-check.js          # appinfo.json, both Cargo.toml and Cargo.lock, setup.sh, ls2 manifest
 node scripts/skills-check.js            # validates the skill frontmatter
 pnpm exec prettier --check .            # pinned prettier 3.9.10
 (for t in tests/hooks/*.sh; do bash "$t" || exit 1; done) # hook tests
-node scripts/tv/ui-test.js              # headless Chrome; needs google-chrome + Node 22
 
 (cd daemon && cargo fmt --check && cargo test --locked && cargo clippy --all-targets --all-features --locked -- -D warnings)
 (cd app && cargo fmt --check && cargo test --locked && cargo clippy --all-targets --all-features --locked -- -D warnings)
@@ -75,24 +71,19 @@ publishes.
 
 ## Hard constraints
 
-- **ES5 / Chromium 53.** No modules, classes, optional chaining or modern CSS. Icons are inline SVG.
-  Verify with `node --check`. See `.claude/skills/webos-chromium53-ui`.
 - **Encrypted Sendspin only** (Noise `KKpsk2`, Sentinel guest). No plaintext fallback.
 - **Keep `/media/internal/takt.json`.** A new keypair means MA sees a new player and needs a manual
   re-approval.
 - **Volume:** the TV's job. The daemon never writes the TV volume, sets its own sink to 100 % at
   stream start and tells MA a fixed 100; mute works both ways. Details in
   `.claude/skills/sendspin-player-runtime`.
-- **Performance:** animate only `transform`/`opacity`; no masks or transitions on large layers.
-  Measure with `node scripts/tv/fps.js 4` before and after a UI change.
+- **Performance:** check the frame time on the device before and after a change to the scene or the
+  shaders (`scripts/tv/layer-costs.sh`, docs/viz-harness.md).
 
 ## Things that bite
 
-- Assets are `include_str!`-embedded: after any `web/` change, rebuild the binary. Also bump every
-  `?v=` query in `web/index.html` and `packaging/app-index.html` so the launcher wrapper navigates
-  to a fresh URL.
-- The daemon serves the UI on `0.0.0.0:3927`; the TV app loads `http://127.0.0.1:3927/`. CDP debug
-  port is `9998`, the daemon log is `/tmp/takt.log`.
+- The daemon serves its HTTP API and the SSE stream on `0.0.0.0:3927`; the native app reads them
+  from `http://127.0.0.1:3927/`. The daemon log is `/tmp/takt.log`.
 - Writing endpoints (`/api/transport`, `/api/config`) need the 4-digit boot PIN, and `/api/pin`
   answers **loopback only**. From the host you must read the PIN off the TV screen.
 - The daemon owns the leave rule: a held Lua foreground subscription pauses on a departure, with a 5

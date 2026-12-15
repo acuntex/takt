@@ -112,6 +112,6 @@ and [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/), and spe
 
 The stage typeface is [Anton](https://fonts.google.com/specimen/Anton), Copyright 2020 The Anton
 Project Authors, used under the SIL Open Font License 1.1; the licence ships in
-[`web/fonts/OFL.txt`](web/fonts/OFL.txt).
+[`app/assets/OFL.txt`](app/assets/OFL.txt).
 
 MIT, see [`LICENSE`](LICENSE).
