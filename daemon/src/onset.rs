@@ -260,9 +260,9 @@ fn mono_sample(frame: &[u8; 4]) -> f32 {
     (left + right) / 65_536.0
 }
 
-/// Which pulse estimator the `Tap` runs: the beat tracker instead of the tempo estimator. Off until
-/// the tracker is measured on the TV (docs/viz-harness.md).
-const BEAT_TRACKER: bool = false;
+/// Which pulse estimator the `Tap` runs: the beat tracker instead of the tempo estimator (`false`
+/// brings that one back).
+const BEAT_TRACKER: bool = true;
 
 /// The one estimator the `Tap` feeds; both answer with the same `Estimate` and `Gate`.
 enum Pulse {
@@ -1090,8 +1090,16 @@ mod tests {
     }
 
     #[test]
-    fn the_tap_runs_the_tempo_estimator_by_default() {
-        assert!(matches!(Tap::new().tempo, Pulse::Tempo(_)));
+    fn the_tap_runs_the_beat_tracker_by_default() {
+        assert!(matches!(Tap::new().tempo, Pulse::Beat(_)));
+    }
+
+    #[test]
+    fn a_tap_can_still_run_the_tempo_estimator_and_keeps_it_over_a_reset() {
+        let mut tap = Tap::with_tracker(false);
+        assert!(matches!(tap.tempo, Pulse::Tempo(_)));
+        tap.reset();
+        assert!(matches!(tap.tempo, Pulse::Tempo(_)));
     }
 
     #[test]
