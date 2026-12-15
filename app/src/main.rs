@@ -342,7 +342,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut hidden = false;
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
     let mut hint = restart::Hint::new(Instant::now());
-    let mut luna = luna::Real;
+    let mut luna = luna::Real::new();
     let mut hint_art: Option<restart_draw::HintArt> = None;
     let mut hint_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     loop {

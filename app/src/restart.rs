@@ -336,6 +336,47 @@ mod tests {
     }
 
     #[test]
+    fn retries_need_a_silent_daemon_that_never_answered() {
+        let t0 = Instant::now();
+        // First seen at 13 s and already answering: one setup, not three.
+        let (mut hint, mut fake) = (Hint::new(t0), Fake::default());
+        hint.tick(secs(t0, 13), true, &mut fake);
+        assert_eq!(fake.execs(), 1);
+        // Answered once, link gone later: no retries either.
+        let (mut hint, mut fake) = (Hint::new(t0), Fake::default());
+        hint.tick(t0, true, &mut fake);
+        hint.tick(secs(t0, 6), false, &mut fake);
+        hint.tick(secs(t0, 13), false, &mut fake);
+        assert_eq!(fake.execs(), 1);
+    }
+
+    #[test]
+    fn a_hint_that_has_not_failed_shows_no_failure_note() {
+        let (t0, mut fake) = (Instant::now(), Fake::default());
+        let mut hint = shown(t0, &mut fake);
+        assert!(!hint.shown().failed && !hint.shown().pending);
+        // After a failed reboot and a retry the note is gone while the call runs, and back when
+        // it fails again.
+        hint.key(Key::Ok, secs(t0, 32), &mut fake);
+        fake.answer_last(Reply::Failed);
+        hint.tick(secs(t0, 33), false, &mut fake);
+        assert!(hint.shown().failed);
+        hint.key(Key::Ok, secs(t0, 34), &mut fake);
+        assert!(!hint.shown().failed);
+    }
+
+    #[test]
+    fn left_moves_the_focus_back_to_reboot_and_the_hint_takes_the_key() {
+        let (t0, mut fake) = (Instant::now(), Fake::default());
+        let mut hint = shown(t0, &mut fake);
+        let now = secs(t0, 32);
+        assert_eq!(hint.key(Key::Right, now, &mut fake), Taken::Yes);
+        assert_eq!(hint.shown().focus, Button::NotNow);
+        assert_eq!(hint.key(Key::Left, now, &mut fake), Taken::Yes);
+        assert_eq!(hint.shown().focus, Button::Reboot);
+    }
+
+    #[test]
     fn a_failed_spawn_changes_nothing() {
         let t0 = Instant::now();
         let mut fake = Fake {

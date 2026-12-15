@@ -1141,6 +1141,19 @@ mod tests {
         assert!(screen.view(now).revision > before);
     }
 
+    #[test]
+    fn the_daemon_has_answered_once_it_was_online_or_sent_a_status() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        assert!(!screen.answered(), "nothing yet");
+        screen.apply(Event::Online, now);
+        assert!(screen.answered(), "online alone is an answer");
+        screen.apply(Event::Offline, now);
+        assert!(!screen.answered(), "no status was ever kept");
+        feed(&mut screen, status("One", 0), now);
+        screen.apply(Event::Offline, now);
+        assert!(screen.answered(), "a kept status stays an answer");
+    }
+
     fn mode_at(screen: &Screen, now: Instant, secs: f32) -> &'static str {
         match screen.view(now + Duration::from_secs_f32(secs)).mode {
             Mode::Playing => "playing",

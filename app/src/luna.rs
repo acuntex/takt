@@ -46,11 +46,26 @@ pub fn parse(reply: &str) -> Reply {
 
 /// The real thing: `luna-send-pub -n 1 <uri> <payload>`, input held open, the first line of its
 /// output read on a thread.
-pub struct Real;
+pub struct Real {
+    program: String,
+}
+
+impl Real {
+    pub fn new() -> Self {
+        Self::running(SEND)
+    }
+
+    /// Runs `program` in place of `luna-send-pub`; the tests use a script.
+    fn running(program: &str) -> Self {
+        Real {
+            program: program.to_owned(),
+        }
+    }
+}
 
 impl Spawn for Real {
     fn spawn(&mut self, uri: &str, payload: &str) -> Option<Box<dyn Call>> {
-        let mut child = Command::new(SEND)
+        let mut child = Command::new(&self.program)
             .args(["-n", "1", uri, payload])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -128,5 +143,96 @@ mod tests {
     fn the_uris_name_the_homebrew_channel_service() {
         assert_eq!(EXEC_URI, "luna://org.webosbrew.hbchannel.service/exec");
         assert_eq!(REBOOT_URI, "luna://org.webosbrew.hbchannel.service/reboot");
+    }
+
+    /// A stand-in for `luna-send-pub`: a script in a temp directory.
+    fn script(name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("takt-luna-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("send.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Polls until the call answers, up to five seconds.
+    fn answer(call: &mut dyn Call) -> Option<Reply> {
+        for _ in 0..500 {
+            if let Some(reply) = call.poll() {
+                return Some(reply);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+
+    #[test]
+    fn a_started_call_is_polled_until_its_reply_is_in() {
+        let send = script(
+            "done",
+            "sleep 0.2; echo '{\"returnValue\":true}'; cat >/dev/null",
+        );
+        let mut call = Real::running(&send)
+            .spawn(EXEC_URI, "{}")
+            .expect("the script starts");
+        assert_eq!(call.poll(), None, "no reply yet: poll does not wait");
+        assert_eq!(answer(call.as_mut()), Some(Reply::Done));
+
+        let send = script("failed", "echo '{\"returnValue\":false}'; cat >/dev/null");
+        let mut call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        assert_eq!(answer(call.as_mut()), Some(Reply::Failed));
+    }
+
+    #[test]
+    fn the_call_gets_the_uri_and_the_payload() {
+        let send = script(
+            "args",
+            "[ \"$1 $2 $3 $4\" = \"-n 1 luna://x/y {}\" ] && echo '{\"returnValue\":true}'; cat >/dev/null",
+        );
+        let mut call = Real::running(&send).spawn("luna://x/y", "{}").unwrap();
+        assert_eq!(answer(call.as_mut()), Some(Reply::Done));
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_gives_no_call() {
+        assert!(Real::running("/nonexistent/luna-send-pub")
+            .spawn(EXEC_URI, "{}")
+            .is_none());
+    }
+
+    #[test]
+    fn a_program_that_leaves_without_a_reply_has_failed() {
+        let send = script("silent", "exit 0");
+        let mut call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        assert_eq!(answer(call.as_mut()), Some(Reply::Failed));
+    }
+
+    #[test]
+    fn dropping_a_call_ends_its_process() {
+        let pid_file = std::env::temp_dir().join(format!("takt-luna-pid-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let send = script(
+            "hang",
+            &format!("echo $$ > {}; sleep 30", pid_file.display()),
+        );
+        let call = Real::running(&send).spawn(EXEC_URI, "{}").unwrap();
+        let mut pid = None;
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(p) = text.trim().parse::<u32>() {
+                    pid = Some(p);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pid = pid.expect("the script wrote its pid");
+        assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+        drop(call);
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "the process is gone once the call is dropped"
+        );
     }
 }
