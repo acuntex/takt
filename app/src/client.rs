@@ -72,6 +72,15 @@ fn run(addr: &str, timing: Timing, tx: &Sender<Event>) {
     }
 }
 
+/// A whole event is lost on one unknown key: says so the first time only, so once per connection.
+fn report_unread_viz(logged: &mut bool, error: &impl std::fmt::Display, log: impl FnOnce(&str)) {
+    if !std::mem::replace(logged, true) {
+        log(&format!(
+            "a viz event was not understood and is dropped: {error}"
+        ));
+    }
+}
+
 /// One connection's worth of events. A new daemon may reuse an old revision number for another
 /// image, so every connection fetches the artwork afresh.
 fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bool>) -> Ended {
@@ -83,16 +92,22 @@ fn follow(addr: &str, timing: Timing, tx: &Sender<Event>, online: &mut Option<bo
     }
     let mut sse = Sse::new(reader);
     let mut fetched = None;
+    let mut viz_error_logged = false;
     loop {
         let Ok(Some(event)) = sse.next() else {
             return Ended::ConnectionLost;
         };
         match event.name.as_deref() {
             Some("viz") => {
-                if let Ok(batch) = viz::Batch::parse(&event.data, Instant::now()) {
-                    if tx.send(Event::Viz(Box::new(batch))).is_err() {
-                        return Ended::ReceiverGone;
+                match viz::Batch::parse(&event.data, Instant::now()) {
+                    Ok(batch) => {
+                        if tx.send(Event::Viz(Box::new(batch))).is_err() {
+                            return Ended::ReceiverGone;
+                        }
                     }
+                    Err(error) => report_unread_viz(&mut viz_error_logged, &error, |line| {
+                        eprintln!("[takt-app] {line}")
+                    }),
                 }
                 continue;
             }
@@ -216,6 +231,18 @@ mod tests {
             return true;
         }
         false
+    }
+
+    #[test]
+    fn a_viz_event_that_cannot_be_read_is_reported_once() {
+        let (mut logged, mut lines) = (false, Vec::new());
+        for error in ["no such key", "another"] {
+            report_unread_viz(&mut logged, &error, |line| lines.push(line.to_owned()));
+        }
+        assert_eq!(
+            lines,
+            ["a viz event was not understood and is dropped: no such key"]
+        );
     }
 
     #[test]
