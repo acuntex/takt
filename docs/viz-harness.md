@@ -304,3 +304,69 @@ does not match its constants in `app/src/dither.rs` shows here. Measured on a de
 
 Rounding alone is about 0.29 (a uniform error of one level); a mode near that value does not dither.
 Before the noise moved into the field, `pixel` measured 0.275.
+
+## What a panel may do to the dither
+
+The framebuffer is not what the eye gets: a TV works on the picture after the app, and a stage that
+rounds again can bring back the steps the dither removed. `scripts/viz/panel-model.py` passes the
+same gradient shots through four models of such a stage and prints the ripple that is left:
+
+```sh
+python3 scripts/viz/panel-model.py /path/off.png /path/pixel.png /path/block.png
+```
+
+| Stage     | Stands for                                                                |
+| --------- | ------------------------------------------------------------------------- |
+| `none`    | the shot as it is                                                         |
+| `limited` | a second rounding: full to limited range (16 to 235) and back             |
+| `smooth`  | a noise filter: the mean of a 9x9 box, which takes the grain, then rounds |
+| `quant4`  | fewer bits near black: rounded to steps of 4 levels (6 bits)              |
+
+The ripple is the distance in levels between the mean of every column of the dithered half and the
+ideal ramp, as a moving mean over 16 columns (a contour is wide, the grain is not), peak to peak,
+for the worst channel. Measured on a desktop GPU:
+
+| Mode    | `none` | `limited` | `smooth` | `quant4` |
+| ------- | ------ | --------- | -------- | -------- |
+| `off`   | 0.93   | 1.91      | 0.93     | 3.92     |
+| `pixel` | 0.09   | 0.90      | 0.77     | 2.34     |
+| `block` | 0.16   | 0.83      | 0.61     | 1.73     |
+
+The bar of a stage is its `off` value: what that stage leaves of a gradient with no dither at all. A
+mode near the `off` value of a column shows contours after that stage. The stages are models, not
+measurements of a TV; which one a panel resembles shows only on the panel.
+
+### What one panel did
+
+Seen once, on the maintainer's webOS 4 TV, from the seat. These are observations of one panel, not
+measurements, and nothing in the harness reproduces them:
+
+- The app's frame is not the cause: read back on the TV's GPU, the gradient test measures the same
+  as on the host, and the idle room is the host's picture in about 95 % of its pixels (the app's own
+  shot on each).
+- The panel shows 8 bits: the grey test strip without dither has the steps of the frame, and with
+  the dither it is nearly smooth.
+- The room's dark violet still shows contour lines, at rest and worse while the lights pulse with
+  the music, when the lines move. No picture mode or picture option of the TV changes that.
+- A ramp in the room's violet shows steps with the dither where the grey one does not. The likely
+  reason, not measured: the noise is the same for red, green and blue, so it is noise in brightness
+  only, and a stage that works on colour separately gets no dither there. The models above look at
+  one channel at a time and cannot show this.
+
+What was tried on the room, none of it in the code:
+
+| Change                                             | Seen on the panel                           |
+| -------------------------------------------------- | ------------------------------------------- |
+| Noise of 3 levels in blocks                        | weaker lines, grain too coarse              |
+| Noise per pixel (`pixel`)                          | no difference                               |
+| An ordered pattern in place of the random noise    | the lines came back                         |
+| A room picture of 960x540 in place of 480x270      | a little better                             |
+| A noise of its own per colour, standing            | clearly weaker at rest, more flicker played |
+| ... new noise every frame                          | smoother, but it flickers                   |
+| ... the same noise, its sign turned every frame    | better, and calm                            |
+| ... with the 960x540 picture and 3 levels of noise | weaker again, calm; the moving lines stay   |
+| ... with 5 levels                                  | as with 3                                   |
+
+The best of these weakens the contours and does not remove them. By the code, the room rounds to 8
+bits twice: its picture, then its field, and the dither is built for the second. That a TV rounds a
+third time after the frame is assumed from what the panel showed.
