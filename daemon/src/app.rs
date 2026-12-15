@@ -19,7 +19,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use syncspin_client::{
     next_backoff, ArtworkChannel, ArtworkImage, ArtworkSource, AudioMode, Client, ClientConfig,
-    ColorScheme, ControlHandle, DeviceInfo, Event, EventStream, ImageFormat, StreamEndReason,
+    ColorScheme, ControlHandle, DeviceInfo, Event, EventStream, Identity, ImageFormat,
+    StreamEndReason,
 };
 use tokio::sync::mpsc;
 
@@ -42,11 +43,18 @@ const DISCONNECT_ERROR_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Startup lead this host needs from the server.
 ///
-/// The client keeps the reported lead at least its own pre-port delay (200 ms) but does not add
+/// The client keeps the reported lead at least the sink's pre-port delay (700 ms) but does not add
 /// the two, so this number has to cover both: spawning `gst-launch` and `pacat` and priming the
-/// decoder (measured at 100-300 ms on the TV) plus the 200 ms the frame spends before the port.
+/// decoder (measured at 100-300 ms on the TV) plus the time the frame spends before the port.
 /// A server that honours it waits this long before the first frame is due.
 const REQUIRED_LEAD_TIME_MS: u32 = 900;
+
+/// The buffer the client reports as `min_buffer_ms`, pinned.
+///
+/// A live source (Spotify Connect, radio) is sent only this far ahead, and the client drops a frame
+/// that arrives less than the sink's pre-port delay before its play time, so it has to exceed
+/// [`crate::sink::gst::PRE_PORT_DELAY_MS`] with room for jitter. 200 ms over it; the same as the lead above.
+const MIN_BUFFER_MS: u32 = 900;
 
 /// Edge length of each artwork channel (album and artist), in pixels.
 ///
@@ -812,30 +820,8 @@ impl App {
             let (sink, handle) =
                 GstSink::start(self.visual.clone(), Arc::clone(&self.output_delay))?;
             self.sink = Some(handle);
-            let mut client_config =
-                ClientConfig::new(server, self.config.player_name.clone(), identity);
-            client_config.device_info = Some(device_info());
-            // The decoder pipeline forwards encoded FLAC frames unchanged.
-            client_config.audio_mode = AudioMode::Passthrough;
-            client_config.volume = MA_VOLUME;
-            client_config.muted = muted;
-            // gst-launch and pacat have to spawn before the first sample can play. Measured on
-            // the TV at 100-300 ms; the extra margin is what removes the two underruns per
-            // stream the fixed 250 ms default produced.
-            client_config.required_lead_time_ms = REQUIRED_LEAD_TIME_MS;
-            client_config.max_backoff = MAX_BACKOFF;
-            // This host can change the delay after its audio port and stores it, so it advertises
-            // `set_output_delay`: a server that knows the receiver's chain can correct the group's
-            // alignment without anyone walking to the TV. The sink still owns the value.
-            client_config.output_delay_control = true;
-            // These two lines advertise the artwork role: a non-empty channel list, an album and
-            // an artist image at the card size. The enabled `color` feature advertises the colour
-            // role, and that role has no configuration.
-            client_config.artwork_channels = artwork_channels();
-            client_config.max_artwork_bytes = MAX_ARTWORK_BYTES;
-            // Beats and loudness, dated by the server, for the native screen's reactivity. A
-            // server without the role simply never sends them.
-            client_config = client_config.with_visualizer(crate::viz::request());
+            let client_config =
+                client_config(server, self.config.player_name.clone(), identity, muted);
 
             let (client, mut events) = match Client::connect(client_config, Box::new(sink)).await {
                 Ok(connection) => connection,
@@ -1178,6 +1164,43 @@ impl StreamFormat {
     }
 }
 
+/// The client configuration of one connection: what this player announces to the server.
+fn client_config(
+    server: String,
+    player_name: String,
+    identity: Identity,
+    muted: bool,
+) -> ClientConfig {
+    let mut client_config = ClientConfig::new(server, player_name, identity);
+    client_config.device_info = Some(device_info());
+    // The decoder pipeline forwards encoded FLAC frames unchanged.
+    client_config.audio_mode = AudioMode::Passthrough;
+    client_config.volume = MA_VOLUME;
+    client_config.muted = muted;
+    // gst-launch and pacat have to spawn before the first sample can play. Measured on
+    // the TV at 100-300 ms; the extra margin is what removes the two underruns per
+    // stream the fixed 250 ms default produced.
+    client_config.required_lead_time_ms = REQUIRED_LEAD_TIME_MS;
+    // A live source is sent only as far ahead as this, and a frame has to arrive one pre-port
+    // delay before its play time: left to the client's estimator it settles at tens of
+    // milliseconds on a LAN and every frame of a live source is dropped as late.
+    client_config.min_buffer_ms = Some(MIN_BUFFER_MS);
+    client_config.max_backoff = MAX_BACKOFF;
+    // This host can change the delay after its audio port and stores it, so it advertises
+    // `set_output_delay`: a server that knows the receiver's chain can correct the group's
+    // alignment without anyone walking to the TV. The sink still owns the value.
+    client_config.output_delay_control = true;
+    // These two lines advertise the artwork role: a non-empty channel list, an album and
+    // an artist image at the card size. The enabled `color` feature advertises the colour
+    // role, and that role has no configuration.
+    client_config.artwork_channels = artwork_channels();
+    client_config.max_artwork_bytes = MAX_ARTWORK_BYTES;
+    // Beats and loudness, dated by the server, for the native screen's reactivity. A
+    // server without the role simply never sends them.
+    client_config = client_config.with_visualizer(crate::viz::request());
+    client_config
+}
+
 /// Wall-clock milliseconds since the Unix epoch, for correlating daemon log lines with MA and
 /// `pactl` observation on the TV.
 fn unix_millis() -> u128 {
@@ -1222,6 +1245,25 @@ fn artwork_line(channel: u8, image: Option<&ArtworkImage>) -> String {
 mod tests {
     use super::*;
     use syncspin_client::NORMAL_PLAYBACK_SPEED;
+
+    #[test]
+    fn the_client_asks_for_a_buffer_that_covers_the_sink_pre_port_delay() {
+        let config = client_config(
+            "ma.test:8927".to_string(),
+            "Test TV".to_string(),
+            Identity::generate(),
+            false,
+        );
+        // A live source is sent only as far ahead as this value; a frame has to arrive one
+        // pre-port delay before its play time, so a derived value of tens of milliseconds
+        // drops every frame of it.
+        let min_buffer = config
+            .min_buffer_ms
+            .expect("the buffer is pinned, not derived");
+        assert_eq!(min_buffer, 900);
+        assert!(min_buffer >= crate::sink::gst::PRE_PORT_DELAY_MS + 100);
+        assert!(config.required_lead_time_ms >= min_buffer);
+    }
 
     #[test]
     fn the_stream_start_line_names_the_announced_format() {
