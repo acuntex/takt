@@ -141,6 +141,12 @@ pub struct Rect {
 }
 
 /// Four corners of a triangle strip: clip position, then texture coordinate.
+/// A width split into its whole pixels and the share of the next one it covers.
+pub fn edge(width: f32) -> (f32, f32) {
+    let whole = width.max(0.0).floor();
+    (whole, width.max(0.0) - whole)
+}
+
 pub fn vertices(r: Rect) -> [f32; 16] {
     let x = |px: f32| px / (WIDTH as f32 / 2.0) - 1.0;
     let y = |px: f32| 1.0 - px / (HEIGHT as f32 / 2.0);
@@ -614,6 +620,24 @@ impl Renderer {
         self.draw(&self.white, rect, color);
     }
 
+    /// Fills `rect` whose right edge may lie between two pixels: the last pixel column gets the
+    /// share of it the edge covers, so a fill growing by 0.15 px a frame moves smoothly.
+    pub fn fill_to(&self, rect: Rect, color: [f32; 4]) {
+        let (whole, coverage) = edge(rect.w);
+        if whole > 0.0 {
+            self.fill(Rect { w: whole, ..rect }, color);
+        }
+        if coverage > 0.0 {
+            let [r, g, b, a] = color;
+            let column = Rect {
+                x: rect.x + whole,
+                w: 1.0,
+                ..rect
+            };
+            self.fill(column, [r, g, b, a * coverage]);
+        }
+    }
+
     /// Reads back the frame drawn so far; call it before the swap.
     pub fn read_frame(&self) -> Rgba {
         let mut frame = Rgba {
@@ -882,6 +906,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_edge_between_pixels_covers_the_share_of_the_last_one() {
+        assert_eq!(edge(10.0), (10.0, 0.0));
+        let (whole, coverage) = edge(10.15);
+        assert_eq!(whole, 10.0);
+        assert!((coverage - 0.15).abs() < 1e-4);
+        assert_eq!(edge(-3.0), (0.0, 0.0));
+        // Two widths 0.15 px apart differ in coverage: the line moves although no pixel does.
+        assert!(edge(10.30).1 > edge(10.15).1);
+    }
 
     fn look() -> RoomLook {
         RoomLook {

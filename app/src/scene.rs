@@ -428,7 +428,7 @@ impl Scene {
                     rect: cover_rect,
                 });
             }
-            Cover::Sleeve => scene.sleeve(renderer, fonts, view, cover_rect)?,
+            Cover::Sleeve => scene.sleeve(renderer, view, cover_rect),
         }
 
         let margin = HALO_MARGIN;
@@ -449,14 +449,8 @@ impl Scene {
         Ok(scene)
     }
 
-    /// The drawn sleeve: gradient, the artist's initials, a play triangle and a note.
-    fn sleeve(
-        &mut self,
-        renderer: &Renderer,
-        fonts: &Fonts,
-        view: &View,
-        rect: Rect,
-    ) -> Result<(), String> {
+    /// The sleeve: a palette-tinted gradient and a play triangle, no text.
+    fn sleeve(&mut self, renderer: &Renderer, view: &View, rect: Rect) {
         let p = &view.palette;
         let mut base = art::sleeve(COVER as u32, mix(p.pri, [0, 0, 0], 0.35), p.bg);
         art::round_corners(&mut base, 10.0);
@@ -464,25 +458,16 @@ impl Scene {
             texture: renderer.upload(&base),
             rect,
         });
-        let at = |x: f32, y: f32, texture: Texture| Part {
-            rect: Rect {
-                x: rect.x + x,
-                y: rect.y + y,
-                w: texture.width as f32,
-                h: texture.height as f32,
-            },
-            texture,
-        };
-        let initials = art::initials(&view.artist);
-        if let Some(image) = fonts.line(Face::Display, 330, &initials, rgba(p.text))? {
-            self.cover.push(at(34.0, 20.0, renderer.upload(&image)));
-        }
         let triangle = renderer.upload(&art::triangle(48, 86, p.acc));
-        self.cover.push(at(452.0, 470.0, triangle));
-        if let Some(image) = fonts.line(Face::Sans, 28, "No artwork", [182, 172, 163, 255])? {
-            self.cover.push(at(44.0, 512.0, renderer.upload(&image)));
-        }
-        Ok(())
+        self.cover.push(Part {
+            rect: Rect {
+                x: rect.x + 452.0,
+                y: rect.y + 470.0,
+                w: triangle.width as f32,
+                h: triangle.height as f32,
+            },
+            texture: triangle,
+        });
     }
 
     /// State line, title, artist and album, stacked upward from the bottom of the column.
@@ -909,7 +894,7 @@ impl Scene {
     }
 
     /// The progress line, the one thing that moves between rebuilds.
-    pub fn progress(&self, renderer: &Renderer, progress: f32, alpha: f32) {
+    pub fn progress(&self, renderer: &Renderer, progress: f32, (alpha, fill): (f32, f32)) {
         if !renderer.layer(Layer::Progress) {
             return;
         }
@@ -922,7 +907,7 @@ impl Scene {
             w: PROGRESS.w * progress.clamp(0.0, 1.0),
             ..PROGRESS
         };
-        renderer.fill(done, [r, g, b, alpha]);
+        renderer.fill_to(done, [r, g, b, alpha * fill]);
     }
 }
 
@@ -935,6 +920,8 @@ struct Leaving {
     from: motion::Exit,
     /// When it had appeared, for the dots of an empty screen that go on pulsing while it fades.
     born: Instant,
+    /// The id of its cover: the same as the entering one means the picture stays where it is.
+    cover_id: u64,
 }
 
 impl Leaving {
@@ -974,6 +961,12 @@ struct Entry {
     scene: Scene,
     since: Instant,
     kind: Kind,
+    /// The cover is the same picture the leaving scene had (the new track's art is still awaited):
+    /// it stays where it is while the text slides.
+    held_cover: bool,
+    /// The scene this one replaced in place when the art came during the slide, and when: its
+    /// cover and room fade out over [`motion::ART_FADE_MS`].
+    prev: Option<(Scene, Instant)>,
 }
 
 /// Whether the state word crossfades: the same track, a cut, and a different word.
@@ -1047,7 +1040,13 @@ impl Stage {
     fn change(&mut self, revision: u64, id: Shown, scene: Scene, now: Instant) {
         if let Some(entry) = &mut self.shown {
             if motion::joins(entry.id, id, entry.kind, Self::elapsed(entry, now)) {
-                (entry.revision, entry.id, entry.scene) = (revision, id, scene);
+                let swapped = entry.id.cover_id != id.cover_id;
+                let before = std::mem::replace(&mut entry.scene, scene);
+                if swapped {
+                    // The art came during the slide: the picture crossfades instead of popping.
+                    entry.prev = Some((before, now));
+                }
+                (entry.revision, entry.id) = (revision, id);
                 return;
             }
         }
@@ -1093,6 +1092,7 @@ impl Stage {
                         kind,
                         from,
                         born: old.since,
+                        cover_id: old.id.cover_id,
                     });
                     let extra = self.leaving.len().saturating_sub(MAX_LEAVING);
                     self.leaving.drain(..extra);
@@ -1104,17 +1104,27 @@ impl Stage {
                         kind,
                         from: motion::Exit::REST,
                         born: old.since,
+                        cover_id: old.id.cover_id,
                     }];
                 }
             }
         }
+        let held_cover = kind == Kind::Slide
+            && !self.leaving.is_empty()
+            && self.leaving.iter().all(|l| l.cover_id == id.cover_id);
         self.shown = Some(Entry {
             revision,
             id,
             scene,
             since: now,
             kind,
+            held_cover,
+            prev: None,
         });
+    }
+
+    fn since(at: Instant, now: Instant) -> f32 {
+        now.saturating_duration_since(at).as_secs_f32() * 1000.0
     }
 
     fn elapsed(entry: &Entry, now: Instant) -> f32 {
@@ -1133,6 +1143,15 @@ impl Stage {
             .map_or(Level::PLAYING, |e| e.scene.level());
         self.cover.set(now, aim.cover, 700.0, Curve::InOut);
         self.dim.set(now, aim.dim, 1400.0, Curve::InOut);
+        if let Some(entry) = &mut self.shown {
+            if entry
+                .prev
+                .as_ref()
+                .is_some_and(|(_, at)| motion::art_fade(Self::since(*at, now)) >= 1.0)
+            {
+                entry.prev = None;
+            }
+        }
         if let Some(entry) = &self.shown {
             if Self::elapsed(entry, now) >= motion::DONE_MS {
                 self.leaving.clear();
@@ -1174,12 +1193,46 @@ impl Stage {
         self.shown.as_ref().map(|e| e.since)
     }
 
-    /// `line` is how visible the thin progress line is: the dock has its own bar.
+    /// What the steady screen draws over the cover and the text and the transitions used to leave
+    /// out until they ended (so it popped in): the sheen, the status figure, the idle figure and the
+    /// caption of the entering scene, at the strength of its cover and its first text line.
+    fn extras(
+        &self,
+        renderer: &Renderer,
+        scene: &Scene,
+        (cover, text): (Pose, f32),
+        (level, block): (Level, Option<Block>),
+        react: &Reaction,
+        ms: f32,
+    ) {
+        scene.sheen(
+            renderer,
+            cover,
+            level,
+            0.0,
+            crate::stage::sheen(react.treble, react.gate, react.lively) * react.on,
+        );
+        if !self.hold_figure {
+            let kept = renderer.text();
+            renderer.set_text(kept * text);
+            scene.status_figure(renderer, react);
+            renderer.set_text(kept);
+        }
+        scene.idle_figure(renderer, react);
+        scene.caption(
+            renderer,
+            block,
+            motion::caption_alpha(ms) * renderer.idle_figure(),
+        );
+    }
+
+    /// `line` is how visible the thin progress line is (the dock has its own bar) and `fill` how
+    /// visible its fill is (a change of track fades it).
     pub fn draw(
         &self,
         renderer: &Renderer,
         progress: f32,
-        line: f32,
+        (line, fill): (f32, f32),
         now: Instant,
         block: Option<Block>,
         react: &Reaction,
@@ -1209,23 +1262,77 @@ impl Stage {
                         old.scene.lights(react, block),
                     );
                 }
-                scene.room(
-                    renderer,
-                    motion::room_alpha(ms),
-                    false,
-                    level,
-                    block,
-                    lights,
-                );
-                renderer.set_block(block);
-                for old in leaving {
-                    old.scene.cover(renderer, old.cover(now), level);
+                // The art that came during the slide crossfades over the picture it replaces.
+                let art = entry
+                    .prev
+                    .as_ref()
+                    .map(|(prev, at)| (prev, motion::art_fade(Self::since(*at, now))));
+                let room = motion::room_alpha(ms);
+                match art {
+                    Some((prev, f)) => {
+                        prev.room(
+                            renderer,
+                            room * (1.0 - f),
+                            false,
+                            level,
+                            block,
+                            prev.lights(react, block),
+                        );
+                        scene.room(renderer, room * f, false, level, block, lights);
+                    }
+                    None => scene.room(renderer, room, false, level, block, lights),
                 }
-                scene.cover(renderer, motion::cover_in(ms), level);
+                renderer.set_block(block);
+                // While the screen idles the cover crossfades in place: no slide, no scale.
+                let calm = renderer.idle_figure() > 0.0;
+                let idle = motion::idle_fade(ms);
+                if !entry.held_cover {
+                    for old in leaving {
+                        let pose = if calm {
+                            Pose {
+                                alpha: 1.0 - idle,
+                                ..Pose::REST
+                            }
+                        } else {
+                            old.cover(now)
+                        };
+                        old.scene.cover(renderer, pose, level);
+                    }
+                }
+                let pose = if entry.held_cover {
+                    Pose::REST
+                } else if calm {
+                    Pose {
+                        alpha: idle,
+                        ..Pose::REST
+                    }
+                } else {
+                    motion::cover_in(ms)
+                };
+                scene.ring(renderer, pose, level, 0.0, crate::stage::ring_now(react));
+                match art {
+                    Some((prev, f)) => {
+                        prev.cover(renderer, pose, level);
+                        let over = Pose {
+                            alpha: pose.alpha * f,
+                            ..pose
+                        };
+                        scene.cover(renderer, over, level);
+                    }
+                    None => scene.cover(renderer, pose, level),
+                }
                 for old in leaving {
                     old.scene.texts(renderer, &old.texts(now));
                 }
                 scene.texts(renderer, &[0, 1, 2, 3].map(|g| motion::text_in(g, ms)));
+                self.extras(
+                    renderer,
+                    scene,
+                    (pose, motion::text_in(0, ms).alpha),
+                    (level, block),
+                    react,
+                    ms,
+                );
             }
             (leaving @ [_, ..], Kind::Swap | Kind::EmptySwap) => {
                 if entry.kind == Kind::Swap {
@@ -1289,8 +1396,23 @@ impl Stage {
                 };
                 old.scene
                     .cover(renderer, fade(motion::cover_fade_out(ms)), level);
+                scene.ring(
+                    renderer,
+                    fade(motion::cover_fade_in(ms)),
+                    level,
+                    0.0,
+                    crate::stage::ring_now(react),
+                );
                 scene.cover(renderer, fade(motion::cover_fade_in(ms)), level);
                 scene.texts(renderer, &rest);
+                self.extras(
+                    renderer,
+                    scene,
+                    (fade(motion::cover_fade_in(ms)), 1.0),
+                    (level, block),
+                    react,
+                    ms,
+                );
             }
             _ => {
                 scene.room(renderer, 1.0, true, level, block, lights);
@@ -1342,7 +1464,7 @@ impl Stage {
             }
         }
         renderer.set_block(None);
-        scene.progress(renderer, progress, line);
+        scene.progress(renderer, progress, (line, fill));
         renderer.set_block(block);
         for old in &self.leaving {
             if let Some(fading) = old.fading(now) {
@@ -1390,6 +1512,8 @@ mod tests {
                 scene,
                 since: now,
                 kind: Kind::Cut,
+                held_cover: false,
+                prev: None,
             }),
             ..Stage::default()
         }

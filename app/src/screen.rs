@@ -46,6 +46,8 @@ pub struct View {
     pub album: String,
     /// 0 to 1.
     pub progress: f32,
+    /// How visible the progress fill is: a change of track fades it out and in.
+    pub fill: f32,
     pub palette: Palette,
     pub cover: Cover,
     /// Changes whenever the scene has to be rebuilt; progress is not part of it.
@@ -58,6 +60,8 @@ pub struct View {
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    /// Playback speed, 1 for normal.
+    pub speed: f64,
     /// The Music Assistant server and this player's name, for the empty screens; empty if unknown.
     pub server: String,
     pub player: String,
@@ -88,6 +92,10 @@ struct Key {
 /// A cover that came this shortly before a title change is taken for the new track's.
 const EARLY_COVER: Duration = Duration::from_millis(1500);
 
+/// How long the previous track's cover stays while the new track's art is awaited; after it the
+/// sleeve shows until the art comes.
+pub const ART_HOLD: Duration = Duration::from_millis(1500);
+
 pub struct Screen {
     online: bool,
     /// The beats and levels the daemon announced, waiting for their moment.
@@ -113,6 +121,9 @@ pub struct Screen {
     title_at: Instant,
     /// Bumped when the shown cover changes.
     cover_id: u64,
+    /// The previous track's cover, kept for [`ART_HOLD`] from the new title while its art is
+    /// awaited.
+    held: Option<Rc<Rgba>>,
     track: u64,
     key: Option<Key>,
     revision: u64,
@@ -145,6 +156,7 @@ impl Screen {
             title_at: Instant::now(),
             cover_id: 0,
             track: 0,
+            held: None,
             key: None,
             revision: 0,
             fault: false,
@@ -276,7 +288,15 @@ impl Screen {
                     Some(bound) if bound > 0 => bound - 1,
                     _ => self.latest,
                 };
-                self.set_image(None, None);
+                // The old cover stays (without a new id) until the new art comes or the hold ends.
+                if let Some(old) = self.image.take() {
+                    self.held = Some(old);
+                } else if !self.hold_on(now) {
+                    // The hold of an earlier track has ended (the sleeve showed): that cover
+                    // must not come back under this title.
+                    self.held = None;
+                }
+                self.bytes = None;
             }
         }
         if changed || self.status.is_none() {
@@ -339,11 +359,31 @@ impl Screen {
     }
 
     fn set_image(&mut self, bytes: Option<Vec<u8>>, image: Option<Rc<Rgba>>) {
+        // Steps of two: the odd number between is the sleeve that follows an ended hold.
         if self.image.is_some() || image.is_some() {
-            self.cover_id += 1;
+            self.cover_id += 2;
+        }
+        if image.is_some() {
+            self.held = None;
         }
         self.bytes = bytes;
         self.image = image;
+    }
+
+    /// Whether the previous track's cover is still shown while the new art is awaited.
+    fn hold_on(&self, now: Instant) -> bool {
+        self.image.is_none()
+            && self.held.is_some()
+            && now.saturating_duration_since(self.title_at) < ART_HOLD
+    }
+
+    /// The id of the cover shown: the held one keeps the old id, the sleeve after it has its own.
+    fn shown_cover_id(&self, now: Instant) -> u64 {
+        if self.image.is_none() && self.held.is_some() && !self.hold_on(now) {
+            self.cover_id + 1
+        } else {
+            self.cover_id
+        }
     }
 
     fn mode(&self, now: Instant) -> Mode {
@@ -418,7 +458,7 @@ impl Screen {
             artist,
             album,
             palette: self.palette,
-            cover: self.cover_id,
+            cover: self.shown_cover_id(now),
         }
     }
 
@@ -468,14 +508,16 @@ impl Screen {
             artist,
             album,
             progress: self.progress(now),
+            fill: 1.0,
             palette: self.palette,
-            cover: match &self.image {
-                Some(image) => Cover::Image(Rc::clone(image)),
-                None => Cover::Sleeve,
+            cover: match (&self.image, &self.held) {
+                (Some(image), _) => Cover::Image(Rc::clone(image)),
+                (None, Some(held)) if self.hold_on(now) => Cover::Image(Rc::clone(held)),
+                _ => Cover::Sleeve,
             },
             revision: self.revision,
             track: self.track,
-            cover_id: self.cover_id,
+            cover_id: self.shown_cover_id(now),
             position_ms: self.position(now).filter(|_| self.duration().is_some()),
             duration_ms: self.duration(),
             playing: self
@@ -483,6 +525,11 @@ impl Screen {
                 .as_ref()
                 .is_some_and(|s| s.state == State::Playing)
                 && self.lost_since.is_none(),
+            speed: self
+                .status
+                .as_ref()
+                .and_then(|s| s.playback_speed)
+                .map_or(1.0, |v| f64::from(v) / 1000.0),
         }
     }
 }
@@ -533,8 +580,92 @@ mod tests {
         );
     }
 
+    /// The previous track's cover must not be on the screen under a new title: either it was
+    /// replaced by the sleeve or it is only held for the art still to come.
     fn is_sleeve(screen: &Screen, now: Instant) -> bool {
-        matches!(screen.view(now).cover, Cover::Sleeve)
+        let view = screen.view(now);
+        screen.hold_on(now) || matches!(view.cover, Cover::Sleeve)
+    }
+
+    #[test]
+    fn the_old_cover_stays_while_the_new_art_is_awaited_and_the_sleeve_never_flashes() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let old = screen.view(now).cover_id;
+        let change = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), change);
+        for ms in [0, 200, 1_499] {
+            let at = change + Duration::from_millis(ms);
+            let view = screen.view(at);
+            assert!(screen.hold_on(at), "{ms} ms");
+            assert!(matches!(view.cover, Cover::Image(_)), "{ms} ms");
+            assert_eq!(
+                view.cover_id, old,
+                "no new cover id: the cover does not move"
+            );
+        }
+        // The art arrives 400 ms later: a new image with a new id, no longer held.
+        let late = change + Duration::from_millis(400);
+        artwork(&mut screen, 8, Some(png(20)), late);
+        let view = screen.view(late);
+        assert!(!screen.hold_on(late) && matches!(view.cover, Cover::Image(_)));
+        assert!(view.cover_id > old);
+    }
+
+    #[test]
+    fn without_art_after_the_hold_the_sleeve_shows_and_the_art_comes_over_it() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let change = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), change);
+        let held = screen.view(change).cover_id;
+        let at = change + ART_HOLD;
+        let view = screen.view(at);
+        assert!(matches!(view.cover, Cover::Sleeve) && !screen.hold_on(at));
+        assert_ne!(view.cover_id, held, "the sleeve is a change of cover");
+        let sleeve = view.cover_id;
+        artwork(
+            &mut screen,
+            8,
+            Some(png(20)),
+            at + Duration::from_millis(600),
+        );
+        let view = screen.view(at + Duration::from_millis(600));
+        assert!(matches!(view.cover, Cover::Image(_)));
+        assert!(view.cover_id > sleeve && view.cover_id > held);
+    }
+
+    #[test]
+    fn a_second_title_while_waiting_keeps_the_old_cover_and_restarts_the_hold() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let old = screen.view(now).cover_id;
+        let first = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("Two", 7))), first);
+        let second = first + Duration::from_millis(1_200);
+        screen.apply(Event::Status(Box::new(status("Three", 7))), second);
+        let view = screen.view(second + Duration::from_millis(1_000));
+        assert!(screen.hold_on(second + Duration::from_millis(1_000)) && view.cover_id == old);
+        // Art of the earlier title (revision 8 bound to nothing newer) does not count for it.
+        let view = screen.view(second + ART_HOLD);
+        assert!(matches!(view.cover, Cover::Sleeve));
+    }
+
+    #[test]
+    fn a_cover_held_for_an_earlier_track_does_not_come_back_after_the_sleeve() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("A", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let b = now + Duration::from_secs(200);
+        screen.apply(Event::Status(Box::new(status("B", 7))), b);
+        let c = b + ART_HOLD + Duration::from_millis(500);
+        assert!(matches!(screen.view(c).cover, Cover::Sleeve));
+        screen.apply(Event::Status(Box::new(status("C", 7))), c);
+        assert!(!screen.hold_on(c), "no hold: B's hold had ended");
+        assert!(matches!(screen.view(c).cover, Cover::Sleeve));
     }
 
     #[test]
@@ -1328,5 +1459,22 @@ mod tests {
         (screen.boundary, screen.image_rev) = (5, 3);
         artwork(&mut screen, 5, Some(vec![1]), now);
         assert_eq!(screen.image_rev, 3);
+    }
+
+    #[test]
+    fn the_sleeve_after_a_held_cover_has_the_next_id_and_the_speed_is_a_factor() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let change = now + Duration::from_secs(200);
+        let next = Status {
+            playback_speed: Some(1500),
+            ..status("Two", 7)
+        };
+        screen.apply(Event::Status(Box::new(next)), change);
+        let held = screen.view(change);
+        assert_eq!(held.speed, 1.5);
+        let sleeve = screen.view(change + ART_HOLD + Duration::from_millis(1));
+        assert_eq!(sleeve.cover_id, held.cover_id + 1);
     }
 }

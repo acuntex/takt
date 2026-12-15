@@ -28,6 +28,7 @@ mod motion;
 mod onsets;
 mod palette;
 mod pixels;
+mod progress;
 mod react;
 #[cfg(test)]
 mod replay;
@@ -306,6 +307,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
+    let mut smoother = progress::Smoother::default();
+    let mut last_fraction = 0.0_f32;
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
     loop {
@@ -315,7 +318,28 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             screen.apply(event, started);
         }
         screen.tick(started);
-        let view = screen.view(started);
+        let mut view = screen.view(started);
+        // The line between updates: by time, with drift and jumps reconciled (see `progress`).
+        let line = smoother.frame(
+            started,
+            progress::Input {
+                target_ms: view.position_ms.map(|p| p as f64),
+                speed: view.speed,
+                playing: view.playing,
+                track: view.track,
+            },
+        );
+        match (view.position_ms, view.duration_ms) {
+            // While the old track's fill fades out, the new track's length does not apply to it.
+            _ if line.out => view.progress = last_fraction,
+            (Some(_), Some(duration)) => {
+                view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
+                last_fraction = view.progress;
+                view.position_ms = Some(line.position_ms.max(0.0) as u64);
+            }
+            _ => {}
+        }
+        view.fill = line.alpha;
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
         let mut playing = Playing {
@@ -523,6 +547,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 Some(ms) => stage
                     .started()
                     .filter(|_| stage.in_transition())
+                    // TAKT_SHOT_MIN_MS skips the changes before it (the first screen's own).
+                    .filter(|since| since.saturating_duration_since(began) >= shot_min)
                     .map(|since| since + Duration::from_millis(ms)),
                 // TAKT_SHOT_MIN_MS keeps the shot back, e.g. until a lost link shows as offline.
                 None => (heard && !stage.in_transition() && waited >= shot_min).then_some(started),
@@ -662,8 +688,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 &react::Reaction::REST,
             );
             if let Some(ms) = flight_shot {
+                draw_hand_over(&renderer, ms);
                 if let Some((target, text, acc)) = stage.status_figure_target() {
-                    draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+                    draw_flight(&renderer, &figure, ms, target, (text, acc));
                 }
             }
             draw_settings(
@@ -731,8 +758,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             &reaction,
         );
         if let (Some(ms), Some(_)) = (flight_ms, flight_from) {
+            draw_hand_over(&renderer, ms);
             if let Some((target, text, acc)) = stage.status_figure_target() {
-                draw_flight(&renderer, &figure, intro::flight(ms), target, (text, acc));
+                draw_flight(&renderer, &figure, ms, target, (text, acc));
             }
         }
         draw_dock(
@@ -788,15 +816,34 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
 }
 
-/// The landed figure on its way into the status line: `progress` 0 to 1, the target's box and the
-/// colours it settles into.
+/// The splash colour over the whole screen, as much as the real screen has not come in `ms` after
+/// the landing (nothing once it has).
+fn draw_hand_over(renderer: &Renderer, ms: f32) {
+    let covered = 1.0 - intro::entry(ms);
+    if covered > 0.0 {
+        let [r, g, b] = intro::BACKGROUND.map(|c| f32::from(c) / 255.0);
+        renderer.fill(
+            draw::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+            [r, g, b, covered],
+        );
+    }
+}
+
+/// The landed figure `ms` after the landing on its way into the status line: the target's box and
+/// the colours it settles into.
 fn draw_flight(
     renderer: &Renderer,
     figure: &figure_draw::FigureArt,
-    progress: f32,
+    ms: f32,
     target: (f32, f32, f32),
     (text, acc): ([u8; 3], [u8; 3]),
 ) {
+    let progress = intro::flight(ms);
     let (left, top, side) = intro::flight_box(progress, target);
     figure.draw(
         renderer,
@@ -806,10 +853,10 @@ fn draw_flight(
             w: side,
             h: side,
         },
-        0.0,
-        1.0,
+        intro::LAND_PHASE,
+        intro::flight_pop(ms),
         intro::flight_colours(progress, text, acc),
-        &[],
+        &intro::flight_trail(ms),
     );
 }
 
@@ -924,7 +971,7 @@ fn draw_scene(
     stage.draw(
         renderer,
         view.progress,
-        line * look.chrome,
+        (line * look.chrome, view.fill),
         now,
         block,
         &leaning,
