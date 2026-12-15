@@ -198,7 +198,8 @@ struct Brand {
     symbol: Part,
     symbol_dot: Part,
     title: Option<Part>,
-    hint: Option<Part>,
+    /// One line, or the restart screen's wrapped body.
+    hint: Vec<Part>,
     identity: Option<Part>,
     identity_dot: Part,
     neon: bool,
@@ -380,7 +381,18 @@ impl Scene {
             wrap::ellipsize(text, max, &w)
         };
         let title = fonts.line(Face::Display, 110, words.title, rgba(LIGHT))?;
-        let hint = fonts.line(Face::Sans, 38, &sans(38, &words.hint), rgba(SAND))?;
+        let restart = kind == Empty::Restart;
+        // The restart screen's body is a paragraph: wrapped, one picture per line.
+        let hint_lines: Vec<String> = if restart {
+            let w = |s: &str| fonts.width(Face::Sans, 38, s);
+            wrap::wrap_lines(&words.hint, empty::BODY_WIDTH, &w)
+        } else {
+            vec![sans(38, &words.hint)]
+        };
+        let mut hint = Vec::new();
+        for line in &hint_lines {
+            hint.extend(fonts.line(Face::Sans, 38, line, rgba(SAND))?);
+        }
         let identity = match &words.identity {
             Some(text) => fonts.line(Face::Sans, 30, &sans(30, text), rgba(SAND))?,
             None => None,
@@ -390,11 +402,19 @@ impl Scene {
                 .as_ref()
                 .map_or((0.0, 0.0), |i| (i.width as f32, i.height as f32))
         };
-        let column = empty::layout(
-            size(&title),
-            size(&hint),
-            identity.as_ref().map(|i| (i.width as f32, i.height as f32)),
-        );
+        let sizes: Vec<(f32, f32)> = hint
+            .iter()
+            .map(|i| (i.width as f32, i.height as f32))
+            .collect();
+        let column = if restart {
+            empty::restart_layout(size(&title), &sizes)
+        } else {
+            empty::layout(
+                size(&title),
+                sizes.first().copied().unwrap_or((0.0, 0.0)),
+                identity.as_ref().map(|i| (i.width as f32, i.height as f32)),
+            )
+        };
         let part = |image: Option<crate::pixels::Rgba>, rect: Rect| {
             image.map(|image| Part {
                 texture: renderer.upload(&image).into(),
@@ -417,7 +437,14 @@ impl Scene {
                 },
             },
             title: part(title, column.title),
-            hint: part(hint, column.hint),
+            hint: hint
+                .into_iter()
+                .zip(column.body.iter().copied())
+                .map(|(image, rect)| Part {
+                    texture: renderer.upload(&image).into(),
+                    rect,
+                })
+                .collect(),
             identity: part(identity, column.identity),
             identity_dot: Part {
                 texture: renderer
@@ -465,9 +492,11 @@ impl Scene {
             brand.symbol_dot.rect,
             symbol_tint(NEON),
         );
-        for part in [&brand.title, &brand.hint, &brand.identity]
-            .into_iter()
-            .flatten()
+        for part in brand
+            .title
+            .iter()
+            .chain(&brand.hint)
+            .chain(brand.identity.iter())
         {
             renderer.draw(&part.texture, part.rect, [1.0, 1.0, 1.0, fade]);
         }

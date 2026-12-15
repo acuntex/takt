@@ -9,6 +9,7 @@ pub const SYMBOL: f32 = 200.0;
 const AFTER_SYMBOL: f32 = 44.0;
 const AFTER_TITLE: f32 = 18.0;
 const AFTER_HINT: f32 = 44.0;
+const AFTER_BODY: f32 = 56.0;
 pub const DOT: f32 = 14.0;
 const DOT_GAP: f32 = 10.0;
 const BEFORE_DOTS: f32 = 16.0;
@@ -50,6 +51,18 @@ pub fn copy(kind: Empty, server: &str, player: &str) -> Words {
             "Takt keeps trying. Check Music Assistant".to_owned(),
             false,
         ),
+        Empty::Restart => (
+            "TAKT NEEDS ONE RESTART",
+            "The player is not running yet. Reboot the TV once to finish the installation; after \
+             that Music Assistant can stream to Takt without opening this app."
+                .to_owned(),
+            false,
+        ),
+        Empty::Stalled => (
+            "WAITING FOR TAKT",
+            "Not running yet. Reboot the TV once to finish the installation".to_owned(),
+            true,
+        ),
     };
     let identity = match (player.is_empty(), server.is_empty()) {
         (true, true) => None,
@@ -74,6 +87,8 @@ pub struct Column {
     /// The three dots, left to right.
     pub dots: [Rect; 3],
     pub hint: Rect,
+    /// The lines of the body: just `hint`, or the restart screen's wrapped paragraph.
+    pub body: Vec<Rect>,
     pub identity_dot: Rect,
     pub identity: Rect,
 }
@@ -111,6 +126,7 @@ pub fn layout(title: (f32, f32), hint: (f32, f32), identity: Option<(f32, f32)>)
         title: title_rect,
         dots,
         hint: hint_rect,
+        body: vec![hint_rect],
         identity_dot: Rect {
             x: left,
             y: y + ih / 2.0 - IDENTITY_DOT / 2.0,
@@ -123,6 +139,67 @@ pub fn layout(title: (f32, f32), hint: (f32, f32), identity: Option<(f32, f32)>)
             w: iw,
             h: ih,
         },
+    }
+}
+
+/// The restart hint's two buttons, side by side under the body, and the failure note below them.
+/// Fixed: the body is three lines at 1200 px, and the column is centred for that.
+pub const BUTTONS: [Rect; 2] = [
+    Rect {
+        x: 644.0,
+        y: 803.0,
+        w: 300.0,
+        h: 72.0,
+    },
+    Rect {
+        x: 976.0,
+        y: 803.0,
+        w: 300.0,
+        h: 72.0,
+    },
+];
+pub const NOTE_Y: f32 = 907.0;
+/// The body's width, and the distance from one body line to the next.
+pub const BODY_WIDTH: i32 = 1200;
+const BODY_PITCH: f32 = 52.0;
+/// Where the body starts when it has three lines of 46: the column's top is 205.
+const BODY_LINES: f32 = 3.0;
+
+/// The restart screen's column: the symbol, the title and the wrapped body (no dots, no identity).
+pub fn restart_layout(title: (f32, f32), lines: &[(f32, f32)]) -> Column {
+    let line_h = lines.first().map_or(0.0, |l| l.1);
+    let body = (BODY_LINES - 1.0) * BODY_PITCH + line_h;
+    let total = SYMBOL + AFTER_SYMBOL + title.1 + AFTER_TITLE + body + AFTER_BODY + BUTTONS[0].h;
+    let mut y = (HEIGHT - total) / 2.0;
+    let centred = |w: f32, y: f32, h: f32| Rect {
+        x: (WIDTH - w) / 2.0,
+        y,
+        w,
+        h,
+    };
+    let symbol = centred(SYMBOL, y, SYMBOL);
+    y += SYMBOL + AFTER_SYMBOL;
+    let title_rect = centred(title.0, y, title.1);
+    y += title.1 + AFTER_TITLE;
+    let lines = lines
+        .iter()
+        .enumerate()
+        .map(|(i, (w, h))| centred(*w, y + i as f32 * BODY_PITCH, *h))
+        .collect();
+    let none = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+    };
+    Column {
+        symbol,
+        title: title_rect,
+        dots: [none; 3],
+        hint: none,
+        body: lines,
+        identity_dot: none,
+        identity: none,
     }
 }
 
@@ -194,5 +271,49 @@ mod tests {
         let c = layout((700.0, 130.0), (800.0, 46.0), None);
         let bottom = c.hint.y + c.hint.h;
         assert!((c.symbol.y - (1080.0 - bottom)).abs() < 0.01);
+    }
+
+    #[test]
+    fn restart_copy_has_the_title_and_the_body_of_the_design() {
+        let c = copy(Empty::Restart, "", "");
+        assert_eq!(c.title, "TAKT NEEDS ONE RESTART");
+        assert_eq!(
+            c.hint,
+            "The player is not running yet. Reboot the TV once to finish the installation; after \
+             that Music Assistant can stream to Takt without opening this app."
+        );
+        assert!(!c.dots && c.identity.is_none());
+    }
+
+    #[test]
+    fn waiting_after_not_now_says_not_running_yet() {
+        let c = copy(Empty::Stalled, "", "");
+        assert_eq!(c.title, "WAITING FOR TAKT");
+        assert_eq!(
+            c.hint,
+            "Not running yet. Reboot the TV once to finish the installation"
+        );
+        assert!(c.dots);
+    }
+
+    #[test]
+    fn the_restart_column_puts_the_body_lines_52_apart_and_the_buttons_at_y803() {
+        let lines = [(1100.0, 46.0), (1150.0, 46.0), (600.0, 46.0)];
+        let c = restart_layout((1000.0, 130.0), &lines);
+        assert_eq!(c.symbol.y, 205.0);
+        assert_eq!(c.title.y, 449.0);
+        let ys: Vec<f32> = c.body.iter().map(|r| r.y).collect();
+        assert_eq!(ys, [597.0, 649.0, 701.0]);
+        assert_eq!(c.body[0].x, (1920.0 - 1100.0) / 2.0, "each line centred");
+        let at = |r: &Rect| (r.x, r.y, r.w, r.h);
+        assert_eq!(at(&BUTTONS[0]), (644.0, 803.0, 300.0, 72.0));
+        assert_eq!(at(&BUTTONS[1]), (976.0, 803.0, 300.0, 72.0));
+        assert_eq!(NOTE_Y, 907.0);
+        let last = c.body[2].y + c.body[2].h;
+        assert_eq!(
+            BUTTONS[0].y - last,
+            56.0,
+            "56 between the body and the buttons"
+        );
     }
 }

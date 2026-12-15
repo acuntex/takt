@@ -21,6 +21,10 @@ pub enum Empty {
     Connecting,
     Nothing,
     Error,
+    /// The daemon has stayed silent: the screen asks for one restart (`restart::Hint`).
+    Restart,
+    /// "Not now" was chosen on the restart hint: waiting again, with a hint line that says why.
+    Stalled,
 }
 
 pub enum Mode {
@@ -132,6 +136,9 @@ pub struct Screen {
     fault: bool,
     /// Since when the link has been lost: the daemon is unreachable or reports a fault.
     lost_since: Option<Instant>,
+    /// The restart hint is up, or was closed with "Not now"; both from `restart::Hint`.
+    restart: bool,
+    not_now: bool,
 }
 
 impl Screen {
@@ -162,7 +169,28 @@ impl Screen {
             revision: 0,
             fault: false,
             lost_since: None,
+            restart: false,
+            not_now: false,
         }
+    }
+
+    /// Whether the restart hint is up. Takes effect with the next `tick`.
+    pub fn set_restart(&mut self, on: bool) {
+        self.restart = on;
+    }
+
+    /// Whether the hint was closed with "Not now". Takes effect with the next `tick`.
+    pub fn set_not_now(&mut self, on: bool) {
+        self.not_now = on;
+    }
+
+    /// The empty screen of a daemon that has not answered.
+    fn silent(&self) -> Mode {
+        Mode::Brand(match (self.restart, self.not_now) {
+            (true, _) => Empty::Restart,
+            (false, true) => Empty::Stalled,
+            (false, false) => Empty::Waiting,
+        })
     }
 
     pub fn apply(&mut self, event: Event, now: Instant) {
@@ -401,7 +429,7 @@ impl Screen {
 
     fn mode(&self, now: Instant) -> Mode {
         let Some(s) = &self.status else {
-            return Mode::Brand(Empty::Waiting);
+            return self.silent();
         };
         let track = match s.state {
             State::Playing => Some(Mode::Playing),
@@ -413,7 +441,7 @@ impl Screen {
             return if guard { mode } else { Mode::Offline };
         }
         if !self.online {
-            return Mode::Brand(Empty::Waiting);
+            return self.silent();
         }
         match s.state {
             State::Playing => Mode::Playing,
@@ -1072,6 +1100,40 @@ mod tests {
             Empty::Waiting,
             "daemon gone, no last track"
         );
+    }
+
+    #[test]
+    fn a_screen_with_the_restart_flag_and_no_daemon_shows_the_restart_brand() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        screen.set_restart(true);
+        assert_eq!(kind(&screen, now), Empty::Restart);
+        screen.set_restart(false);
+        screen.set_not_now(true);
+        assert_eq!(kind(&screen, now), Empty::Stalled);
+        screen.set_not_now(false);
+        assert_eq!(kind(&screen, now), Empty::Waiting);
+    }
+
+    #[test]
+    fn the_flag_loses_to_a_status() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        screen.set_restart(true);
+        screen.apply(Event::Online, now);
+        feed(&mut screen, status("One", 0), now);
+        assert!(matches!(screen.view(now).mode, Mode::Playing));
+        let mut idle = status("", 0);
+        idle.state = State::Idle;
+        feed(&mut screen, idle, now);
+        assert_eq!(kind(&screen, now), Empty::Nothing);
+    }
+
+    #[test]
+    fn changing_the_restart_flag_rebuilds_the_scene() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let before = screen.view(now).revision;
+        screen.set_restart(true);
+        screen.tick(now);
+        assert!(screen.view(now).revision > before);
     }
 
     fn mode_at(screen: &Screen, now: Instant, secs: f32) -> &'static str {
