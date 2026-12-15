@@ -40,6 +40,18 @@ const wrap = (d, p) => {
   return m > p / 2 ? m - p : m;
 };
 
+// The information gain of beat errors given as fractions of the beat interval (-0.5 to 0.5), after
+// the beat evaluation of `mir_eval`: log2(bins) minus the entropy of their histogram over equal
+// bins, in bit. One steady error gives all of it, an even spread none; no errors, no number.
+function informationGain(errors, bins = 41) {
+  if (!errors.length) return null;
+  const counts = new Array(bins).fill(0);
+  for (const e of errors) counts[Math.min(bins - 1, Math.max(0, Math.floor((e + 0.5) * bins)))]++;
+  let entropy = 0;
+  for (const c of counts) if (c) entropy -= (c / errors.length) * Math.log2(c / errors.length);
+  return Math.log2(bins) - entropy;
+}
+
 function run(dir, file) {
   const events = readJsonl(path.join(dir, "events.jsonl"));
   const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
@@ -122,6 +134,8 @@ function run(dir, file) {
     );
   });
 }
+
+module.exports = { informationGain };
 
 if (require.main === module) {
   if (process.argv.length < 4) {

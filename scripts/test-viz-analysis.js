@@ -4,6 +4,7 @@
 "use strict";
 const assert = require("assert");
 const { analyze, maxOf } = require("./viz/analyze.js");
+const { informationGain } = require("./viz/pulse.js");
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -100,4 +101,16 @@ assert.strictEqual(
   999
 );
 assert.strictEqual(maxOf([], 7), 7);
+
+// The information gain of beat errors (fractions of the beat interval) in scripts/viz/pulse.js:
+// a steady error holds all of log2(41) bit wherever it sits, an even spread next to none.
+const MAX = Math.log2(41);
+for (const v of [0, 0.1, -0.3, 0.5, -0.5])
+  assert.ok(Math.abs(informationGain(Array(1000).fill(v)) - MAX) < 1e-9, `steady ${v}`);
+const even = Array.from({ length: 1000 }, (_, i) => -0.5 + i / 1000);
+assert.ok(informationGain(even) < 0.1, `even ${informationGain(even)}`);
+// Two places hold one bit less than one; the ends of the interval are counted, in the end bins.
+assert.ok(Math.abs(informationGain([0, 0, 0.25, 0.25]) - (MAX - 1)) < 1e-9);
+assert.ok(Math.abs(informationGain([0.5, 0.5, -0.5, -0.5]) - (MAX - 1)) < 1e-9);
+assert.strictEqual(informationGain([]), null);
 console.log("viz analysis: ok");
