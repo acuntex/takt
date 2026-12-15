@@ -14,7 +14,8 @@ use crate::luna::{self, Call, Reply, Spawn};
 pub const GUARD: Duration = Duration::from_secs(30);
 /// Without a reply by then, the reboot call counts as failed.
 pub const REPLY_WITHIN: Duration = Duration::from_secs(10);
-/// When the setup runs, from the start.
+/// When the setup runs, from the start. A run can take a few seconds, so two may overlap; the
+/// script is idempotent.
 const SETUP_AT: [Duration; 3] = [
     Duration::ZERO,
     Duration::from_secs(5),
@@ -92,23 +93,28 @@ impl Hint {
     /// Every frame: `online` is whether the daemon has answered (now or ever, for the hint it
     /// makes no difference once it has).
     pub fn tick(&mut self, now: Instant, online: bool, spawn: &mut dyn Spawn) {
-        if online {
-            self.stage = Stage::Gone;
-            self.setups.clear();
-            self.reboot = None;
-            self.held = None;
-            return;
-        }
+        // A setup in flight finishes even when the daemon answers meanwhile.
         self.setups.retain_mut(|call| call.poll().is_none());
-        if self.stage == Stage::Gone {
-            return;
-        }
         let elapsed = now.saturating_duration_since(self.started);
-        while self.setups_run < SETUP_AT.len() && elapsed >= SETUP_AT[self.setups_run] {
+        // The first run belongs to every start (an update from 0.1.1 has a daemon that answers
+        // at once); the retries only to a daemon that stays silent.
+        while self.setups_run < SETUP_AT.len()
+            && elapsed >= SETUP_AT[self.setups_run]
+            && (self.setups_run == 0 || (!online && self.stage != Stage::Gone))
+        {
             self.setups_run += 1;
             if let Some(call) = spawn.spawn(luna::EXEC_URI, &luna::setup_payload()) {
                 self.setups.push(call);
             }
+        }
+        if online {
+            self.stage = Stage::Gone;
+            self.reboot = None;
+            self.held = None;
+            return;
+        }
+        if self.stage == Stage::Gone {
+            return;
         }
         if self.stage == Stage::Quiet && elapsed >= GUARD {
             self.stage = Stage::Shown;
@@ -301,6 +307,32 @@ mod tests {
         hint.tick(secs(t0, 6), true, &mut fake);
         hint.tick(secs(t0, 13), true, &mut fake);
         assert_eq!(fake.execs(), 1);
+    }
+
+    #[test]
+    fn an_answering_daemon_at_the_start_still_gets_the_first_setup_and_no_retries() {
+        let t0 = Instant::now();
+        let (mut hint, mut fake) = (Hint::new(t0), Fake::default());
+        hint.tick(t0, true, &mut fake);
+        hint.tick(secs(t0, 6), true, &mut fake);
+        hint.tick(secs(t0, 13), true, &mut fake);
+        assert_eq!(
+            fake.execs(),
+            1,
+            "an update from 0.1.1 refreshes the setup too"
+        );
+        assert!(!hint.visible());
+    }
+
+    #[test]
+    fn a_setup_in_flight_is_not_cut_short_when_the_daemon_answers() {
+        let t0 = Instant::now();
+        let (mut hint, mut fake) = (Hint::new(t0), Fake::default());
+        hint.tick(t0, true, &mut fake);
+        assert_eq!(hint.setups.len(), 1, "still waiting for its reply");
+        fake.answer_last(Reply::Done);
+        hint.tick(secs(t0, 1), true, &mut fake);
+        assert!(hint.setups.is_empty(), "dropped once answered");
     }
 
     #[test]
