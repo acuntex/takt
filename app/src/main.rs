@@ -37,6 +37,7 @@ mod progress;
 mod react;
 #[cfg(test)]
 mod replay;
+mod restart;
 mod scene;
 mod screen;
 mod settings;
