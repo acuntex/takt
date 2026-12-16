@@ -9,15 +9,11 @@
 #![allow(dead_code)]
 
 use crate::anim::Curve;
+use crate::colours::{CREAM, NEON};
 use crate::figure::pop;
 
-/// The room's colour before any light: the screen of the OS splash and of the first frame.
-pub const BACKGROUND: [u8; 3] = [8, 8, 12];
 /// The figure's box on the 1920 x 1080 screen (left, top, side) while the intro plays.
 pub const BOX: (f32, f32, f32) = (810.0, 360.0, 300.0);
-/// The stroke's colour (the logo's light) and the dot's (the neon).
-pub const STROKE: [u8; 3] = [253, 240, 185];
-pub const DOT: [u8; 3] = [184, 53, 192];
 
 /// The anticipation half-bar ends here, the dot being on beat 4 (phase 3).
 const RISE_MS: f32 = 375.0;
@@ -199,14 +195,15 @@ pub fn flight_colours(
         [channel(0), channel(1), channel(2), alpha]
     };
     (
-        mix(STROKE, text, 1.0 + (end_alpha - 1.0) * progress),
-        mix(DOT, acc, 1.0),
+        mix(CREAM, text, 1.0 + (end_alpha - 1.0) * progress),
+        mix(NEON, acc, 1.0),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colours::SPLASH;
     use crate::figure::Path;
 
     #[test]
@@ -394,11 +391,11 @@ mod tests {
             let (x, y) = ((i % 1920) as f32, (i / 1920) as f32);
             let rgb = [pixel[0], pixel[1], pixel[2]];
             if x >= left && x < left + side && y >= top && y < top + side {
-                figure += usize::from(rgb != BACKGROUND);
-                stroke_seen |= rgb == STROKE;
-                dot_seen |= rgb == DOT;
+                figure += usize::from(rgb != SPLASH);
+                stroke_seen |= rgb == CREAM;
+                dot_seen |= rgb == NEON;
             } else {
-                assert_eq!(rgb, BACKGROUND, "pixel ({x}, {y}) is flat");
+                assert_eq!(rgb, SPLASH, "pixel ({x}, {y}) is flat");
             }
         }
         assert!(figure > 5_000, "the figure is there: {figure} pixels");

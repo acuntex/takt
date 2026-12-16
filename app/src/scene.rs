@@ -5,6 +5,7 @@
 
 use crate::anim::{Curve, Tween};
 use crate::art;
+use crate::colours::{CREAM, DANGER, NEON, NIGHT, SAND, SPLASH};
 use crate::memo::Memo;
 use crate::pixels::Rgba;
 use crate::plan::{self, Plan, Spec};
@@ -54,10 +55,9 @@ const COVER_SPAN: f32 = 1.0 - PAUSED_COVER;
 const DIM_SPAN: f32 = PAUSED_DIM;
 /// The state word and glyph crossfade.
 const WORD_FADE_MS: f32 = 200.0;
-/// The same for a lost link; the danger colour is used nowhere else.
+/// The same for a lost link.
 const OFFLINE_COVER: f32 = 0.35;
 const OFFLINE_DIM: f32 = 0.55;
-const DANGER: [u8; 3] = [232, 84, 75];
 /// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
 /// stroke ends at.
 pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
@@ -77,10 +77,6 @@ const ROOM_TINT: f32 = 0.52;
 pub(crate) const ROOM_W: u32 = 480;
 pub(crate) const ROOM_H: u32 = 270;
 const GAP: f32 = 22.0;
-const BRAND_NIGHT: [u8; 3] = [6, 13, 39];
-pub const LIGHT: [u8; 3] = [253, 240, 185];
-pub const SAND: [u8; 3] = [182, 172, 163];
-const NEON: [u8; 3] = [184, 53, 192];
 
 /// The pictures that depend on constants only (sizes), built on first use and then shared by every
 /// scene: rasterising them anew with each track took over a second on the TV. Their pixels are
@@ -371,7 +367,7 @@ impl Scene {
 
     /// Takt's own background and the centre column of one empty screen.
     fn brand(renderer: &Renderer, fonts: &Fonts, view: &View, kind: Empty) -> Result<Self, String> {
-        let mut scene = Self::empty(BRAND_NIGHT);
+        let mut scene = Self::empty(NIGHT);
         scene.room = Some(renderer.upload(&art::brand_room(ROOM_W, ROOM_H)));
         scene.room_tint = 0.0;
         let words = empty::copy(kind, &view.server, &view.player);
@@ -380,7 +376,7 @@ impl Scene {
             let w = |s: &str| fonts.width(Face::Sans, size, s);
             wrap::ellipsize(text, max, &w)
         };
-        let title = fonts.line(Face::Display, 110, words.title, rgba(LIGHT))?;
+        let title = fonts.line(Face::Display, 110, words.title, rgba(CREAM))?;
         let restart = kind == Empty::Restart;
         // The restart screen's body is a paragraph: wrapped, one picture per line.
         let hint_lines: Vec<String> = if restart {
@@ -472,7 +468,7 @@ impl Scene {
         let Some(brand) = &self.brand else { return };
         let symbol_tint = |c| tint(c, symbol);
         let tint = |c, alpha: f32| tint(c, alpha * fade);
-        renderer.draw(&brand.symbol.texture, brand.symbol.rect, symbol_tint(LIGHT));
+        renderer.draw(&brand.symbol.texture, brand.symbol.rect, symbol_tint(CREAM));
         renderer.draw(
             &brand.symbol_dot.texture,
             brand.symbol_dot.rect,
@@ -498,7 +494,7 @@ impl Scene {
             for (i, rect) in rects.iter().enumerate() {
                 let (alpha, scale) = motion::dot_pulse(ms, i);
                 let grown = rect.scaled(scale);
-                renderer.draw(texture, grown, tint(LIGHT, alpha));
+                renderer.draw(texture, grown, tint(CREAM, alpha));
             }
         }
     }
@@ -933,7 +929,7 @@ impl Scene {
         if let Some(brand) = &self.brand {
             // An empty screen's logo is the same figure: the intro's one lands on it.
             let rect = brand.symbol.rect;
-            return Some(((rect.x, rect.y, rect.w), LIGHT, NEON, 1.0));
+            return Some(((rect.x, rect.y, rect.w), CREAM, NEON, 1.0));
         }
         let (_, area) = self.figure.as_ref()?;
         Some(((area.x, area.y, area.w), self.text_colour, self.acc, 0.35))
@@ -1180,7 +1176,7 @@ impl HandOverArt {
 
     /// The splash colour over everything the bloom has not reached yet.
     fn veil(&self, renderer: &Renderer, h: f32) {
-        let [r, g, b] = crate::intro::BACKGROUND.map(|c| f32::from(c) / 255.0);
+        let [r, g, b] = SPLASH.map(|c| f32::from(c) / 255.0);
         let colour = [r, g, b, 1.0];
         let reach = crate::handover::veil_half_size(h);
         let (cx, cy) = crate::handover::ORIGIN;
@@ -1214,7 +1210,7 @@ impl HandOverArt {
         if alpha <= 0.0 {
             return;
         }
-        let [r, g, b] = crate::intro::DOT.map(|c| f32::from(c) / 255.0);
+        let [r, g, b] = NEON.map(|c| f32::from(c) / 255.0);
         let (cx, cy) = crate::handover::ORIGIN;
         renderer.draw(
             &self.light,
