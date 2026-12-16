@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::anim::{Curve, Tween};
+use crate::anim::{Curve, Presence, Tween};
 use crate::event::Key;
 use crate::react::Intensity;
 
@@ -112,7 +112,7 @@ pub struct Settings {
     sent: Option<(u16, Instant)>,
     /// Whether the About card is up, and how far it has come (0 gone, 1 there).
     about: bool,
-    about_tween: Option<Tween>,
+    about_presence: Option<Presence>,
     /// The beat reaction shown: the daemon's value, or the one just chosen.
     reaction: Intensity,
     /// The value last chosen and when, until the daemon reports it.
@@ -297,16 +297,15 @@ impl Settings {
 
     /// How far the About card has come, 0 to 1; it also covers the way out after the layer closed.
     pub fn about_amount(&self, now: Instant) -> f32 {
-        self.about_tween.as_ref().map_or(0.0, |t| t.value(now))
+        self.about_presence.as_ref().map_or(0.0, |p| p.value(now))
     }
 
     fn show_about(&mut self, up: bool, now: Instant) {
         self.about = up;
-        let tween = self
-            .about_tween
-            .get_or_insert_with(|| Tween::new(0.0, 1.0, now));
-        let ms = if up { ABOUT_IN_MS } else { ABOUT_OUT_MS };
-        tween.set(now, f32::from(u8::from(up)), ms, Curve::Out);
+        let presence = self.about_presence.get_or_insert_with(|| {
+            Presence::new((ABOUT_IN_MS, Curve::Out), (ABOUT_OUT_MS, Curve::Out), now)
+        });
+        presence.set(up, now);
     }
 
     /// The beat reaction to show.

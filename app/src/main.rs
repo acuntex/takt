@@ -288,11 +288,19 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut control = Control::spawn(daemon.clone());
     let mut volume = volume::Chip::new(Instant::now());
     let mut settings = Settings::default();
-    let mut settings_tween = anim::Tween::new(0.0, 1.0, Instant::now());
+    let mut settings_presence = anim::Presence::new(
+        (SETTINGS_IN_MS, anim::Curve::Out),
+        (SETTINGS_OUT_MS, anim::Curve::CoverOut),
+        Instant::now(),
+    );
     let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
-    let mut dock_tween = anim::Tween::new(0.0, 1.0, Instant::now());
+    let mut dock_presence = anim::Presence::new(
+        (DOCK_IN_MS, anim::Curve::Out),
+        (DOCK_OUT_MS, anim::Curve::CoverOut),
+        Instant::now(),
+    );
     let mut last_track = 0;
     let mut stage = Stage::default();
     // The intro plays on the first frame's picture; real screens wait for it. A screenshot or the
@@ -336,7 +344,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
     let mut hint = restart::Hint::new(Instant::now());
     let mut luna = luna::Real::new();
-    let mut hint_tween = anim::Tween::new(0.0, 1.0, Instant::now());
+    let mut hint_presence = anim::Presence::new(
+        (HINT_IN_MS, anim::Curve::Out),
+        (HINT_OUT_MS, anim::Curve::CoverOut),
+        Instant::now(),
+    );
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
@@ -643,18 +655,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
         // reverses it from where it is.
-        if dock.visible() {
-            dock_tween.set(started, 1.0, DOCK_IN_MS, anim::Curve::Out);
-        } else {
-            dock_tween.set(started, 0.0, DOCK_OUT_MS, anim::Curve::CoverOut);
-        }
-        let dock_amount = dock_tween.value(started);
-        if settings.is_open() {
-            settings_tween.set(started, 1.0, SETTINGS_IN_MS, anim::Curve::Out);
-        } else {
-            settings_tween.set(started, 0.0, SETTINGS_OUT_MS, anim::Curve::CoverOut);
-        }
-        let behind = settings_tween.value(started);
+        dock_presence.set(dock.visible(), started);
+        let dock_amount = dock_presence.value(started);
+        settings_presence.set(settings.is_open(), started);
+        let behind = settings_presence.value(started);
         // Once a beat has moved the figure, the splash's dot goes with the beats to the end.
         beats_heard |= figure::Dot::heard(&reaction);
         // The hand-over from the intro: wait for the first screen, then run it from a beat point.
@@ -694,12 +698,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         stage.hold_figure(matches!(hand, Hand::Running(begins, _)
             if started.saturating_duration_since(begins).as_secs_f32() * 1000.0 < intro::FLIGHT_MS));
         // The restart hint's buttons come in softly and leave shorter.
-        if hint.visible() {
-            hint_tween.set(started, 1.0, HINT_IN_MS, anim::Curve::Out);
-        } else {
-            hint_tween.set(started, 0.0, HINT_OUT_MS, anim::Curve::CoverOut);
-        }
-        let hint_amount = hint_tween.value(started);
+        hint_presence.set(hint.visible(), started);
+        let hint_amount = hint_presence.value(started);
         let since = |at: Instant| started.saturating_duration_since(at).as_secs_f32() * 1000.0;
         let moment = Moment {
             now: started,
