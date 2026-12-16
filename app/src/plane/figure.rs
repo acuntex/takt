@@ -326,7 +326,9 @@ impl Figure {
         } else {
             full
         };
-        let gap = place.map_or(f32::INFINITY, |place| neighbour(place.beat, place.w));
+        let gap = place.map_or(f32::INFINITY, |place| {
+            neighbour(place.count, place.beat, place.w)
+        });
         let radius = full.min(((gap - MARK_GAP) / 2.0).max(MARK_LEAST));
         let same = |mark: &&mut Mark| (mark.x - landing.x).abs() < SAME_SPOT;
         if let Some(mark) = self.marks.iter_mut().find(same) {
@@ -1277,7 +1279,7 @@ mod tests {
 
     #[test]
     fn more_beats_on_one_spot_are_one_mark() {
-        // A bar of seven: the last ones stay at the pattern's last place.
+        // A bar of seven in four: its extra beats land on places of the pattern, 63 and 74.
         let mut play = Play::new(|i| i == 0 || i == 4 || i == 8 || i == 15);
         play.to(14, 0.3);
         assert_eq!(play.marks().len(), 4);
