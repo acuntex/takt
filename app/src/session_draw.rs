@@ -108,7 +108,7 @@ fn shoot_figure(
         let Some(n) = frame else {
             continue;
         };
-        let scene = player.scene();
+        let scene = view.scene;
         batch.clear();
         let floor = Rect {
             x: 0.0,

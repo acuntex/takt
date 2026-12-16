@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use crate::bar::Place;
 use crate::client::Event;
 use crate::music::Facts;
-use crate::plane::colours::{derive, Scene};
 use crate::react::Reaction;
 use crate::screen::{Screen, View};
 use crate::status::Status;
@@ -223,11 +222,6 @@ impl Player {
         self.screen.facts()
     }
 
-    /// The new screen's colours for the palette of the last status.
-    pub fn scene(&self) -> Scene {
-        derive(self.screen.colours())
-    }
-
     pub fn idle(&self) -> &idle::Idle {
         &self.idle
     }
@@ -364,7 +358,7 @@ mod tests {
     fn the_scene_has_the_colours_of_the_playing_track() {
         let base = base();
         let mut player = Player::open(&fixture(), base).expect("a player");
-        player.view(player.at(3000.0)).expect("a view");
+        let view = player.view(player.at(3000.0)).expect("a view");
         // The first title's palette in the fixture.
         let colours = Colors {
             background_dark: Some([58, 16, 48]),
@@ -374,8 +368,9 @@ mod tests {
             on_dark: Some([255, 240, 230]),
             on_light: Some([30, 12, 24]),
         };
-        assert_eq!(player.scene(), derive(Some(&colours)));
-        assert_ne!(player.scene(), derive(None));
+        use crate::plane::colours::derive;
+        assert_eq!(view.scene, derive(Some(&colours)));
+        assert_ne!(view.scene, derive(None));
     }
 
     #[test]
