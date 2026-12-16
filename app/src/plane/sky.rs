@@ -207,6 +207,8 @@ mod tests {
     #[test]
     fn the_dots_cover_the_screen_at_every_drift() {
         let sky = Sky::of(&square(|_, _| [90; 3]));
+        // Asked first: with far too many dots the search below would take minutes.
+        assert!(sky.dots.len() < 1200, "{} dots", sky.dots.len());
         // In a staggered grid no place is farther than this from a dot's centre.
         let gap = PITCH / 3.0_f32.sqrt() + 0.01;
         for (dx, dy) in DRIFTS {
