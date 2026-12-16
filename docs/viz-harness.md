@@ -235,8 +235,8 @@ ffmpeg -framerate 50 -i <out>/moment-%04d.png -c:v libx264 -pix_fmt yuv420p <out
 
 A second past the recording's end, a `TAKT_SESSION_TO` that is not after `TAKT_SESSION_AT`, a frame
 rate of 0 or a value that is no number ends the app with a message and a failure code. With a
-session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and
-`TAKT_VOLUME` have no effect.
+session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS`,
+`TAKT_VOLUME` and `TAKT_SENT` have no effect.
 
 An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
 hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
@@ -250,13 +250,13 @@ titles never go into it.
 node scripts/picture-test.js app/target/release/takt-app
 ```
 
-It draws eight stills with Mesa's software renderer (five moments of the made-up session on the new
-stage, the shape sheet, the splash and the About card) and fails when the app does not end well (a
-shader that does not compile or link ends it with the log), writes no picture, or a picture is
-nearly one colour or has far too many colours. The CI job `picture` runs it. It compares no
-reference pictures, since a software GL draws different pixels on different CPUs, so it says nothing
-about the look. It cannot see what only the TV's GPU does: llvmpipe computes everything in high
-precision.
+It draws ten stills with Mesa's software renderer (six moments of the made-up session on the new
+stage, the shape sheet, the splash, the About card and the controls without a track) and fails when
+the app does not end well (a shader that does not compile or link ends it with the log), writes no
+picture, or a picture is nearly one colour or has far too many colours. The CI job `picture` runs
+it. It compares no reference pictures, since a software GL draws different pixels on different CPUs,
+so it says nothing about the look. It cannot see what only the TV's GPU does: llvmpipe computes
+everything in high precision.
 
 ## A scripted session on the TV
 
