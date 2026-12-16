@@ -607,13 +607,13 @@ impl SettingsArt {
                 } else {
                     CONTENT_X + CONTENT_W - CHEVRON_W
                 };
-                let (w, h) = (CHEVRON_W * s, CHEVRON_H * s);
-                let r = place(Rect {
-                    x: x + (CHEVRON_W - w) / 2.0,
-                    y: mid - h / 2.0,
-                    w,
-                    h,
-                });
+                let resting = Rect {
+                    x,
+                    y: mid - CHEVRON_H / 2.0,
+                    w: CHEVRON_W,
+                    h: CHEVRON_H,
+                };
+                let r = place(resting.scaled(s));
                 for (color, a) in [(sand, 0.35 * (1.0 - focus)), (light, focus)] {
                     renderer.draw(&self.chevrons[side], r, tint(color, a * ease));
                 }
