@@ -79,6 +79,11 @@ impl Knowledge {
         (&self.text, t * t * (3.0 - 2.0 * t))
     }
 
+    /// The words as of the last step.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The shown number follows `tempo` once it has been off long enough.
     fn follow(&mut self, dt: f32, tempo: f32) {
         let Some(shown) = self.bpm else {

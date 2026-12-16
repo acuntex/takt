@@ -148,6 +148,14 @@ impl Fonts {
         self.width_locked(face, size, text)
     }
 
+    /// How far a line's baseline lies below the top of its picture, in pixels; 0 on failure.
+    pub fn ascent(&self, face: Face, size: i32) -> i32 {
+        let _turn = TTF_LOCK.lock();
+        // SAFETY: the font is open for the life of `self`.
+        self.font(face, size)
+            .map_or(0, |font| unsafe { (self.ttf.TTF_FontAscent)(font) })
+    }
+
     fn width_locked(&self, face: Face, size: i32, text: &str) -> i32 {
         let (Some(text), Ok(font)) = (clean(text), self.font(face, size)) else {
             return 0;
