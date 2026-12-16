@@ -228,8 +228,11 @@ impl Detector {
 
 use std::time::{Duration, Instant};
 
-/// How long after audio is handed to the player it is heard: the player's own cushion (see
-/// `PLAYER_ARGS` in the sink). A measured value belongs here once the corpus run has one.
+/// How long after audio is handed to the player it is heard: the player's own cushion, which the
+/// sink also asks `pacat` for (`--latency-msec`). The client feeds just in time, so a buffer that
+/// only just covers the write-ahead makes every hiccup audible: at 200 ms the group offset wandered
+/// ("sometimes better, sometimes worse"). Half a second absorbs the jitter and leaves a constant
+/// offset the audio delay setting can trim.
 pub const LEAD: Duration = Duration::from_millis(500);
 /// Over how many seconds of audio the sample clock's anchor follows the hand-overs: long against
 /// their bursts (three writes every 96 ms on the host), short against the drift of the player's clock.

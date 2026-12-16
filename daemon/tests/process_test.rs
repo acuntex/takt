@@ -252,6 +252,26 @@ async fn sink_supervises_decoder_and_player_processes() {
 }
 
 #[tokio::test]
+async fn player_is_started_with_its_cushion() {
+    let _guard = SERIAL.lock().await;
+    // `gated` keeps the script's own shell alive, so /proc still shows what it was started with.
+    let env = TestEnv::prepare("stream", "gated");
+
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+    let pid = sink.pacat_pid().expect("player pid");
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).expect("player command line");
+    let has_cushion = cmdline
+        .split(|&byte| byte == 0)
+        .any(|arg| arg == b"--latency-msec=500");
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+
+    assert!(has_cushion, "{:?}", String::from_utf8_lossy(&cmdline));
+}
+
+#[tokio::test]
 async fn flush_barrier_drops_chunk_read_during_flush() {
     let _guard = SERIAL.lock().await;
     // The delayed decoder blocks the decoder pump in `read` for 0.5 s, then emits one

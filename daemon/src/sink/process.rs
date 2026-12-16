@@ -50,7 +50,7 @@ use tokio::sync::{watch, Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use super::bridge::Bridge;
-use crate::onset::Tap;
+use crate::onset::{Tap, LEAD};
 use crate::visual::{AudioAnalyzer, SharedAudioVisual};
 use crate::viz::Data;
 
@@ -96,16 +96,12 @@ const DECODER_PIPELINE: &[&str] = &[
 
 /// The pacat arguments: play raw S16LE stereo PCM read from stdin.
 ///
-/// `--latency-msec=500` is the player's own cushion. The client feeds just in time, so a buffer
-/// that only just covers the write-ahead makes every hiccup audible: at 200 ms the group offset
-/// wandered ("sometimes better, sometimes worse"). Half a second absorbs the jitter and leaves a
-/// constant offset the audio delay setting can trim.
+/// The player's own cushion, `--latency-msec`, is added at the spawn from [`LEAD`].
 const PLAYER_ARGS: &[&str] = &[
     "--raw",
     "--format=s16le",
     "--rate=48000",
     "--channels=2",
-    "--latency-msec=500",
     "--client-name=takt",
 ];
 
@@ -234,6 +230,7 @@ impl Sink {
 
         let mut pacat_child = match Command::new(pacat)
             .args(PLAYER_ARGS)
+            .arg(format!("--latency-msec={}", LEAD.as_millis()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
