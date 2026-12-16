@@ -377,7 +377,7 @@ mod tests {
         assert!(finished(1_500.0, late), "the landing ends it as well");
     }
 
-    /// The OS splash is the app's own frame 0 (see `scripts/app-splash.py`): the flat room colour
+    /// The OS splash is the app's own frame 0 (see `scripts/app-splash.py`): the flat splash colour
     /// everywhere outside the figure's box, the stroke and the dot inside it.
     #[test]
     fn the_os_splash_is_the_first_frame_flat_outside_the_figure() {
