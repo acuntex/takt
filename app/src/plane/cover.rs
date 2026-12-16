@@ -28,9 +28,112 @@ pub fn rect(layout: Layout) -> Rect {
     }
 }
 
-/// Clears the sky's dots from around the cover, in the sky's colour.
-pub fn cut_out(batch: &mut Batch, layout: Layout, sky: [u8; 3]) {
-    batch.rect(rect(layout), CLEAR, tint(sky, 1.0));
+/// Where the cover stands as it moves: its rectangle (grown by the pop about its bottom centre,
+/// sunk into the floor), the corner it turns about and how far, clockwise.
+pub fn placed(layout: Layout, moves: &Moves) -> (Rect, (f32, f32), f32) {
+    let rest = rect(layout);
+    let side = SIDE * (1.0 + moves.pop);
+    let r = Rect {
+        x: rest.x + (SIDE - side) / 2.0,
+        y: rest.y + SIDE - side + moves.sink,
+        w: side,
+        h: side,
+    };
+    let bottom = r.y + r.h;
+    let pivot = if moves.degrees > 0.0 {
+        (r.x + r.w, bottom)
+    } else {
+        (r.x, bottom)
+    };
+    (r, pivot, moves.degrees)
+}
+
+/// `p` turned clockwise by `degrees` about `pivot`, as `tilt::quad` turns.
+fn turn(p: (f32, f32), pivot: (f32, f32), degrees: f32) -> (f32, f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (dx, dy) = (p.0 - pivot.0, p.1 - pivot.1);
+    (pivot.0 + dx * cos - dy * sin, pivot.1 + dx * sin + dy * cos)
+}
+
+/// The moved cover's corners grown by `grow`: top left, top right, bottom right, bottom left.
+pub fn corners(layout: Layout, moves: &Moves, grow: f32) -> [(f32, f32); 4] {
+    let (r, pivot, degrees) = placed(layout, moves);
+    let (x0, y0, x1, y1) = (r.x - grow, r.y - grow, r.x + r.w + grow, r.y + r.h + grow);
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| turn(p, pivot, degrees))
+}
+
+/// Clears the sky's dots from around the moved cover, in the sky's colour.
+pub fn cut_out(batch: &mut Batch, layout: Layout, moves: &Moves, sky: [u8; 3]) {
+    batch.polygon(&corners(layout, moves, 0.0), CLEAR, tint(sky, 1.0));
+}
+
+/// The band's width at the top and how far its bottom lies to the left, as shares of the side.
+pub const BAND_WIDTH: f32 = 0.2;
+pub const BAND_SLANT: f32 = 0.25;
+
+/// The hat's band on the moved cover: a slanted parallelogram cut to the cover, at most six
+/// corners.
+#[derive(Debug, Clone, Copy)]
+pub struct Band {
+    corners: [(f32, f32); 6],
+    len: usize,
+}
+
+impl Band {
+    pub fn points(&self) -> &[(f32, f32)] {
+        &self.corners[..self.len]
+    }
+}
+
+/// The band of `moves`, if a hat lit one.
+pub fn band(layout: Layout, moves: &Moves) -> Option<Band> {
+    let left = moves.band?;
+    // In the cover's own shares: x from its left, y from its top.
+    let shape = [
+        (left, 0.0),
+        (left + BAND_WIDTH, 0.0),
+        (left + BAND_WIDTH - BAND_SLANT, 1.0),
+        (left - BAND_SLANT, 1.0),
+    ];
+    let mut cut = Band {
+        corners: [(0.0, 0.0); 6],
+        len: 0,
+    };
+    // Cut to 0 <= x <= 1, one side after the other (y lies within the cover already).
+    let mut kept = [(0.0, 0.0); 6];
+    let mut n = 0;
+    clip(&shape, &mut kept, &mut n, |p| p.0, 0.0);
+    let once = kept;
+    clip(&once[..n], &mut cut.corners, &mut cut.len, |p| -p.0, -1.0);
+    let (r, pivot, degrees) = placed(layout, moves);
+    for p in &mut cut.corners[..cut.len] {
+        *p = turn((r.x + p.0 * r.w, r.y + p.1 * r.h), pivot, degrees);
+    }
+    (cut.len >= 3).then_some(cut)
+}
+
+/// Keeps the part of the convex outline `from` where `side(p) >= at`, into `into`.
+fn clip(
+    from: &[(f32, f32)],
+    into: &mut [(f32, f32); 6],
+    len: &mut usize,
+    side: impl Fn((f32, f32)) -> f32,
+    at: f32,
+) {
+    *len = 0;
+    for (i, &a) in from.iter().enumerate() {
+        let b = from[(i + 1) % from.len()];
+        let (da, db) = (side(a) - at, side(b) - at);
+        if da >= 0.0 {
+            into[*len] = a;
+            *len += 1;
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let k = da / (da - db);
+            into[*len] = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+            *len += 1;
+        }
+    }
 }
 
 /// The sleeve: its field and the wedge's corners.
@@ -289,7 +392,7 @@ mod tests {
         use crate::batch::tests::{coverage, top};
         let layout = Layout { dx: -9.0, dy: 4.0 };
         let mut batch = Batch::default();
-        cut_out(&mut batch, layout, [10, 20, 30]);
+        cut_out(&mut batch, layout, &Moves::REST, [10, 20, 30]);
         let r = rect(layout);
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         for (by, share) in [(CLEAR - 1.0, 1.0), (CLEAR + 1.0, 0.0)] {
@@ -305,6 +408,154 @@ mod tests {
             }
         }
         assert_eq!(top(&batch, (x, y)), Some([10, 20, 30, 255]));
+    }
+
+    mod moved {
+        use super::super::*;
+        use crate::batch::tests::coverage;
+
+        const AT: Layout = Layout { dx: 7.0, dy: -3.0 };
+
+        fn turned(degrees: f32) -> Moves {
+            Moves {
+                degrees,
+                ..Moves::REST
+            }
+        }
+
+        fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+            (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+        }
+
+        #[test]
+        fn at_rest_it_stands_where_it_stood() {
+            let (r, _, degrees) = placed(AT, &Moves::REST);
+            let rest = rect(AT);
+            assert_eq!((r.x, r.y, r.w, r.h), (rest.x, rest.y, rest.w, rest.h));
+            assert_eq!(degrees, 0.0);
+        }
+
+        #[test]
+        fn the_cover_turns_about_the_corner_it_leans_to() {
+            let r = rect(AT);
+            let (right, left) = ((r.x + r.w, r.y + r.h), (r.x, r.y + r.h));
+            // Corners: top left, top right, bottom right, bottom left.
+            let leans_right = corners(AT, &turned(SWAY), 0.0);
+            assert!(near(leans_right[2], right), "{leans_right:?}");
+            assert!(leans_right[3].1 < left.1, "the other corner lifts");
+            assert!(leans_right[0].0 > r.x, "the top goes right");
+            let leans_left = corners(AT, &turned(-SWAY), 0.0);
+            assert!(near(leans_left[3], left), "{leans_left:?}");
+            assert!(leans_left[2].1 < right.1);
+            let (_, pivot, _) = placed(AT, &turned(-SWAY));
+            assert!(near(pivot, left));
+        }
+
+        #[test]
+        fn the_raised_corner_lifts_by_its_side_times_the_sine() {
+            let r = rect(AT);
+            let c = corners(AT, &turned(SWAY), 0.0);
+            let lift = r.y + r.h - c[3].1;
+            assert!(
+                (lift - SIDE * SWAY.to_radians().sin()).abs() < 1e-2,
+                "{lift}"
+            );
+            assert!(lift > 34.0 && lift < 36.0, "{lift}");
+        }
+
+        #[test]
+        fn the_pop_grows_about_the_bottom_centre() {
+            let moves = Moves {
+                pop: POP,
+                ..Moves::REST
+            };
+            let (r, _, _) = placed(AT, &moves);
+            let rest = rect(AT);
+            assert!((r.w - SIDE * (1.0 + POP)).abs() < 1e-3 && r.w == r.h);
+            assert!((r.x + r.w / 2.0 - (rest.x + rest.w / 2.0)).abs() < 1e-3);
+            assert!((r.y + r.h - (rest.y + rest.h)).abs() < 1e-3);
+        }
+
+        #[test]
+        fn sinking_moves_the_whole_cover_down() {
+            let moves = Moves {
+                sink: KNEES,
+                degrees: SWAY,
+                ..Moves::REST
+            };
+            let (sunk, up) = (corners(AT, &moves, 0.0), corners(AT, &turned(SWAY), 0.0));
+            for (a, b) in sunk.iter().zip(up) {
+                assert!(near(*a, (b.0, b.1 + KNEES)), "{a:?} {b:?}");
+            }
+        }
+
+        #[test]
+        fn the_cut_out_follows_the_turned_cover() {
+            let moves = Moves {
+                degrees: -SWAY,
+                sink: 9.0,
+                ..Moves::REST
+            };
+            let mut batch = Batch::default();
+            cut_out(&mut batch, AT, &moves, [1, 2, 3]);
+            let c = corners(AT, &moves, 0.0);
+            for i in 0..4 {
+                let (a, b) = (c[i], c[(i + 1) % 4]);
+                let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+                // Outward normal of a clockwise outline on a y-down screen.
+                let out = ((b.1 - a.1) / len, -(b.0 - a.0) / len);
+                for (by, share) in [(CLEAR - 1.0, 1.0), (CLEAR + 1.0, 0.0)] {
+                    let at = (mid.0 + out.0 * by, mid.1 + out.1 * by);
+                    assert_eq!(coverage(&batch, at), share, "edge {i} by {by}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_band_stays_inside_the_cover() {
+            for degrees in [-SWAY, 0.0, SWAY] {
+                for i in 0..=20 {
+                    let left = i as f32 / 20.0;
+                    let moves = Moves {
+                        degrees,
+                        sink: 5.0,
+                        pop: POP,
+                        band: Some(left),
+                    };
+                    let band = band(AT, &moves).expect("a band");
+                    let c = corners(AT, &moves, 0.0);
+                    assert!(band.points().len() >= 3);
+                    for p in band.points() {
+                        for k in 0..4 {
+                            let (a, b) = (c[k], c[(k + 1) % 4]);
+                            let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+                            let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+                            assert!(cross / len >= -1e-3, "{p:?} outside edge {k} at {left}");
+                        }
+                    }
+                }
+            }
+            assert!(band(AT, &Moves::REST).is_none());
+        }
+
+        #[test]
+        fn the_band_slants_from_its_left_top_edge() {
+            let moves = Moves {
+                band: Some(0.5),
+                ..Moves::REST
+            };
+            let r = rect(AT);
+            let band = band(AT, &moves).unwrap();
+            let p = band.points();
+            assert!(near(p[0], (r.x + 0.5 * SIDE, r.y)), "{p:?}");
+            assert!(near(p[1], (r.x + (0.5 + BAND_WIDTH) * SIDE, r.y)));
+            assert!(near(
+                p[2],
+                (r.x + (0.5 + BAND_WIDTH - BAND_SLANT) * SIDE, r.y + SIDE)
+            ));
+            assert!(near(p[3], (r.x + (0.5 - BAND_SLANT) * SIDE, r.y + SIDE)));
+        }
     }
 
     mod groove {

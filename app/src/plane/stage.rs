@@ -502,7 +502,12 @@ impl Stage {
             }
         }
         if pick_cover(content, view) != Pick::Nothing {
-            cover::cut_out(&mut self.sky, self.layout, view.scene.sky);
+            cover::cut_out(
+                &mut self.sky,
+                self.layout,
+                &cover::Moves::REST,
+                view.scene.sky,
+            );
         }
         if figure {
             let field = self.layout.figure();
