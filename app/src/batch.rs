@@ -11,6 +11,8 @@
 use crate::draw::Rect;
 
 /// How far a shape's quad reaches past its outline, in pixels: the soft edge needs half a pixel.
+/// Like `EDGE`, it counts the shape's own pixels: a block scaled well below 1 would narrow the
+/// soft edge on the screen.
 pub const PAD: f32 = 1.0;
 
 /// One corner of a triangle. Two colours, so that the track change's circle (B2) needs no other
@@ -90,7 +92,10 @@ impl Batch {
     /// outline moved in and out by half a pixel (mitred corners); the inside of the inner outline
     /// is cut into triangles drawn full. The strips and the inside meet without a gap or an
     /// overlap. A grown polygon adds a capsule of radius `grow` along every edge, which is
-    /// exactly the outline moved out.
+    /// exactly the outline moved out; where two of them meet at a corner, their soft ends lie on
+    /// each other, so a grown polygon is only for an opaque colour. A polygon is meant to be wider
+    /// than a pixel everywhere: where it is thinner (a needle's tip, a ridge squashed flat), its
+    /// inner outline folds over and draws full, and twice; it does not fade like a thin disc.
     pub fn polygon(&mut self, points: &[(f32, f32)], grow: f32, colour: [f32; 4]) {
         let mut outline = std::mem::take(&mut self.outline);
         let mut ring = std::mem::take(&mut self.ring);
@@ -113,8 +118,8 @@ impl Batch {
     }
 
     /// Cuts the polygon into triangles by cutting off ears: a convex corner with no other point
-    /// in its triangle. A flat corner left by an earlier cut is dropped. `turn` is the sign of the
-    /// area: a convex corner turns the same way.
+    /// in its triangle. A flat corner left by an earlier cut is cut off as well. `turn` is the
+    /// sign of the area: a convex corner turns the same way.
     fn fill(&mut self, points: &[(f32, f32)], ring: &mut Vec<usize>, turn: f32, ink: [u8; 4]) {
         ring.clear();
         ring.extend(0..points.len());
@@ -124,33 +129,33 @@ impl Batch {
                 let [a, b, c] = [(k + m - 1) % m, k, (k + 1) % m].map(|i| ring[i]);
                 (a, b, c)
             };
-            let cut = (0..m).find_map(|k| {
+            let cut = (0..m).find(|&k| {
                 let (a, b, c) = corner(k);
                 let [pa, pb, pc] = [a, b, c].map(|i| points[i]);
+                // A flat corner is cut off too: its triangle has no area here, but once the
+                // outline is moved in it fills the sliver the corner would leave open.
                 if flat(pa, pb, pc) {
-                    return Some((k, false));
+                    return true;
                 }
                 let convex = cross(pa, pb, pc) * turn > 0.0;
                 let empty = ring
                     .iter()
                     .filter(|&&j| j != a && j != b && j != c)
                     .all(|&j| !inside(points[j], (pa, pb, pc), turn));
-                (convex && empty).then_some((k, true))
+                convex && empty
             });
             // Only an outline that crosses itself has no ear: what is left stays open.
-            let Some((k, ear)) = cut else { break };
-            if ear {
-                let (a, b, c) = corner(k);
-                let full = |i: usize| Vertex {
-                    pos: shifted(points, i, turn, -EDGE),
-                    local: [0.0, 0.0],
-                    shape: FULL,
-                    old: ink,
-                    new: ink,
-                };
-                self.vertices
-                    .extend_from_slice(&[full(a), full(b), full(c)]);
-            }
+            let Some(k) = cut else { break };
+            let (a, b, c) = corner(k);
+            let full = |i: usize| Vertex {
+                pos: shifted(points, i, turn, -EDGE),
+                local: [0.0, 0.0],
+                shape: FULL,
+                old: ink,
+                new: ink,
+            };
+            self.vertices
+                .extend_from_slice(&[full(a), full(b), full(c)]);
             ring.remove(k);
         }
     }
@@ -333,7 +338,9 @@ pub(crate) mod tests {
             let local =
                 [0, 1].map(|i| wa * t[0].local[i] + wb * t[1].local[i] + wc * t[2].local[i]);
             let d = distance(local, t[0].shape);
-            most = most.max((0.5 - d).clamp(0.0, 1.0));
+            // As the shader: a shape thinner than a pixel covers only that share of it.
+            let thin = (2.0 * t[0].shape[0].min(t[0].shape[1])).clamp(0.0, 1.0);
+            most = most.max((0.5 - d).clamp(0.0, 1.0) * thin);
         }
         most
     }
@@ -607,6 +614,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shape_shrinking_to_nothing_fades_with_it() {
+        let centre = |radius: f32| {
+            let mut batch = Batch::default();
+            batch.disc((10.0, 10.0), radius, 0.0, RED);
+            coverage(&batch, (10.0, 10.0))
+        };
+        assert!(centre(0.05) <= 0.1);
+        let sizes = [0.05, 0.1, 0.2, 0.3, 0.5];
+        assert!(sizes.windows(2).all(|w| centre(w[0]) < centre(w[1])));
+        assert_eq!(centre(0.5), 1.0);
+        let mut line = Batch::default();
+        let hair = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 0.01,
+            h: 40.0,
+        };
+        line.rect(hair, 0.0, RED);
+        assert!(coverage(&line, (10.0, 30.0)) <= 0.02);
+    }
+
+    #[test]
     fn a_capsule_with_one_end_is_a_disc() {
         let mut capsule = Batch::default();
         capsule.capsule((50.0, 50.0), (50.0, 50.0), 12.0, 2.0, RED);
@@ -749,16 +778,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_self_crossing_outline_ends() {
-        // A bow tie is no simple polygon: it may be drawn wrong, but it is drawn and returns.
+    fn an_outline_with_no_area_draws_nothing() {
+        // A bow tie is no simple polygon, and its two halves cancel to no area.
         let mut batch = Batch::default();
         batch.polygon(
             &[(0.0, 0.0), (50.0, 50.0), (50.0, 0.0), (0.0, 50.0)],
             0.0,
             RED,
         );
-        batch.disc((10.0, 10.0), 3.0, 0.0, RED);
-        assert!(batch.vertices().len() >= 6);
+        assert!(batch.vertices().is_empty());
+    }
+
+    #[test]
+    fn a_flat_corner_left_by_a_cut_leaves_no_crack() {
+        // (316, 170), (230, 200) and (187, 215) lie on a line: after cuts they meet as a corner
+        // with no area, which the inner outline turns into a sliver that must be drawn.
+        let points = [
+            (230.0, 200.0),
+            (239.0, 210.0),
+            (270.0, 239.0),
+            (273.0, 268.0),
+            (259.0, 293.0),
+            (215.0, 248.0),
+            (203.0, 240.0),
+            (196.0, 220.0),
+            (157.0, 290.0),
+            (187.0, 215.0),
+            (111.0, 265.0),
+            (98.0, 240.0),
+            (101.0, 213.0),
+            (101.0, 187.0),
+            (135.0, 174.0),
+            (176.0, 182.0),
+            (175.0, 169.0),
+            (183.0, 164.0),
+            (179.0, 92.0),
+            (202.0, 170.0),
+            (209.0, 171.0),
+            (243.0, 132.0),
+            (229.0, 173.0),
+            (244.0, 176.0),
+            (316.0, 170.0),
+        ];
+        let mut batch = Batch::default();
+        batch.polygon(&points, 0.0, RED);
+        assert_eq!(coverage(&batch, (213.14, 205.11)), 1.0);
+        for p in grid((207.0, 192.0), 110.0, 0.53) {
+            if to_polygon(p, &points) < -2.5 {
+                assert_eq!(coverage(&batch, p), 1.0, "a crack at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sharp_corner_is_cut_at_the_mitre() {
+        let spike = [(1400.0, 520.0), (1460.0, 360.0), (1480.0, 520.0)];
+        let mut batch = Batch::default();
+        batch.polygon(&spike, 0.0, RED);
+        // Straight out of the tip, along the bisector of its two edges.
+        let unit = |(x, y): (f32, f32)| (x / x.hypot(y), y / x.hypot(y));
+        let (u, v) = (unit((-60.0, 160.0)), unit((20.0, 160.0)));
+        let out = unit((-(u.0 + v.0), -(u.1 + v.1)));
+        let at = |d: f32| (1460.0 + out.0 * d, 360.0 + out.1 * d);
+        assert_eq!(coverage(&batch, at(MITRE * EDGE + 0.5)), 0.0);
+        assert!(coverage(&batch, at(-2.0)) > 0.0, "the tip is there");
+    }
+
+    #[test]
+    fn a_needle_ends_near_its_tip() {
+        // Half a degree each side: an uncut mitre would reach about 50 px past the tip.
+        let needle = [(100.0, 200.0), (101.0, 0.0), (102.0, 200.0)];
+        let mut batch = Batch::default();
+        batch.polygon(&needle, 0.0, RED);
+        for beyond in [MITRE * EDGE + 0.5, 10.0, 40.0] {
+            assert_eq!(
+                coverage(&batch, (101.0, -beyond)),
+                0.0,
+                "{beyond} px past the tip"
+            );
+        }
     }
 
     #[test]

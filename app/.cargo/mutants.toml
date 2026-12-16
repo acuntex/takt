@@ -80,4 +80,9 @@ exclude_re = [
   # branch at 1.0 either way.
   '^src/react\.rs:\d+:\d+: replace > with >= in Engine::fire_onsets',
   '^src/react\.rs:\d+:\d+: replace < with <= in (Engine::fire_onsets|onset_nod_at)',
+  # `>= 0.0` against `> 0.0` in the batch's `inside`: it differs only for a point exactly on an edge of
+  # a candidate ear. On the diagonal, that point's own edges run outside the otherwise empty triangle,
+  # so the ear lies inside the polygon and cutting it first or later fills the same area; on an outer
+  # edge the outline would touch itself, which is no simple polygon.
+  '^src/batch\.rs:\d+:\d+: replace >= with > in inside',
 ]

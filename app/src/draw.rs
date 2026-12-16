@@ -128,7 +128,9 @@ void main() {
 /// corner radius `s.z`), in screen pixels (times the block's scale, `fade.x`), covers it from full
 /// half a pixel inside to nothing half a pixel outside. Only the alpha takes the coverage, the
 /// block's alpha (`fade.y`) and nothing of the veil, which darkens the colour (`fade.z` is what it
-/// keeps). The precision is high where there is one: `l` runs to a thousand pixels.
+/// keeps). A shape thinner than a pixel covers only that share of it (`thin`), so a shape that
+/// shrinks to nothing fades with it. The precision is high where there is one: `l` runs to a
+/// thousand pixels.
 const SHAPE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -138,7 +140,8 @@ varying vec2 l; varying vec3 s; varying vec4 c; uniform vec3 fade;
 void main() {
   vec2 q = abs(l) - (s.xy - s.z);
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s.z;
-  gl_FragColor = vec4(c.rgb * fade.z, c.a * fade.y * clamp(0.5 - d * fade.x, 0.0, 1.0));
+  float thin = clamp(2.0 * min(s.x, s.y) * fade.x, 0.0, 1.0);
+  gl_FragColor = vec4(c.rgb * fade.z, c.a * fade.y * thin * clamp(0.5 - d * fade.x, 0.0, 1.0));
 }";
 
 /// The field stretched over the frame: the field as it is (its texels are the blocks of the
