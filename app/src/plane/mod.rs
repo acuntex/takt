@@ -16,6 +16,7 @@ pub mod legend;
 pub mod mist;
 pub mod ridge;
 pub mod sky;
+pub mod splash;
 pub mod stage;
 pub mod texts;
 pub mod title;
