@@ -250,7 +250,6 @@ impl Music {
                 self.hits.push(frame.clone());
             }
             match frame.data {
-                Data::Beat { .. } => {}
                 Data::Pulse {
                     beat,
                     period_ms,

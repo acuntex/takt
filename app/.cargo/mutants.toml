@@ -101,4 +101,14 @@ exclude_re = [
   # `beat.at > now` against `>=` in the `held.retain` of `Music::step`: a held beat dated exactly `now`
   # has just sounded or was passed over, and `server_beat` passes over it again in the next step.
   '^src/music\.rs:\d+:41: replace > with >= in Music::step',
+  # `loudness > self.energy` in `Music::step` picks the time constant: when the two are equal the step
+  # is 0 whichever is used.
+  '^src/music\.rs:\d+:31: replace > with >= in Music::step',
+  # The loop in `Music::step` sounds what is due and ends at a beat still to come. With its guard always
+  # true or turned round, with a beat that is never noted, or with a beat that may follow itself, the
+  # loop never ends (the run reports a timeout), so no test can pin it.
+  '^src/music\.rs:\d+:31: replace match guard beat\.at <= now with true in Music::step',
+  '^src/music\.rs:\d+:39: replace <= with > in Music::step',
+  '^src/music\.rs:\d+:9: replace Music::sound with \(\)',
+  '^src/music\.rs:\d+:17: replace \+ with - in Music::server_beat',
 ]
