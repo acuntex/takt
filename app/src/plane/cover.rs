@@ -61,5 +61,6 @@ mod tests {
         assert_eq!(a.1, b.1);
         assert!(c.1 < b.1 && c.0 == b.0);
         assert!(c.1 > field.y, "the wedge does not reach the top");
+        assert_eq!(b.1 - c.1, WEDGE * SIDE);
     }
 }

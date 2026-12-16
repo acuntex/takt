@@ -102,6 +102,17 @@ mod tests {
     }
 
     #[test]
+    fn a_word_as_wide_as_the_column_fits() {
+        // Eight letters at 140 are exactly the column.
+        assert_eq!(fit("Abcdefgh", &width).size, 140);
+    }
+
+    #[test]
+    fn a_line_is_its_cap_height_and_its_gap_apart() {
+        assert!((pitch(100) - 103.0).abs() < 1e-3, "{}", pitch(100));
+    }
+
+    #[test]
     fn a_word_too_wide_for_the_column_takes_a_smaller_size() {
         // Ten letters are 700 px at 140 and 540 px at 108: one line at 108, not broken at 140.
         let fitted = fit("Wonderwall", &width);

@@ -329,6 +329,55 @@ mod tests {
     }
 
     #[test]
+    fn listening_forgets_the_number_and_a_pause_keeps_it() {
+        let pulse = |bpm| (facts(Source::Pulse, bpm, false), place(None, false));
+        let listening = (facts(Source::Onsets, 120.0, false), place(None, false));
+        let mut k = Knowledge::new();
+        k.step(0.1, Mode::Playing, Some(&pulse(120.0)));
+        k.step(0.1, Mode::Playing, Some(&listening));
+        // A new pulse after listening is shown at once, without the hold.
+        assert_eq!(
+            k.step(0.1, Mode::Playing, Some(&pulse(100.0))).0,
+            "FIRST PLAY · PULSE 100"
+        );
+        // A pause without facts keeps it, so the old number is held after the pause.
+        k.step(0.1, Mode::Paused, None);
+        assert_eq!(
+            k.step(0.1, Mode::Playing, Some(&pulse(103.0))).0,
+            "FIRST PLAY · PULSE 100"
+        );
+    }
+
+    #[test]
+    fn the_new_number_shows_on_the_step_it_is_taken() {
+        let fast = (facts(Source::Pulse, 123.0, false), place(None, false));
+        let mut k = Knowledge::new();
+        k.step(
+            0.1,
+            Mode::Playing,
+            Some(&(facts(Source::Pulse, 120.0, false), None)),
+        );
+        let text = loop {
+            let text = k.step(0.1, Mode::Playing, Some(&fast)).0.to_owned();
+            if k.bpm == Some(123) {
+                break text;
+            }
+        };
+        assert_eq!(text, "FIRST PLAY · PULSE 123");
+    }
+
+    #[test]
+    fn the_words_settle_on_a_smooth_curve() {
+        let pulse = (facts(Source::Pulse, 120.0, false), place(None, false));
+        let mut k = Knowledge::new();
+        k.step(0.1, Mode::Playing, Some(&pulse));
+        assert_eq!(
+            k.step(FRESH + SETTLE / 2.0, Mode::Playing, Some(&pulse)).1,
+            0.5
+        );
+    }
+
+    #[test]
     fn new_words_are_fresh_for_a_while_then_settle() {
         let mut k = Knowledge::new();
         let pulse = (facts(Source::Pulse, 120.0, false), place(None, false));

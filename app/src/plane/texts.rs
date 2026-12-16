@@ -63,6 +63,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_line_is_spaced_by_two_pixels() {
+        assert_eq!(tracking(), 2);
+    }
+
+    #[test]
     fn time_and_total_read_as_the_reference() {
         assert_eq!(time(0), "0:00");
         assert_eq!(time(61_999), "1:01");
