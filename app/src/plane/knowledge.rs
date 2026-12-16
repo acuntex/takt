@@ -357,13 +357,17 @@ mod tests {
             Mode::Playing,
             Some(&(facts(Source::Pulse, 120.0, false), None)),
         );
-        let text = loop {
-            let text = k.step(0.1, Mode::Playing, Some(&fast)).0.to_owned();
+        // Bounded, so a broken hold ends the test instead of looping for ever.
+        let steps = (BPM_HOLD / 0.1) as usize + 10;
+        let mut text = None;
+        for _ in 0..steps {
+            let line = k.step(0.1, Mode::Playing, Some(&fast)).0.to_owned();
             if k.bpm == Some(123) {
-                break text;
+                text = Some(line);
+                break;
             }
-        };
-        assert_eq!(text, "FIRST PLAY · PULSE 123");
+        }
+        assert_eq!(text.as_deref(), Some("FIRST PLAY · PULSE 123"));
     }
 
     #[test]
