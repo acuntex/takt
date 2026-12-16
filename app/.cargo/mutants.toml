@@ -126,11 +126,12 @@ exclude_re = [
   # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
   # the hand would fly for ever (the run reports a timeout), so no test can pin it.
   '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
-  # The stage's drawing (`Stage::draw`, `draw_cover`, `draw_texts`, `put`, `Text`, `Stage::take`)
-  # uploads and draws through the GL renderer, which needs a window and a context; what it draws is
-  # decided by tested functions (`pick_cover`, `Stage::wants` and `accepts`, `floor::rects`,
-  # `title::baselines`, `texts::places`). `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|put)\b',
+  # The stage's drawing (`Stage::draw`, `draw_cover`, `draw_texts`, `draw_mark`, `put`, `Text`,
+  # `Stage::take`) uploads and draws through the GL renderer, which needs a window and a context; what
+  # it draws is decided by tested functions (`pick_cover`, `Stage::wants` and `accepts`,
+  # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
+  # `Label::size` is only ever set by `Label::set`, exempted above.
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.
