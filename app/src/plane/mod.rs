@@ -13,3 +13,4 @@ pub mod sky;
 pub mod stage;
 pub mod texts;
 pub mod title;
+pub mod wave;
