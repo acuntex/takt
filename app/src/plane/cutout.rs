@@ -49,7 +49,7 @@ pub fn around(lines: &[(&Rgba, f32)]) -> Option<CutOut> {
     }
     let grown = distances(&letter, w, (CLEAR + CLOSE) as usize);
     let outside: Vec<bool> = grown.iter().map(|&d| d > CLEAR + CLOSE).collect();
-    let inside = distances(&outside, w, CLOSE as usize + 1);
+    let inside = distances(&outside, w, CLOSE as usize);
 
     // One pixel around the cleared outline stays empty, for a clean edge between two pixels.
     let border = CLEAR as usize + 1;

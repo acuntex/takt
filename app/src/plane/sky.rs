@@ -257,6 +257,8 @@ mod tests {
         let sky = Sky::of(&square(|_, _| [90; 3]));
         let lowest = sky.dots.iter().map(|d| d.y).fold(f32::MIN, f32::max);
         assert_eq!(lowest, PLANE - LIFT);
+        // The lowest row has a dot at the screen's left edge, the next one half a step in.
+        assert_eq!(at(&sky, 0.0, lowest).x, 0.0);
         let first = at(&sky, 960.0, lowest);
         let above = at(&sky, first.x + PITCH / 2.0, lowest - ROW);
         assert!((above.x - first.x - PITCH / 2.0).abs() < 0.01);
@@ -289,6 +291,8 @@ mod tests {
             at(&sky, 300.0, 300.0).radius
         };
         assert_eq!(half([90, 20, 20]), R_FILLED);
+        // A pale colour too: its spread is well below its brightness.
+        assert_eq!(half([90, 60, 60]), R_FILLED);
         assert_eq!(half([40, 40, 40]), R_MIN);
         // Too dark to be a colour, and too near to grey.
         assert_eq!(half([40, 4, 4]), R_MIN);

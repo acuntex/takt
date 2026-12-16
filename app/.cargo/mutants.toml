@@ -154,4 +154,14 @@ exclude_re = [
   # `1.0 - v <= WEDGE * u` against `<` in `Sky::sleeve`: they differ only for a dot exactly on the
   # wedge's edge, and none of the grid's 1120 lies there (counted).
   '^src/plane/sky\.rs:\d+:\d+: replace <= with < in Sky::sleeve',
+  # `i % w` against `i + w` in the cut-out's `around`: the letters then lie up to a whole picture to the
+  # right, and the distances over that field take minutes (the run reports a timeout).
+  '^src/plane/cutout\.rs:\d+:39: replace % with \+ in around',
+  # `CLEAR + CLOSE` against `CLEAR * CLOSE` in `pad` only makes the field's empty margin wider, which is
+  # cut off again: the same picture comes out.
+  '^src/plane/cutout\.rs:\d+:22: replace \+ with \* in around',
+  # In the sky's `grid`, `/ ROW` and `/ PITCH` against `*` ask for millions of dots (the run reports a
+  # timeout). `+ DRIFT.1` against `-` gives the same 20 rows: 19.9 and 19.1 are both rounded up.
+  '^src/plane/sky\.rs:\d+:(49|50): replace / with \* in grid',
+  '^src/plane/sky\.rs:\d+:31: replace \+ with - in grid',
 ]

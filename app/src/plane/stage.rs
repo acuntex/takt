@@ -920,6 +920,22 @@ mod tests {
     }
 
     #[test]
+    fn the_sleeve_has_the_track_s_hue_at_its_own_brightnesses() {
+        let colours = crate::status::Colors {
+            primary: Some([200, 40, 40]),
+            ..Default::default()
+        };
+        let [field, wedge] = sleeve_colours(&crate::plane::colours::derive(Some(&colours)));
+        for (colour, y) in [(field, cover::SLEEVE_Y), (wedge, cover::WEDGE_Y)] {
+            assert!(
+                (crate::palette::luma(colour) - y).abs() < 1.5,
+                "{colour:?} for {y}"
+            );
+            assert!(colour[0] > colour[1] && colour[0] > colour[2], "{colour:?}");
+        }
+    }
+
+    #[test]
     fn the_sky_holds_the_dots_of_the_cover_or_of_the_sleeve() {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
