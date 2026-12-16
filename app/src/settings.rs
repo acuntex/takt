@@ -55,9 +55,9 @@ const CLOSE_AFTER: Duration = Duration::from_secs(180);
 const LAYER_DIM: f32 = 0.45;
 const DIM_MS: f32 = 1400.0;
 const WAKE_MS: f32 = 600.0;
-/// The About card opens in 500 ms and closes at 0.7 times that.
-const ABOUT_IN_MS: f32 = 500.0;
-const ABOUT_OUT_MS: f32 = 350.0;
+/// The About sheet moves in and out like every layer (design S 8.3).
+const ABOUT_IN_MS: f32 = 250.0;
+const ABOUT_OUT_MS: f32 = 200.0;
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// are all here; the About card is a layer of its own on top (see [`Settings::about_amount`]).
@@ -1027,17 +1027,17 @@ mod tests {
     }
 
     #[test]
-    fn the_card_comes_in_over_500_ms_and_leaves_in_350() {
+    fn the_card_comes_in_over_250_ms_and_leaves_in_200() {
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         let mut s = on_about();
         assert_eq!(s.about_amount(t0), 0.0);
         s.key_at(Key::Ok, t0);
         assert!(s.about_amount(ms(100)) > 0.0 && s.about_amount(ms(100)) < 1.0);
-        assert!((s.about_amount(ms(500)) - 1.0).abs() < 0.001);
+        assert!((s.about_amount(ms(250)) - 1.0).abs() < 0.001);
         s.key_at(Key::Back, ms(1000));
         assert!(s.about_amount(ms(1100)) < 1.0 && s.about_amount(ms(1100)) > 0.0);
-        assert!(s.about_amount(ms(1350)).abs() < 0.001, "gone after 350 ms");
+        assert!(s.about_amount(ms(1200)).abs() < 0.001, "gone after 200 ms");
     }
 
     #[test]
