@@ -716,6 +716,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_in_any_flight_is_no_jump_and_the_hand_meets_the_beats_again() {
+        for i in 0..20 {
+            // The flight into the third beat of a bar, the fourth, and the fall into the one.
+            for beat in [5.0, 5.5, 6.0] {
+                let mut play = Play::new(steady(2.0, 0.5, 30));
+                play.until(beat - 0.49 + i as f32 * 0.024, 0.02);
+                assert!(play.hand.conducting());
+                (0..10).for_each(|_| assert_eq!(play.step(0.02, false), None));
+                assert!(!play.hand.conducting());
+                assert!(!play.until(10.0, 0.02).is_empty(), "{beat} {i}");
+                assert!(play.hand.conducting());
+                assert!(play.worst <= 1.001, "{beat} {i}: {}", play.worst);
+            }
+        }
+    }
+
+    #[test]
     fn a_corrected_beat_is_still_met() {
         for by in [-0.04, 0.04] {
             let mut play = Play::new(steady(2.0, 0.6, 6));
