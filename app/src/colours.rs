@@ -1,5 +1,5 @@
-//! Every constant colour of the app, except black, white and its tints, the grey floor of the
-//! dither and what the shaders write themselves.
+//! Every constant colour of the app, except black, white and its tints, and what the shaders write
+//! themselves.
 
 /// The logo's light: the figure's stroke, light text on the brand screens, and the brand's text
 /// and light surface when the server sends no colours.
@@ -16,7 +16,7 @@ pub const SAND: [u8; 3] = [182, 172, 163];
 /// The quiet text on the Settings panel: one ink, one sand.
 pub const SETTINGS_SAND: [u8; 3] = [184, 176, 160];
 
-/// The room's colour before any light: the screen of the OS splash and of the first frame.
+/// The dark before any light: the screen of the OS splash and of the first frame.
 pub const SPLASH: [u8; 3] = [8, 8, 12];
 /// The brand's dark ground, when the server sends no colours.
 pub const BRAND_BG: [u8; 3] = [37, 16, 58];
