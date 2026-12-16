@@ -55,16 +55,16 @@ fn turn(p: (f32, f32), pivot: (f32, f32), degrees: f32) -> (f32, f32) {
     (pivot.0 + dx * cos - dy * sin, pivot.1 + dx * sin + dy * cos)
 }
 
-/// The moved cover's corners grown by `grow`: top left, top right, bottom right, bottom left.
-pub fn corners(layout: Layout, moves: &Moves, grow: f32) -> [(f32, f32); 4] {
+/// The moved cover's corners: top left, top right, bottom right, bottom left.
+pub fn corners(layout: Layout, moves: &Moves) -> [(f32, f32); 4] {
     let (r, pivot, degrees) = placed(layout, moves);
-    let (x0, y0, x1, y1) = (r.x - grow, r.y - grow, r.x + r.w + grow, r.y + r.h + grow);
+    let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| turn(p, pivot, degrees))
 }
 
 /// Clears the sky's dots from around the moved cover, in the sky's colour.
 pub fn cut_out(batch: &mut Batch, layout: Layout, moves: &Moves, sky: [u8; 3]) {
-    batch.polygon(&corners(layout, moves, 0.0), CLEAR, tint(sky, 1.0));
+    batch.polygon(&corners(layout, moves), CLEAR, tint(sky, 1.0));
 }
 
 /// The band's width at the top and how far its bottom lies to the left, as shares of the side.
@@ -149,7 +149,7 @@ pub fn sleeve(layout: Layout, moves: &Moves) -> (Outline<4>, Outline<3>) {
         (right, bottom - WEDGE * r.h),
     ];
     (
-        corners(layout, moves, 0.0),
+        corners(layout, moves),
         wedge.map(|p| turn(p, pivot, degrees)),
     )
 }
@@ -390,7 +390,7 @@ mod tests {
         let layout = Layout { dx: 0.0, dy: 0.0 };
         let (field, [a, b, c]) = sleeve(layout, &Moves::REST);
         let r = rect(layout);
-        assert_eq!(field, corners(layout, &Moves::REST, 0.0));
+        assert_eq!(field, corners(layout, &Moves::REST));
         let inside = |(x, y): (f32, f32)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
         assert!([a, b, c].into_iter().all(inside));
         // Flat at the bottom, high at the right.
@@ -410,7 +410,7 @@ mod tests {
             band: None,
         };
         let (field, [a, b, _]) = sleeve(layout, &moves);
-        let c = corners(layout, &moves, 0.0);
+        let c = corners(layout, &moves);
         assert_eq!(field, c);
         let near =
             |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3;
@@ -470,15 +470,30 @@ mod tests {
             let r = rect(AT);
             let (right, left) = ((r.x + r.w, r.y + r.h), (r.x, r.y + r.h));
             // Corners: top left, top right, bottom right, bottom left.
-            let leans_right = corners(AT, &turned(SWAY), 0.0);
+            let leans_right = corners(AT, &turned(SWAY));
             assert!(near(leans_right[2], right), "{leans_right:?}");
             assert!(leans_right[3].1 < left.1, "the other corner lifts");
             assert!(leans_right[0].0 > r.x, "the top goes right");
-            let leans_left = corners(AT, &turned(-SWAY), 0.0);
+            let leans_left = corners(AT, &turned(-SWAY));
             assert!(near(leans_left[3], left), "{leans_left:?}");
             assert!(leans_left[2].1 < right.1);
             let (_, pivot, _) = placed(AT, &turned(-SWAY));
             assert!(near(pivot, left));
+        }
+
+        #[test]
+        fn clip_keeps_the_side_it_is_asked_for() {
+            // A unit square cut at x = 0.25: the right part stays, corner for corner, with the
+            // two new points where the cut crosses the edges.
+            let square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+            let mut into = [(9.0, 9.0); 6];
+            let mut len = 0;
+            clip(&square, &mut into, &mut len, |p| p.0, 0.25);
+            let want = [(0.25, 0.0), (1.0, 0.0), (1.0, 1.0), (0.25, 1.0)];
+            assert_eq!(len, 4, "{:?}", &into[..len]);
+            for (got, want) in into[..len].iter().zip(want) {
+                assert!(near(*got, want), "{:?} against {want:?}", &into[..len]);
+            }
         }
 
         #[test]
@@ -494,7 +509,7 @@ mod tests {
                 };
                 let (r, pivot, turned) = placed(AT, &moves);
                 let q = crate::tilt::quad(r, pivot, turned, 0.0);
-                let c = corners(AT, &moves, 0.0);
+                let c = corners(AT, &moves);
                 // `quad` lists top left, top right, bottom left, bottom right.
                 for (corner, [x, y, _, _]) in [c[0], c[1], c[3], c[2]].into_iter().zip(q) {
                     assert!(
@@ -508,7 +523,7 @@ mod tests {
         #[test]
         fn the_raised_corner_lifts_by_its_side_times_the_sine() {
             let r = rect(AT);
-            let c = corners(AT, &turned(SWAY), 0.0);
+            let c = corners(AT, &turned(SWAY));
             let lift = r.y + r.h - c[3].1;
             assert!(
                 (lift - SIDE * SWAY.to_radians().sin()).abs() < 1e-2,
@@ -537,7 +552,7 @@ mod tests {
                 degrees: SWAY,
                 ..Moves::REST
             };
-            let (sunk, up) = (corners(AT, &moves, 0.0), corners(AT, &turned(SWAY), 0.0));
+            let (sunk, up) = (corners(AT, &moves), corners(AT, &turned(SWAY)));
             for (a, b) in sunk.iter().zip(up) {
                 assert!(near(*a, (b.0, b.1 + KNEES)), "{a:?} {b:?}");
             }
@@ -552,7 +567,7 @@ mod tests {
             };
             let mut batch = Batch::default();
             cut_out(&mut batch, AT, &moves, [1, 2, 3]);
-            let c = corners(AT, &moves, 0.0);
+            let c = corners(AT, &moves);
             for i in 0..4 {
                 let (a, b) = (c[i], c[(i + 1) % 4]);
                 let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
@@ -578,7 +593,7 @@ mod tests {
                         band: Some(left),
                     };
                     let band = band(AT, &moves).expect("a band");
-                    let c = corners(AT, &moves, 0.0);
+                    let c = corners(AT, &moves);
                     assert!(band.points().len() >= 3);
                     for p in band.points() {
                         for k in 0..4 {
