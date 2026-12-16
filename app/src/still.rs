@@ -12,6 +12,8 @@
 //! - `TAKT_SHOT_RESTART=ready|failed`: the restart hint at once.
 //! - `TAKT_SHOT_SHAPES=1`: the sheet of flat shapes (`sheet_draw`) instead of the screen, to judge
 //!   their edges.
+//! - `TAKT_SHOT_CIRCLE=<share>`: shapes, text and a picture in two colours cut by the track change's
+//!   circle (`sheet_draw::circle`), its radius that share of the full one, instead of the screen.
 //! - `TAKT_DOCK=play|prev|next|settings|seek`: the dock with the focus there.
 //! - `TAKT_POINTER=<x>,<y>`: the pointer there, as a hover would (with a track only).
 //! - `TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done|dim`: the Settings panel
@@ -46,6 +48,7 @@ pub struct Still {
     idle_s: Option<f32>,
     restart: Option<String>,
     shapes: bool,
+    circle: Option<f32>,
     dock: Option<String>,
     pointer: Option<(f32, f32)>,
     settings: Option<String>,
@@ -88,6 +91,7 @@ impl Still {
             idle_s: float("TAKT_SHOT_IDLE_S"),
             restart: get("TAKT_SHOT_RESTART"),
             shapes: get("TAKT_SHOT_SHAPES").is_some(),
+            circle: float("TAKT_SHOT_CIRCLE"),
             dock: get("TAKT_DOCK"),
             pointer: get("TAKT_POINTER")
                 .and_then(|v| v.split_once(',').map(|(x, y)| (x.to_owned(), y.to_owned())))
@@ -157,6 +161,11 @@ impl Still {
     /// Whether the sheet of flat shapes is wanted instead of the screen.
     pub fn shapes(&self) -> bool {
         self.shapes
+    }
+
+    /// The share of the full radius, when the sheet of the colour circle is wanted.
+    pub fn circle(&self) -> Option<f32> {
+        self.circle
     }
 
     pub fn restart(&self) -> Option<restart::View> {
@@ -529,6 +538,14 @@ mod tests {
     fn the_shape_sheet_is_asked_for_by_its_switch() {
         assert!(shot(&[("TAKT_SHOT_SHAPES", "1")]).shapes());
         assert!(!shot(&[]).shapes());
+    }
+
+    #[test]
+    fn the_circle_sheet_is_asked_for_with_its_share() {
+        assert_eq!(shot(&[("TAKT_SHOT_CIRCLE", "0.5")]).circle(), Some(0.5));
+        assert_eq!(shot(&[("TAKT_SHOT_CIRCLE", "1")]).circle(), Some(1.0));
+        assert_eq!(shot(&[("TAKT_SHOT_CIRCLE", "half")]).circle(), None);
+        assert_eq!(shot(&[]).circle(), None);
     }
 
     #[test]

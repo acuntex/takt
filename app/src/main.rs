@@ -287,6 +287,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         || std::path::Path::new("/tmp/takt-gradient-test").exists();
     let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
+    if let Some((still, share)) = still.as_ref().and_then(|s| Some((s, s.circle()?))) {
+        sheet_draw::circle(&renderer, &fonts, share)?;
+        return pixels::save_png(&renderer.read_frame(), &still.path);
+    }
     if let (Some(still), Some((dir, span))) = (&still, session) {
         // No connection, no Luna call, no intro and no test pattern: only the recording.
         let mut art = Art::new(figure, None);

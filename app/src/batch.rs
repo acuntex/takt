@@ -15,8 +15,56 @@ use crate::draw::Rect;
 /// soft edge on the screen.
 pub const PAD: f32 = 1.0;
 
-/// One corner of a triangle. Two colours, so that the track change's circle (B2) needs no other
-/// layout; until then both are the same.
+/// The two colours of what is drawn: `old` outside the track change's [`Circle`], `new` inside it.
+/// One colour is both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    pub old: [f32; 4],
+    pub new: [f32; 4],
+}
+
+impl From<[f32; 4]> for Ink {
+    fn from(colour: [f32; 4]) -> Self {
+        Self {
+            old: colour,
+            new: colour,
+        }
+    }
+}
+
+impl Ink {
+    /// Both colours with their red, green and blue times `rgb` and their alpha times `alpha`: a
+    /// veil or a fade dims inside and outside the circle alike.
+    pub fn scaled(self, rgb: f32, alpha: f32) -> Self {
+        let scale = |[r, g, b, a]: [f32; 4]| [r * rgb, g * rgb, b * rgb, a * alpha];
+        Self {
+            old: scale(self.old),
+            new: scale(self.new),
+        }
+    }
+}
+
+/// The track change's circle, in screen pixels (not moved by a block): inside it every [`Ink`]
+/// shows its new colour, outside its old one. Radius 0, the default, is no circle.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Circle {
+    pub centre: (f32, f32),
+    pub radius: f32,
+}
+
+impl Circle {
+    /// The share of the new colour at the pixel whose centre is `(x, y)`: full half a pixel inside
+    /// the outline, nothing half a pixel outside, so the edge is one pixel. A circle smaller than
+    /// a pixel covers only that share of it, so radius 0 leaves everything old. This is the
+    /// shaders' rule (`draw`, `circle_glsl`), written out for the tests; the app draws by theirs.
+    #[cfg(test)]
+    pub fn cover(self, (x, y): (f32, f32)) -> f32 {
+        let distance = (x - self.centre.0).hypot(y - self.centre.1);
+        (self.radius + 0.5 - distance).clamp(0.0, 1.0) * (2.0 * self.radius).clamp(0.0, 1.0)
+    }
+}
+
+/// One corner of a triangle, with the two colours of its shape's [`Ink`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Vertex {
@@ -52,12 +100,12 @@ impl Batch {
     }
 
     /// A disc; `grow` (from 0) widens the radius, for a cut-out around it.
-    pub fn disc(&mut self, centre: (f32, f32), radius: f32, grow: f32, colour: [f32; 4]) {
+    pub fn disc(&mut self, centre: (f32, f32), radius: f32, grow: f32, ink: impl Into<Ink>) {
         if !positive(radius) {
             return;
         }
         let r = radius + grow.max(0.0);
-        self.rounded(centre, (1.0, 0.0), [r, r, r], bytes(colour));
+        self.rounded(centre, (1.0, 0.0), [r, r, r], paint(ink.into()));
     }
 
     /// A capsule from `a` to `b`: the stroke of a line `radius` wide on either side, round ends.
@@ -67,7 +115,7 @@ impl Batch {
         b: (f32, f32),
         radius: f32,
         grow: f32,
-        colour: [f32; 4],
+        ink: impl Into<Ink>,
     ) {
         if !positive(radius) {
             return;
@@ -81,7 +129,7 @@ impl Batch {
             (1.0, 0.0)
         };
         let centre = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-        self.rounded(centre, axis, [length / 2.0 + r, r, r], bytes(colour));
+        self.rounded(centre, axis, [length / 2.0 + r, r, r], paint(ink.into()));
     }
 
     /// A simple polygon in either winding; `grow` moves its outline outwards (corners round).
@@ -96,7 +144,8 @@ impl Batch {
     /// each other, so a grown polygon is only for an opaque colour. A polygon is meant to be wider
     /// than a pixel everywhere: where it is thinner (a needle's tip, a ridge squashed flat), its
     /// inner outline folds over and draws full, and twice; it does not fade like a thin disc.
-    pub fn polygon(&mut self, points: &[(f32, f32)], grow: f32, colour: [f32; 4]) {
+    pub fn polygon(&mut self, points: &[(f32, f32)], grow: f32, ink: impl Into<Ink>) {
+        let ink = ink.into();
         let mut outline = std::mem::take(&mut self.outline);
         let mut ring = std::mem::take(&mut self.ring);
         outline.clear();
@@ -104,12 +153,12 @@ impl Batch {
         drop_flat(&mut outline);
         let area = twice_area(&outline);
         if outline.len() >= 3 && area != 0.0 {
-            let (turn, ink) = (area.signum(), bytes(colour));
-            self.fill(&outline, &mut ring, turn, ink);
-            self.fringe(&outline, turn, ink);
+            let (turn, paint) = (area.signum(), paint(ink));
+            self.fill(&outline, &mut ring, turn, paint);
+            self.fringe(&outline, turn, paint);
             if grow > 0.0 {
                 for (i, &a) in outline.iter().enumerate() {
-                    self.capsule(a, outline[(i + 1) % outline.len()], grow, 0.0, colour);
+                    self.capsule(a, outline[(i + 1) % outline.len()], grow, 0.0, ink);
                 }
             }
         }
@@ -120,7 +169,7 @@ impl Batch {
     /// Cuts the polygon into triangles by cutting off ears: a convex corner with no other point
     /// in its triangle. A flat corner left by an earlier cut is cut off as well. `turn` is the
     /// sign of the area: a convex corner turns the same way.
-    fn fill(&mut self, points: &[(f32, f32)], ring: &mut Vec<usize>, turn: f32, ink: [u8; 4]) {
+    fn fill(&mut self, points: &[(f32, f32)], ring: &mut Vec<usize>, turn: f32, [old, new]: Paint) {
         ring.clear();
         ring.extend(0..points.len());
         while ring.len() >= 3 {
@@ -151,8 +200,8 @@ impl Batch {
                 pos: shifted(points, i, turn, -EDGE),
                 local: [0.0, 0.0],
                 shape: FULL,
-                old: ink,
-                new: ink,
+                old,
+                new,
             };
             self.vertices
                 .extend_from_slice(&[full(a), full(b), full(c)]);
@@ -163,34 +212,40 @@ impl Batch {
     /// The soft strip across every edge, from the outline moved in by `EDGE` to the one moved
     /// out by it: `local` runs over the distance to the edge (shifted by the half size of `FULL`),
     /// which is what the shader then measures.
-    fn fringe(&mut self, points: &[(f32, f32)], turn: f32, ink: [u8; 4]) {
+    fn fringe(&mut self, points: &[(f32, f32)], turn: f32, [old, new]: Paint) {
         for i in 0..points.len() {
             let j = (i + 1) % points.len();
             let at = |k: usize, side: f32| Vertex {
                 pos: shifted(points, k, turn, side),
                 local: [FULL[0] + side, 0.0],
                 shape: FULL,
-                old: ink,
-                new: ink,
+                old,
+                new,
             };
             self.quad([at(i, -EDGE), at(i, EDGE), at(j, -EDGE), at(j, EDGE)]);
         }
     }
 
     /// A rectangle; `grow` moves its outline outwards, so its corners get that radius.
-    pub fn rect(&mut self, rect: Rect, grow: f32, colour: [f32; 4]) {
+    pub fn rect(&mut self, rect: Rect, grow: f32, ink: impl Into<Ink>) {
         if !(positive(rect.w) && positive(rect.h)) {
             return;
         }
         let g = grow.max(0.0);
         let centre = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
         let shape = [rect.w / 2.0 + g, rect.h / 2.0 + g, g];
-        self.rounded(centre, (1.0, 0.0), shape, bytes(colour));
+        self.rounded(centre, (1.0, 0.0), shape, paint(ink.into()));
     }
 
     /// The quad of a rounded box `shape` about `centre`, turned so its x axis runs along `axis`
     /// (a unit vector), `PAD` larger than the box on every side.
-    fn rounded(&mut self, centre: (f32, f32), axis: (f32, f32), shape: [f32; 3], ink: [u8; 4]) {
+    fn rounded(
+        &mut self,
+        centre: (f32, f32),
+        axis: (f32, f32),
+        shape: [f32; 3],
+        [old, new]: Paint,
+    ) {
         let (hx, hy) = (shape[0] + PAD, shape[1] + PAD);
         let corner = |lx: f32, ly: f32| Vertex {
             pos: [
@@ -199,8 +254,8 @@ impl Batch {
             ],
             local: [lx, ly],
             shape,
-            old: ink,
-            new: ink,
+            old,
+            new,
         };
         let quad = [
             corner(-hx, -hy),
@@ -299,6 +354,13 @@ fn twice_area(points: &[(f32, f32)]) -> f32 {
 /// Whether a size is above zero: not zero, negative or unknown (NaN).
 fn positive(size: f32) -> bool {
     size > 0.0
+}
+
+/// The two colours of an [`Ink`] as the bytes the shader reads: old, then new.
+type Paint = [[u8; 4]; 2];
+
+fn paint(ink: Ink) -> Paint {
+    [bytes(ink.old), bytes(ink.new)]
 }
 
 /// A colour from 0 to 1 as the bytes the shader reads.
@@ -546,7 +608,10 @@ pub(crate) mod tests {
             assert!(disc
                 .iter()
                 .all(|v| v.new == [(i % 256) as u8, 128, 255, 255]));
-            assert!(disc.iter().all(|v| v.old == v.new), "one colour until B2");
+            assert!(
+                disc.iter().all(|v| v.old == v.new),
+                "one colour is old and new"
+            );
             assert!(disc.iter().all(|v| v.shape == [radius, radius, radius]));
         }
     }
@@ -558,6 +623,110 @@ pub(crate) mod tests {
         batch.disc((10.0, 10.0), 5.0, 0.0, [2.0, -1.0, 0.999, 0.001]);
         assert_eq!(batch.vertices()[0].new, [255, 0, 51, 128]);
         assert_eq!(batch.vertices()[6].new, [255, 0, 255, 0]);
+    }
+
+    const BLUE: [f32; 4] = [0.0, 0.2, 1.0, 1.0];
+
+    #[test]
+    fn a_shape_carries_both_colours() {
+        let ink = Ink {
+            old: RED,
+            new: BLUE,
+        };
+        let mut batch = Batch::default();
+        batch.disc((100.0, 100.0), 20.0, 0.0, ink);
+        batch.capsule((10.0, 10.0), (60.0, 30.0), 4.0, 2.0, ink);
+        batch.rect(
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                w: 30.0,
+                h: 40.0,
+            },
+            0.0,
+            ink,
+        );
+        // Grown, so that its capsules are in it too.
+        batch.polygon(&[(0.0, 0.0), (80.0, 0.0), (40.0, 60.0)], 3.0, ink);
+        assert!(batch.vertices().len() > 4 * 6);
+        for v in batch.vertices() {
+            assert_eq!((v.old, v.new), (bytes(RED), bytes(BLUE)));
+        }
+    }
+
+    #[test]
+    fn one_colour_is_the_same_old_and_new() {
+        assert_eq!(Ink::from(RED), Ink { old: RED, new: RED });
+    }
+
+    #[test]
+    fn scaled_dims_both_colours() {
+        let ink = Ink {
+            old: [0.8, 0.4, 0.2, 1.0],
+            new: [0.2, 0.6, 1.0, 0.5],
+        }
+        .scaled(0.5, 0.25);
+        assert_eq!(ink.old, [0.4, 0.2, 0.1, 0.25]);
+        assert_eq!(ink.new, [0.1, 0.3, 0.5, 0.125]);
+    }
+
+    #[test]
+    fn no_circle_leaves_everything_old() {
+        let none = Circle::default();
+        for p in [(0.0, 0.0), (0.3, 0.0), (5000.0, 5000.0)] {
+            assert_eq!(none.cover(p), 0.0, "at {p:?}");
+        }
+        let at_zero = Circle {
+            centre: (960.0, 540.0),
+            radius: 0.0,
+        };
+        assert_eq!(at_zero.cover((960.0, 540.0)), 0.0, "not even its centre");
+    }
+
+    #[test]
+    fn inside_is_new_outside_old_and_the_edge_one_pixel() {
+        let circle = Circle {
+            centre: (960.0, 540.0),
+            radius: 100.0,
+        };
+        // Along a slanted ray, (3, 4) / 5, every tenth of a pixel.
+        let at = |d: f32| (960.0 + d * 0.6, 540.0 + d * 0.8);
+        let mut last = 1.0;
+        for step in 0..=2_000 {
+            let d = step as f32 / 10.0;
+            let share = circle.cover(at(d));
+            // The pixel of the edge runs from 99.5 to 100.5; a hair's breadth around its ends is
+            // left to float rounding.
+            if d < 99.49 {
+                assert_eq!(share, 1.0, "new at {d}");
+            } else if d > 100.51 {
+                assert_eq!(share, 0.0, "old at {d}");
+            } else if d > 99.51 && d < 100.49 {
+                assert!(share > 0.0 && share < 1.0, "the edge at {d}");
+            }
+            assert!(share <= last, "never rises outwards, at {d}");
+            last = share;
+        }
+    }
+
+    #[test]
+    fn the_edge_is_where_the_radius_says() {
+        for radius in [10.0, 1_180.0] {
+            let circle = Circle {
+                centre: (100.0, 200.0),
+                radius,
+            };
+            assert!(near(circle.cover((100.0 + radius, 200.0)), 0.5), "{radius}");
+            assert!(near(circle.cover((100.0, 200.0 - radius)), 0.5), "{radius}");
+        }
+    }
+
+    #[test]
+    fn a_tiny_circle_fades_in() {
+        let centre = (50.0, 50.0);
+        let share = |radius| Circle { centre, radius }.cover(centre);
+        assert!(share(0.25) > 0.0 && share(0.25) < share(0.5));
+        assert_eq!(share(0.5), 1.0);
     }
 
     #[test]
