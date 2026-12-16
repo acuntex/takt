@@ -6,6 +6,8 @@
 // The first element that reads the place is the new figure.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::music::{Facts, Source};
+
 /// Where one beat stands in its bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
@@ -57,6 +59,10 @@ pub struct Bar {
     beats: u64,
     w: f32,
     target: f32,
+    /// The id of the newest beat fed from the facts; kept by `clear`, as ids never come twice.
+    seen: Option<u64>,
+    /// The place of that beat.
+    place: Option<Place>,
 }
 
 impl Bar {
@@ -71,12 +77,17 @@ impl Bar {
             beats: 0,
             w: W_GUESSED,
             target: W_GUESSED,
+            seen: None,
+            place: None,
         }
     }
 
     /// A new title: everything from zero.
     pub fn clear(&mut self) {
-        *self = Self::new();
+        *self = Self {
+            seen: self.seen,
+            ..Self::new()
+        };
     }
 
     /// A beat has sounded. `one`: it is flagged. `next_one`: the next beat's flag if it is queued,
@@ -93,8 +104,9 @@ impl Bar {
         }
         let count = self.metre.unwrap_or(GUESS);
         let known = self.since.is_some_and(|since| since < LOST_BARS * count);
-        if let Some(since) = self.since.filter(|_| known && self.last && !one) {
+        if let Some(since) = self.since.filter(|_| known && self.last) {
             // The one was expected and did not come: the hand has fallen, so the count begins anew.
+            // On a flagged one `since` is 0 already.
             self.from = since;
         }
         let beat = match self.since {
@@ -122,6 +134,25 @@ impl Bar {
             known,
             last: self.last,
         }
+    }
+
+    /// Feeds every beat of `facts` not fed yet, oldest first; the place of the newest beat, `None`
+    /// before the first one since `new`.
+    pub fn step(&mut self, facts: &Facts) -> Option<Place> {
+        let fresh: Vec<_> = (facts.beats.iter().rev().flatten())
+            .filter(|beat| self.seen.is_none_or(|seen| beat.id > seen))
+            .copied()
+            .collect();
+        // Only Music Assistant queues flags; the pulse names no one.
+        let queued = (facts.next)
+            .filter(|_| facts.source == Source::Server)
+            .map(|next| next.downbeat);
+        for (i, beat) in fresh.iter().enumerate() {
+            let next_one = fresh.get(i + 1).map_or(queued, |next| Some(next.downbeat));
+            self.seen = Some(beat.id);
+            self.place = Some(self.beat(beat.downbeat, next_one));
+        }
+        self.place
     }
 
     /// A flagged one ends a bar of `beats` beats: it may set the metre, and it sets the trust.
@@ -357,5 +388,137 @@ mod tests {
         let none: Vec<(bool, Option<bool>)> = (0..16).map(|_| (false, None)).collect();
         let queued: Vec<(bool, Option<bool>)> = (0..16).map(|_| (false, Some(false))).collect();
         assert_eq!(play(&mut Bar::new(), &none), play(&mut Bar::new(), &queued));
+    }
+
+    use crate::music::{Beat, FPeak, Next, Source};
+    use crate::react::BANDS;
+
+    /// The facts of a moment: `beats` as `(id, downbeat)`, the newest first, and the next beat's
+    /// flag.
+    fn facts(source: Source, beats: &[(u64, bool)], next: Option<bool>) -> Facts {
+        let mut list = [None; 3];
+        for (slot, &(id, downbeat)) in list.iter_mut().zip(beats) {
+            *slot = Some(Beat {
+                id,
+                age: 0.0,
+                strength: 0.5,
+                downbeat,
+            });
+        }
+        Facts {
+            source,
+            confidence: 1.0,
+            downbeats: true,
+            beats: list,
+            next: next.map(|downbeat| Next {
+                ahead: 0.5,
+                strength: 0.5,
+                downbeat,
+            }),
+            onsets: [None; 3],
+            levels: [0.0; BANDS],
+            f_peak: FPeak {
+                hz: 0.0,
+                amplitude: 0.0,
+            },
+            loudness: 0.5,
+            gate: true,
+            energy: 0.5,
+        }
+    }
+
+    /// Steps through `ones` one beat per moment, ids from `first`, every flag queued.
+    fn step_through(bar: &mut Bar, first: u64, ones: &[bool]) -> Vec<Option<Place>> {
+        (0..ones.len())
+            .map(|i| {
+                let next = Some(ones.get(i + 1).copied().unwrap_or(false));
+                bar.step(&facts(Source::Server, &[(first + i as u64, ones[i])], next))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn none_before_the_first_beat() {
+        assert_eq!(
+            Bar::new().step(&facts(Source::Server, &[], Some(true))),
+            None
+        );
+    }
+
+    #[test]
+    fn the_facts_give_the_places_of_the_beats() {
+        let ones = flags("1...1...1...1...1.");
+        let stepped = step_through(&mut Bar::new(), 3, &ones);
+        let fed: Vec<Option<Place>> = feed(&mut Bar::new(), &ones).into_iter().map(Some).collect();
+        assert_eq!(stepped, fed);
+    }
+
+    #[test]
+    fn each_beat_is_fed_once() {
+        let mut bar = in_four();
+        let beat = |bar: &mut Bar, beats: &[(u64, bool)]| {
+            bar.step(&facts(Source::Server, beats, Some(false)))
+                .map(|p| p.beat)
+        };
+        assert_eq!(beat(&mut bar, &[(7, true)]), Some(1));
+        assert_eq!(beat(&mut bar, &[(8, false), (7, true)]), Some(2));
+        assert_eq!(beat(&mut bar, &[(8, false), (7, true)]), Some(2));
+        assert_eq!(
+            beat(&mut bar, &[(9, false), (8, false), (7, true)]),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn beats_of_a_stall_are_fed_oldest_first() {
+        let mut stalled = in_four();
+        let place = stalled.step(&facts(
+            Source::Server,
+            &[(7, false), (6, true), (5, false)],
+            Some(false),
+        ));
+        let mut one_by_one = in_four();
+        let places = play(
+            &mut one_by_one,
+            &[
+                (false, Some(true)),
+                (true, Some(false)),
+                (false, Some(false)),
+            ],
+        );
+        assert_eq!(place, Some(places[2]));
+        assert_eq!(stalled.beat(false, None), one_by_one.beat(false, None));
+    }
+
+    #[test]
+    fn the_pulse_queues_no_flag() {
+        let mut pulse = in_four();
+        let mut fed = in_four();
+        for (id, one) in [(1, true), (2, false), (3, false), (4, false)] {
+            let place = pulse.step(&facts(Source::Pulse, &[(id, one)], Some(false)));
+            assert_eq!(place, Some(fed.beat(one, None)));
+        }
+        assert!(pulse.beat(false, None).beat == 1, "the count decided");
+    }
+
+    #[test]
+    fn a_pause_keeps_the_metre() {
+        let mut bar = Bar::new();
+        let before = step_through(&mut bar, 0, &flags("1...1...1...1..."));
+        let paused = bar.step(&facts(Source::Onsets, &[], None));
+        assert_eq!(paused, before[15]);
+        let after = bar.step(&facts(Source::Server, &[(16, true)], Some(false)));
+        assert_eq!(after.map(|p| (p.beat, p.metre)), Some((1, Some(4))));
+    }
+
+    #[test]
+    fn a_beat_before_a_clear_is_not_fed_again() {
+        let mut bar = Bar::new();
+        bar.step(&facts(Source::Server, &[(9, true)], Some(false)));
+        bar.clear();
+        assert_eq!(
+            bar.step(&facts(Source::Server, &[(9, true)], Some(false))),
+            None
+        );
     }
 }
