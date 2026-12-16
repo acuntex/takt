@@ -534,7 +534,8 @@ impl Stage {
             return;
         }
         let shown = self.shown.as_ref();
-        match pick_cover(shown.map(|s| &s.content), view) {
+        let pick = pick_cover(shown.map(|s| &s.content), view);
+        match pick {
             Pick::Nothing => {}
             Pick::Shown => {
                 if let Some(texture) = shown.and_then(|s| s.cover.as_ref()) {
@@ -551,7 +552,9 @@ impl Stage {
                 renderer.batch(&self.back);
             }
         }
-        if let Some(band) = cover::band(self.layout, &self.moves) {
+        // The hat lights the cover, never the sky where none stands yet.
+        let band = cover::band(self.layout, &self.moves).filter(|_| pick != Pick::Nothing);
+        if let Some(band) = band {
             self.back.clear();
             let light = tint([255; 3], cover::BAND_LIGHT * self.gain);
             self.back.polygon(band.points(), 0.0, light);

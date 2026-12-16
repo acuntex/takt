@@ -276,7 +276,13 @@ impl Groove {
             self.sounded(beat, place);
         }
         if let Some(beat) = newest {
+            let before = self.u.floor();
             self.u = self.u.max(beat.age / self.interval);
+            // Once the beats stop the knees go on in beats of their own: each takes the depth it
+            // was falling into, as a beat that sounds does.
+            if self.u.floor() > before {
+                self.depth = self.coming.take().unwrap_or(self.depth);
+            }
         }
         let reach = dt / (RAMP_BEATS * self.interval);
         self.ramp += (f32::from(u8::from(locked)) - self.ramp).clamp(-reach, reach);
@@ -902,6 +908,29 @@ mod tests {
             for _ in 0..1500 {
                 assert_eq!(dance.step(), Moves::REST, "at {}", dance.t());
             }
+        }
+
+        #[test]
+        fn the_knees_ease_out_without_a_step_when_the_lock_is_lost() {
+            // Strong beats sink deeper than an unheard coming one: lost early in a beat, the
+            // knees go on with the depth they hold, never back to the last beat's.
+            // The beats end after beat 20: no next one is known from then on.
+            let mut dance = Dance::steady(60.0, 4, 21);
+            dance.ones = vec![false; 21];
+            dance.to(20, 0.0);
+            let slope = 3.4 * KNEES * FRAME / dance.period;
+            let ramp = 1.5 * KNEES * FRAME / (RAMP_BEATS * dance.period);
+            let mut sink = dance.moves.sink;
+            while dance.t() < dance.announced(23) {
+                let now = dance.step().sink;
+                assert!(
+                    (now - sink).abs() <= slope + ramp + 1e-3,
+                    "{sink} to {now} at {}",
+                    dance.t()
+                );
+                sink = now;
+            }
+            assert_eq!(dance.moves.sink, 0.0);
         }
 
         #[test]
