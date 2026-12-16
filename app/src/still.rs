@@ -158,11 +158,11 @@ impl Still {
             let began = at - Duration::from_secs_f32(secs);
             *idle = idle::Idle::new(began);
             idle.update(at, idle::Kind::of(view));
-            // A still frame has no history: the block drifts for those seconds in 20 ms steps.
-            let mut ms = 0.0;
-            while ms + 20.0 < secs * 1000.0 {
-                ms += 20.0;
-                idle.dance(began + Duration::from_secs_f32(ms / 1000.0), 0.0, 0.5);
+            // A still frame has no history: the block drifts for those seconds in 20 ms steps,
+            // and the last one ends at the time of the still.
+            let steps = (secs * 50.0).ceil() as u64;
+            for step in 1..steps {
+                idle.dance(began + Duration::from_millis(step * 20), 0.0, 0.5);
             }
             idle.dance(at, 0.0, 0.5);
         }
