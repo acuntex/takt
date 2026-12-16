@@ -1,0 +1,851 @@
+//! Where the figure's hand is: it conducts from landing to landing above the T, circles at the top
+//! while no beat is known and goes into the T's crossing at rest. It keeps the way it has really
+//! flown, which is the ribbon behind it. Pure; everything in units of the logo's 100 x 100 frame,
+//! y pointing down.
+//!
+//! The hand never jumps, whatever is learnt in mid-air: within a beat its progress follows the time
+//! left to the next one, so a beat that is moved still meets it on the plane, and what cannot be
+//! met that way (a beat out of turn, a lost pulse) it flies after at a limited speed.
+
+// The figure is drawn by the still of a session.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::VecDeque;
+
+use crate::bar::{Place, W_GUESSED};
+use crate::music::Facts;
+
+pub type Point = (f32, f32);
+
+/// The T's axis, on which the hand falls into the one.
+pub const AXIS: f32 = 50.0;
+/// Where bar and stem cross; the hand rests in there.
+pub const CROSSING: Point = (AXIS, 32.0);
+/// The hand's centre when it touches the plane.
+pub const ICTUS: f32 = 19.5;
+/// The highest point, where the hand hangs before the one.
+pub const TOP: f32 = -27.0;
+/// The hand's radius.
+pub const RADIUS: f32 = 5.5;
+
+/// Where the four beats land: down, in, out, up.
+const FOUR: [f32; 4] = [AXIS, 32.0, 74.0, 63.0];
+/// The share of a beat that the rebound takes; the fall has the rest.
+const REBOUND: f32 = 0.46;
+/// How sharply the hand leaves and meets the plane, and how it falls into the one.
+const ARTICULATION: f32 = 1.5;
+const FREE_FALL: f32 = 2.0;
+/// The apex over the plane between two landings far apart and near each other, and its limits.
+const APEX_FAR: f32 = 21.0;
+const APEX_NEAR: f32 = 15.0;
+const FAR: f32 = 30.0;
+const APEX: (f32, f32) = (12.0, 21.0);
+/// The size of the gesture from no to full energy, and of the rebound from a soft to a hard beat.
+const SIZE: (f32, f32) = (0.7, 1.0);
+const LIFT: (f32, f32) = (0.85, 1.15);
+
+/// The waiting circle: it begins at its top point, just under [`TOP`].
+const CIRCLE_RADIUS: f32 = 6.0;
+const CIRCLE_SECS: f32 = 4.0;
+/// Up to the circle, into the crossing, and how long the hand takes to its size out of it.
+const RISE_SECS: f32 = 0.6;
+const MERGE_SECS: f32 = 0.4;
+const GROW_SECS: f32 = 0.15;
+
+/// How far ahead, in beats, the first beat must be for the hand to leave the circle for it. Nearer
+/// ones are left out: the fall would be a drop.
+const LEAVE: (f32, f32) = (0.4, 1.0 - REBOUND);
+/// A next beat further away than this many beats, and than this many seconds, is a break.
+const BREAK_BEATS: f32 = 2.5;
+const BREAK_SECS: f32 = 1.5;
+/// The beat's length until two have sounded, and what is believed, in seconds.
+const PERIOD: f32 = 0.5;
+const PERIODS: (f32, f32) = (0.2, 1.5);
+
+/// The hand's fastest moment, the end of the fall into the one, in units a beat.
+pub const FASTEST: f32 = 172.0;
+/// The speed it never passes, as a multiple of that; at a slow tempo at least this many units a
+/// second, so that rising and merging fit in their times.
+const HURRY: f32 = 1.5;
+const HURRY_SECS: f32 = 230.0;
+
+/// The ribbon's length in beats from no to full energy, in seconds while the hand waits, and the
+/// time constant with which it changes.
+const SPAN: (f32, f32) = (0.5, 0.75);
+const SPAN_WAITING: f32 = 0.9;
+const SPAN_TAU: f32 = 0.1;
+/// The way flown is kept in steps of at most this many seconds, and so many of them.
+const STEP: f32 = 0.004;
+const KEPT: usize = 512;
+/// After a longer stall only this much is flown.
+const STALL: f32 = 1.0;
+/// Over which share of a beat the speed is measured.
+const SPEED_OVER: f32 = 0.02;
+
+/// The hand has met the plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landing {
+    pub x: f32,
+    /// Seconds since then.
+    pub age: f32,
+}
+
+/// A point of the way flown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub at: Point,
+    /// Seconds since the hand was there.
+    pub age: f32,
+    /// It was falling into a known one.
+    pub known: bool,
+}
+
+/// The way from one landing to the next, fixed when it begins.
+#[derive(Debug, Clone, Copy)]
+struct Flight {
+    from: f32,
+    to: f32,
+    /// The next beat is a one: up to the top and down the axis.
+    last: bool,
+    w: f32,
+    size: f32,
+    lift: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum State {
+    /// Into the crossing and in it.
+    Merge { from: Point, v: f32 },
+    /// Up to the circle.
+    Rise { from: Point, v: f32 },
+    /// Round and round: seconds since the top point.
+    Circle { s: f32 },
+    /// Out of the circle into the first beat.
+    Leave { from: Point, u: f32 },
+    /// From beat to beat.
+    Beat { flight: Flight, u: f32 },
+}
+
+pub struct Hand {
+    state: State,
+    at: Point,
+    grown: f32,
+    period: f32,
+    /// The newest beat that has sounded.
+    seen: Option<u64>,
+    /// The beat flown to is flagged as a one.
+    to_known: bool,
+    span: f32,
+    /// Seconds since it began; a double, as it runs for hours.
+    clock: f64,
+    /// The way flown, newest first: when, where and whether falling into a known one.
+    way: VecDeque<(f64, Point, bool)>,
+}
+
+/// Where beat `beat` of the bar (from 1) lands when the bar is fully trusted. A beat beyond the
+/// pattern stays at its last place.
+fn slot(beat: u32) -> f32 {
+    FOUR[(beat.max(1) as usize - 1).min(FOUR.len() - 1)]
+}
+
+/// The speed the hand never passes, in units a second, at a beat of `period` seconds.
+fn limit(period: f32) -> f32 {
+    (HURRY * FASTEST / period).max(HURRY_SECS)
+}
+
+/// From 0 to 1 with no speed at either end.
+pub fn smooth(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn between(range: (f32, f32), share: f32) -> f32 {
+    range.0 + (range.1 - range.0) * share.clamp(0.0, 1.0)
+}
+
+fn towards(a: Point, b: Point, x: f32, y: f32) -> Point {
+    (a.0 + (b.0 - a.0) * x, a.1 + (b.1 - a.1) * y)
+}
+
+fn bezier([a, b, c, d]: [Point; 4], t: f32) -> Point {
+    let s = 1.0 - t;
+    let k = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    (
+        k[0] * a.0 + k[1] * b.0 + k[2] * c.0 + k[3] * d.0,
+        k[0] * a.1 + k[1] * b.1 + k[2] * c.1 + k[3] * d.1,
+    )
+}
+
+impl Flight {
+    /// The hand at the fraction `u` of the beat: it rebounds fast and slows to the apex, then falls.
+    fn at(&self, u: f32) -> Point {
+        let Self { from, to, w, .. } = *self;
+        let up = 1.0 - (1.0 - (u / REBOUND).min(1.0)).powf(ARTICULATION);
+        let down = ((u - REBOUND) / (1.0 - REBOUND)).clamp(0.0, 1.0);
+        if self.last {
+            let top = ICTUS - (ICTUS - TOP) * self.size;
+            if u >= REBOUND {
+                return (AXIS, top + (ICTUS - top) * down.powf(FREE_FALL));
+            }
+            let mid = (from + 13.0 * (0.4 + 0.6 * w), (ICTUS + top) / 2.0 + 4.0);
+            return if up < 0.5 {
+                let first = [(from, ICTUS), (from + 4.0, ICTUS - 9.0)];
+                bezier([first[0], first[1], (mid.0, mid.1 + 10.0), mid], up * 2.0)
+            } else {
+                let second = [(66.0, top), (AXIS, top)];
+                let out = (mid.0, mid.1 - 14.0);
+                bezier([mid, out, second[0], second[1]], up * 2.0 - 1.0)
+            };
+        }
+        let gap = to - from;
+        let apex = if gap.abs() > FAR { APEX_FAR } else { APEX_NEAR };
+        let high = ICTUS - (apex * self.size * self.lift).clamp(APEX.0, APEX.1);
+        let low = ICTUS + (high - ICTUS) * 0.75;
+        // Two beats on the same spot still swing out a little.
+        let out = if gap.abs() > 0.5 { gap * 0.45 } else { 3.0 };
+        let (x, back) = (from + out, gap - out);
+        if u < REBOUND {
+            let turn = (x - 0.5 * out, high);
+            bezier(
+                [(from, ICTUS), (from + 0.1 * out, low), turn, (x, high)],
+                up,
+            )
+        } else {
+            let turn = (x + 0.5 * back, high);
+            let end = [(to - 0.1 * back, low), (to, ICTUS)];
+            bezier([(x, high), turn, end[0], end[1]], down.powf(ARTICULATION))
+        }
+    }
+}
+
+impl Hand {
+    /// In the crossing.
+    pub fn new() -> Self {
+        Self {
+            state: State::Merge {
+                from: CROSSING,
+                v: 1.0,
+            },
+            at: CROSSING,
+            grown: 0.0,
+            period: PERIOD,
+            seen: None,
+            to_known: false,
+            span: SPAN_WAITING,
+            clock: 0.0,
+            way: VecDeque::with_capacity(KEPT),
+        }
+    }
+
+    /// `dt` seconds on, to the moment of `facts`; `place` is that of the newest beat. While not
+    /// `shown` the hand goes into the crossing and stays there. The landing, if there was one.
+    pub fn step(
+        &mut self,
+        dt: f32,
+        facts: &Facts,
+        place: Option<Place>,
+        shown: bool,
+    ) -> Option<Landing> {
+        let dt = dt.max(0.0);
+        let flown = dt.min(STALL);
+        self.clock += f64::from(dt - flown);
+        let sounded = facts.beats[0].filter(|beat| self.seen.is_none_or(|seen| beat.id > seen));
+        if let Some(beat) = sounded {
+            self.seen = Some(beat.id);
+            let gap = facts.beats[1].map(|before| before.age - beat.age);
+            if let Some(gap) = gap.filter(|gap| (PERIODS.0..=PERIODS.1).contains(gap)) {
+                self.period = gap;
+            }
+        }
+        let merging = matches!(self.state, State::Merge { .. });
+        if merging == shown {
+            let (from, v) = (self.at, 0.0);
+            self.state = if shown {
+                State::Rise { from, v }
+            } else {
+                State::Merge { from, v }
+            };
+        }
+        let within = (BREAK_BEATS * self.period).max(BREAK_SECS);
+        let next = facts.next.filter(|next| next.ahead <= within);
+        let mut left = flown;
+        let target = match self.state {
+            State::Leave { .. } => Some(AXIS),
+            State::Beat { flight, .. } => Some(flight.to),
+            _ => None,
+        };
+        let landing = sounded.zip(target).map(|(beat, x)| {
+            let age = beat.age.min(flown);
+            self.to_known = beat.downbeat;
+            self.fly(flown - age, 0.0, facts);
+            left = age;
+            self.state = match next {
+                Some(_) => State::Beat {
+                    flight: flight(x, beat.strength, place, facts.energy),
+                    u: 0.0,
+                },
+                None => State::Rise {
+                    from: (x, ICTUS),
+                    v: 0.0,
+                },
+            };
+            Landing { x, age }
+        });
+        self.to_known = next.is_some_and(|next| next.downbeat);
+        let flying = matches!(self.state, State::Beat { .. } | State::Leave { .. });
+        if flying && next.is_none() {
+            let (from, v) = (self.at, 0.0);
+            self.state = State::Rise { from, v };
+        }
+        self.fly(left, next.map_or(0.0, |next| next.ahead), facts);
+        if let (State::Circle { .. }, Some(next)) = (self.state, next) {
+            let beats = next.ahead / self.period;
+            if (LEAVE.0..=LEAVE.1).contains(&beats) {
+                let (from, u) = (self.at, 0.0);
+                self.state = State::Leave { from, u };
+            }
+        }
+        landing
+    }
+
+    /// `secs` on, in small steps; at their end the next beat is `ahead` seconds away.
+    fn fly(&mut self, secs: f32, ahead: f32, facts: &Facts) {
+        let steps = (secs / STEP).ceil().max(1.0);
+        let h = secs / steps;
+        for i in 1..=steps as u32 {
+            self.small_step(h, ahead + secs - i as f32 * h, facts);
+        }
+    }
+
+    fn small_step(&mut self, h: f32, ahead: f32, facts: &Facts) {
+        self.clock += f64::from(h);
+        // Progress follows the time left, so it is complete exactly on the beat, wherever that is
+        // moved to; while the beat stays, this is the plain fraction of the time between.
+        let on = |u: f32| {
+            if ahead <= 0.0 {
+                1.0
+            } else {
+                u + (1.0 - u) * h / (ahead + h)
+            }
+        };
+        let mut falls = false;
+        let target = match &mut self.state {
+            State::Merge { from, v } => {
+                *v = (*v + h / MERGE_SECS).min(1.0);
+                let v = smooth(*v);
+                towards(*from, CROSSING, v, v)
+            }
+            State::Rise { from, v } => {
+                *v = (*v + h / RISE_SECS).min(1.0);
+                let up = 1.0 - (1.0 - *v) * (1.0 - *v);
+                let to = towards(*from, around(0.0), smooth(*v), up);
+                if *v >= 1.0 {
+                    self.state = State::Circle { s: 0.0 };
+                }
+                to
+            }
+            State::Circle { s } => {
+                *s = (*s + h) % CIRCLE_SECS;
+                around(*s)
+            }
+            State::Leave { from, u } => {
+                *u = on(*u);
+                falls = true;
+                towards(*from, (AXIS, ICTUS), smooth(2.5 * *u), u.powf(FREE_FALL))
+            }
+            State::Beat { flight, u } => {
+                *u = on(*u);
+                falls = flight.last && *u >= REBOUND;
+                flight.at(*u)
+            }
+        };
+        self.at = reach(self.at, target, limit(self.period) * h);
+        let merging = matches!(self.state, State::Merge { .. });
+        let grows = if merging {
+            -h / MERGE_SECS
+        } else {
+            h / GROW_SECS
+        };
+        self.grown = (self.grown + grows).clamp(0.0, 1.0);
+        let span = match self.state {
+            State::Beat { .. } | State::Leave { .. } => between(SPAN, facts.energy) * self.period,
+            _ => SPAN_WAITING,
+        };
+        self.span += (span - self.span) * (1.0 - (-h / SPAN_TAU).exp());
+        if self.way.len() == KEPT {
+            self.way.pop_back();
+        }
+        self.way
+            .push_front((self.clock, self.at, falls && self.to_known));
+    }
+
+    pub fn at(&self) -> Point {
+        self.at
+    }
+
+    /// How large the hand is: 0 in the crossing, else 1.
+    pub fn size(&self) -> f32 {
+        smooth(self.grown)
+    }
+
+    /// Whether it goes from beat to beat.
+    pub fn conducting(&self) -> bool {
+        matches!(self.state, State::Beat { .. })
+    }
+
+    /// The direction it flies in and how fast, in units a beat.
+    pub fn speed(&self) -> (Point, f32) {
+        let since = SPEED_OVER * self.period;
+        let mut before = (0.0, self.at);
+        for sample in self.trail() {
+            if sample.age >= since {
+                let gap = sample.age - before.0;
+                let share = if gap > 0.0 {
+                    (since - before.0) / gap
+                } else {
+                    0.0
+                };
+                before.1 = towards(before.1, sample.at, share, share);
+                break;
+            }
+            before = (sample.age, sample.at);
+        }
+        let (x, y) = (self.at.0 - before.1 .0, self.at.1 - before.1 .1);
+        let way = x.hypot(y);
+        if way < 1e-4 {
+            return ((1.0, 0.0), 0.0);
+        }
+        ((x / way, y / way), way / SPEED_OVER)
+    }
+
+    /// The length of a beat in seconds.
+    pub fn period(&self) -> f32 {
+        self.period
+    }
+
+    /// How long the ribbon is, in seconds of the way flown.
+    pub fn span(&self) -> f32 {
+        self.span
+    }
+
+    /// The way flown, newest first.
+    pub fn trail(&self) -> impl Iterator<Item = Sample> + '_ {
+        self.way.iter().map(|&(when, at, known)| Sample {
+            at,
+            age: (self.clock - when) as f32,
+            known,
+        })
+    }
+}
+
+/// The way that begins with a beat landed at `from`.
+fn flight(from: f32, strength: f32, place: Option<Place>, energy: f32) -> Flight {
+    let (beat, w, last) = place.map_or((1, W_GUESSED, false), |p| (p.beat, p.w, p.last));
+    Flight {
+        from,
+        to: if last {
+            AXIS
+        } else {
+            AXIS + (slot(beat + 1) - AXIS) * w
+        },
+        last,
+        w,
+        size: between(SIZE, energy),
+        lift: between(LIFT, strength),
+    }
+}
+
+/// The point of the waiting circle `s` seconds after its top.
+fn around(s: f32) -> Point {
+    let (sin, cos) = (s / CIRCLE_SECS * std::f32::consts::TAU).sin_cos();
+    (
+        AXIS + CIRCLE_RADIUS * sin,
+        TOP + 1.0 + CIRCLE_RADIUS * (1.0 - cos),
+    )
+}
+
+/// From `a` to `b`, at most `most` of the way there.
+fn reach(a: Point, b: Point, most: f32) -> Point {
+    let way = (b.0 - a.0).hypot(b.1 - a.1);
+    if way <= most {
+        return b;
+    }
+    towards(a, b, most / way, most / way)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bar::Bar;
+    use crate::music::{Beat, FPeak, Next, Source};
+    use crate::react::BANDS;
+
+    fn no_facts() -> Facts {
+        Facts {
+            source: Source::Onsets,
+            confidence: 0.0,
+            downbeats: false,
+            beats: [None; 3],
+            next: None,
+            onsets: [None; 3],
+            levels: [0.0; BANDS],
+            f_peak: FPeak {
+                hz: 0.0,
+                amplitude: 0.0,
+            },
+            loudness: 0.0,
+            gate: true,
+            energy: 1.0,
+        }
+    }
+
+    /// Plays beats to a hand: they are known from `heard` on, in seconds.
+    struct Play {
+        beats: Vec<f32>,
+        heard: f32,
+        ones: Option<usize>,
+        hand: Hand,
+        bar: Bar,
+        t: f32,
+        /// The furthest the hand went in a step, as a share of what the limit allows.
+        worst: f32,
+    }
+
+    impl Play {
+        fn new(beats: Vec<f32>) -> Self {
+            Self {
+                beats,
+                heard: 0.0,
+                ones: Some(4),
+                hand: Hand::new(),
+                bar: Bar::new(),
+                t: 0.0,
+                worst: 0.0,
+            }
+        }
+
+        fn facts(&self) -> Facts {
+            let one = |i: usize| self.ones.is_some_and(|n| i.is_multiple_of(n));
+            if self.t < self.heard {
+                return no_facts();
+            }
+            let sounded = self.beats.partition_point(|b| *b <= self.t);
+            let missed = self.beats.partition_point(|b| *b <= self.heard);
+            let beat = |back: usize| {
+                let i = sounded.checked_sub(back + 1).filter(|i| *i >= missed)?;
+                Some(Beat {
+                    id: i as u64,
+                    age: self.t - self.beats[i],
+                    strength: 0.5,
+                    downbeat: one(i),
+                })
+            };
+            Facts {
+                source: Source::Server,
+                beats: [0, 1, 2].map(beat),
+                next: self.beats.get(sounded).map(|at| Next {
+                    ahead: at - self.t,
+                    strength: 0.5,
+                    downbeat: one(sounded),
+                }),
+                ..no_facts()
+            }
+        }
+
+        fn step(&mut self, dt: f32, shown: bool) -> Option<Landing> {
+            self.t += dt;
+            let facts = self.facts();
+            let place = self.bar.step(&facts);
+            let before = self.hand.at();
+            let landing = self.hand.step(dt, &facts, place, shown);
+            let allowed = limit(self.hand.period()) * dt;
+            self.worst = self.worst.max(way(before, self.hand.at()) / allowed);
+            landing
+        }
+
+        fn until(&mut self, to: f32, dt: f32) -> Vec<f32> {
+            let mut landed = Vec::new();
+            while self.t + dt <= to {
+                if let Some(l) = self.step(dt, true) {
+                    landed.push(self.t - l.age);
+                }
+            }
+            landed
+        }
+    }
+
+    fn way(a: Point, b: Point) -> f32 {
+        (a.0 - b.0).hypot(a.1 - b.1)
+    }
+
+    fn steady(first: f32, period: f32, n: usize) -> Vec<f32> {
+        (0..n).map(|i| first + i as f32 * period).collect()
+    }
+
+    fn near(a: f32, b: f32, by: f32) -> bool {
+        (a - b).abs() <= by
+    }
+
+    /// Points of the reference script's `hand()`: beat, u, w, size, lift, x, y.
+    #[test]
+    fn the_curves_match_the_script() {
+        let points = [
+            (0, 0.1, 1.0, 1.0, 1.0, 48.610, 11.137),
+            (0, 0.46, 1.0, 1.0, 1.0, 41.900, 4.500),
+            (0, 0.95, 1.0, 1.0, 1.0, 32.562, 15.327),
+            (1, 0.0, 1.0, 1.0, 1.0, 32.000, 19.500),
+            (1, 0.1, 1.0, 1.0, 1.0, 35.244, 7.792),
+            (1, 0.3, 1.0, 1.0, 1.0, 45.356, -0.792),
+            (1, 0.46, 1.0, 1.0, 1.0, 50.900, -1.500),
+            (1, 0.7, 1.0, 1.0, 1.0, 60.438, 0.019),
+            (2, 0.3, 1.0, 1.0, 1.0, 70.502, 5.006),
+            (2, 0.7, 1.0, 1.0, 1.0, 66.552, 5.585),
+            (3, 0.1, 1.0, 1.0, 1.0, 72.802, 8.515),
+            (3, 0.3, 1.0, 1.0, 1.0, 66.387, -21.172),
+            (3, 0.46, 1.0, 1.0, 1.0, 50.000, -27.000),
+            (3, 0.7, 1.0, 1.0, 1.0, 50.000, -17.815),
+            (3, 0.95, 1.0, 1.0, 1.0, 50.000, 11.288),
+            (0, 0.3, 0.5, 0.8, 0.9, 47.138, 7.905),
+            (1, 0.1, 0.5, 0.8, 0.9, 42.622, 12.810),
+            (2, 0.95, 0.5, 0.8, 0.9, 56.672, 16.162),
+            (3, 0.1, 0.5, 0.8, 0.9, 63.689, 11.630),
+            (3, 0.3, 0.5, 0.8, 0.9, 62.572, -13.578),
+            (3, 0.7, 0.5, 0.8, 0.9, 50.000, -10.352),
+        ];
+        for (beat, u, w, size, lift, x, y) in points {
+            let opened = |beat: u32| AXIS + (slot(beat) - AXIS) * w;
+            let flight = Flight {
+                from: opened(beat + 1),
+                to: if beat == 3 { AXIS } else { opened(beat + 2) },
+                last: beat == 3,
+                w,
+                size,
+                lift,
+            };
+            let got = flight.at(u);
+            assert!(way(got, (x, y)) < 0.01, "{beat} {u} {w}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn it_lands_on_the_plane_exactly_on_the_beat() {
+        for bpm in [60.0, 100.0, 170.0] {
+            for dt in [1.0 / 50.0, 1.0 / 60.0] {
+                let beats = steady(2.0, 60.0 / bpm, 12);
+                let mut play = Play::new(beats.clone());
+                let mut landed = Vec::new();
+                while play.t < 2.0 + 11.2 * 60.0 / bpm {
+                    let Some(l) = play.step(dt, true) else {
+                        continue;
+                    };
+                    landed.push(play.t - l.age);
+                    let met =
+                        |s: &Sample| near(s.age, l.age, 1e-4) && way(s.at, (l.x, ICTUS)) < 1e-3;
+                    assert!(play.hand.trail().any(|s| met(&s)), "{bpm}: {l:?}");
+                }
+                assert_eq!(landed.len(), 12, "{bpm} {dt}");
+                assert!(landed.iter().zip(&beats).all(|(a, b)| near(*a, *b, 1e-4)));
+            }
+        }
+    }
+
+    #[test]
+    fn the_hand_lands_in_four_and_falls_into_the_one_on_the_axis() {
+        let mut play = Play::new(steady(2.0, 0.5, 21));
+        let mut xs = Vec::new();
+        while play.t < 11.9 {
+            if let Some(l) = play.step(0.02, true) {
+                xs.push(l.x);
+            }
+            if let State::Beat { flight, u } = play.hand.state {
+                if flight.last && u >= REBOUND {
+                    assert_eq!(play.hand.at().0, AXIS);
+                }
+            }
+        }
+        assert_eq!(xs.len(), 20);
+        assert_eq!(xs[16..], FOUR, "the metre is set");
+        assert!(near(xs[1], 41.0, 0.01), "half open at first: {xs:?}");
+    }
+
+    #[test]
+    fn steady_beats_never_touch_the_limit() {
+        for period in [0.35, 0.6, 1.0] {
+            let mut play = Play::new(steady(2.0, period, 24));
+            play.until(2.0 + 20.0 * period, 0.02);
+            assert!(play.worst < 0.99, "{period}: {}", play.worst);
+        }
+    }
+
+    #[test]
+    fn it_never_outruns_its_path_when_the_knowledge_changes() {
+        for dt in [0.02, 1.0 / 60.0] {
+            for i in 0..20 {
+                let at = 4.0 + i as f32 * 0.03;
+                // The beats from then on lie elsewhere: a corrected pulse, another source.
+                for by in [-0.25, -0.08, 0.08, 0.25] {
+                    let mut play = Play::new(steady(2.0, 0.5, 30));
+                    play.until(at, dt);
+                    let t = play.t;
+                    play.beats
+                        .iter_mut()
+                        .filter(|b| **b > t)
+                        .for_each(|b| *b += by);
+                    play.beats.sort_by(f32::total_cmp);
+                    play.until(8.0, dt);
+                    assert!(play.worst <= 1.001, "{at} {by}: {}", play.worst);
+                }
+                // They end, and the hand is hidden and shown again in mid-air.
+                let mut play = Play::new(steady(2.0, 0.5, 5));
+                play.until(at, dt);
+                for shown in [false, true, false, true] {
+                    for _ in 0..9 {
+                        play.step(dt, shown);
+                    }
+                }
+                play.until(8.0, dt);
+                assert!(play.worst <= 1.001, "{at}: {}", play.worst);
+            }
+        }
+    }
+
+    #[test]
+    fn a_corrected_beat_is_still_met() {
+        for by in [-0.04, 0.04] {
+            let mut play = Play::new(steady(2.0, 0.6, 6));
+            play.until(3.98, 0.02);
+            play.beats.iter_mut().skip(4).for_each(|b| *b += by);
+            let met = play.until(4.6, 0.02);
+            assert!(near(met[0], 4.4 + by, 1e-4), "{met:?}");
+            assert!(play.worst < 0.99, "without hurrying: {}", play.worst);
+        }
+    }
+
+    #[test]
+    fn a_first_beat_too_near_is_left_out() {
+        let mut play = Play::new(steady(2.0, 0.5, 8));
+        play.heard = 1.95;
+        let met = play.until(3.2, 0.02);
+        assert!(near(met[0], 2.5, 1e-4), "{met:?}");
+    }
+
+    #[test]
+    fn without_a_next_beat_it_rises_and_circles() {
+        let mut play = Play::new(steady(2.0, 0.5, 3));
+        play.until(3.0 + RISE_SECS + 0.1, 0.02);
+        for _ in 0..250 {
+            play.step(0.02, true);
+            let centre = (AXIS, TOP + 1.0 + CIRCLE_RADIUS);
+            assert!(near(way(play.hand.at(), centre), CIRCLE_RADIUS, 0.01));
+            assert!(!play.hand.conducting());
+        }
+        assert!(near(play.hand.span(), SPAN_WAITING, 0.01));
+    }
+
+    #[test]
+    fn a_next_beat_after_a_break_is_waited_for_in_the_circle() {
+        let mut beats = steady(2.0, 0.5, 4);
+        beats.extend(steady(8.0, 0.5, 4));
+        let mut play = Play::new(beats);
+        play.until(6.0, 0.02);
+        assert!(matches!(play.hand.state, State::Circle { .. }));
+        let met = play.until(9.0, 0.02);
+        assert!(near(met[0], 8.0, 1e-4), "{met:?}");
+    }
+
+    #[test]
+    fn a_long_stall_lands_once() {
+        let mut play = Play::new(steady(2.0, 0.5, 20));
+        play.until(4.1, 0.02);
+        let landing = play.step(3.0, true).expect("a landing");
+        assert!(near(play.t - landing.age, 7.0, 1e-3), "{landing:?}");
+        assert!(play.hand.way.len() <= KEPT);
+        let met = play.until(8.1, 0.02);
+        assert_eq!(met.len(), 2);
+    }
+
+    #[test]
+    fn it_comes_out_of_the_crossing_and_goes_back() {
+        let mut play = Play::new(Vec::new());
+        assert_eq!((play.hand.at(), play.hand.size()), (CROSSING, 0.0));
+        let mut up = CROSSING.1;
+        for _ in 0..29 {
+            play.step(0.02, true);
+            assert!(play.hand.at().1 < up);
+            up = play.hand.at().1;
+        }
+        assert_eq!(play.hand.size(), 1.0);
+        assert!(near(up, TOP + 1.0, 0.1), "the circle's top point: {up}");
+        for _ in 0..21 {
+            play.step(0.02, false);
+        }
+        assert_eq!((play.hand.at(), play.hand.size()), (CROSSING, 0.0));
+    }
+
+    #[test]
+    fn the_fall_into_a_flagged_one_is_known_and_no_other() {
+        let mut play = Play::new(steady(2.0, 0.5, 16));
+        play.until(5.9, 0.02);
+        // 5.9 s: 0.1 s before the flagged one at 6.0 s.
+        let falling = play
+            .hand
+            .trail()
+            .take_while(|s| s.known)
+            .last()
+            .expect("known");
+        assert!(near(falling.age, 0.17, 0.01), "since the top: {falling:?}");
+        play.until(7.4, 0.02);
+        assert!(play
+            .hand
+            .trail()
+            .take_while(|s| s.age < 1.2)
+            .all(|s| !s.known));
+        let mut guessed = Play::new(steady(2.0, 0.5, 16));
+        guessed.ones = None;
+        while guessed.t < 8.0 {
+            guessed.step(0.02, true);
+            assert!(guessed.hand.trail().all(|s| !s.known));
+        }
+    }
+
+    #[test]
+    fn the_way_flown_never_changes_and_the_speed_is_its_own() {
+        let mut play = Play::new(steady(2.0, 0.5, 16));
+        play.until(5.96, 0.02);
+        let (direction, speed) = play.hand.speed();
+        assert!(near(direction.1, 1.0, 1e-3), "straight down: {direction:?}");
+        assert!(near(speed, FASTEST * 0.9, 12.0), "{speed}");
+        let now = play.hand.at();
+        play.step(0.02, true);
+        let then = play.hand.trail().find(|s| near(s.age, 0.02, 1e-4));
+        assert_eq!(then.expect("still there").at, now);
+        let ages: Vec<f32> = play.hand.trail().map(|s| s.age).collect();
+        assert!(ages
+            .windows(2)
+            .all(|a| a[0] <= a[1] && a[1] - a[0] <= STEP + 1e-4));
+    }
+
+    #[test]
+    fn louder_music_makes_the_gesture_and_the_ribbon_larger() {
+        let small = Flight {
+            size: SIZE.0,
+            lift: LIFT.0,
+            from: AXIS,
+            to: AXIS,
+            last: true,
+            w: 1.0,
+        };
+        let large = Flight {
+            size: SIZE.1,
+            ..small
+        };
+        assert!(large.at(REBOUND).1 < small.at(REBOUND).1);
+        let mut play = Play::new(steady(2.0, 0.5, 16));
+        play.until(6.0, 0.02);
+        assert!(
+            near(play.hand.span(), SPAN.1 * 0.5, 0.01),
+            "{}",
+            play.hand.span()
+        );
+    }
+}
