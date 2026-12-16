@@ -1,5 +1,6 @@
 //! The restart hint: when the native app has run the Channel setup and the daemon stays silent, the
-//! screen asks for one restart. Pure state; `main` feeds the clock and the keys, `scene` draws it.
+//! screen asks for one restart. Pure state; `main` feeds the clock and the keys, `plane` and
+//! `restart_draw` draw it.
 //!
 //! The setup runs at the start and again after 5 s and 12 s while the daemon is silent (on a fresh
 //! install the hub may not have loaded the app's role at the first run). After 30 s of silence the

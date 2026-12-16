@@ -310,7 +310,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return Ok(());
     }
     let mut art = Art::new(figure);
-    // The landed figure keeps conducting until the first screen is ready; then the dot turns the
+    // The landed figure keeps conducting until the first screen is ready; then the
     // figure flies into its place there (see `handover`).
     let mut beats_heard = false;
     let mut hand = if played {

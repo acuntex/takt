@@ -1,6 +1,8 @@
 //! The key hints at the bottom: a key cap (an outline pill with the key) and what it does. Where
 //! they stand; the stage draws them.
 
+use crate::screen::Empty;
+
 /// The key a cap shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cap {
@@ -68,6 +70,24 @@ const ARROWS_PAD: f32 = 26.0;
 const AFTER_CAP: f32 = 12.0;
 const AFTER_WORD: f32 = 34.0;
 
+/// How long an empty screen's hints stay after it appears (s): the OLED panel is protected.
+const STAY_SECS: f32 = 6.0;
+
+/// The empty screen that is up and since when, for the hints' time.
+#[derive(Debug, Default)]
+pub struct Visit(Option<(Empty, f32)>);
+
+impl Visit {
+    /// The screen up at `seconds`, `None` with a track; whether its hints still show.
+    pub fn shows(&mut self, screen: Option<Empty>, seconds: f32) -> bool {
+        self.0 = screen.map(|kind| match self.0 {
+            Some((up, since)) if up == kind => (up, since),
+            _ => (kind, seconds),
+        });
+        self.0.is_some_and(|(_, since)| seconds - since < STAY_SECS)
+    }
+}
+
 /// Where each item's cap and word start, from the widths of cap and word. The row starts at
 /// `edge`, or ends there when `right`.
 pub fn place(widths: &[(f32, f32)], edge: f32, right: bool) -> Vec<(f32, f32)> {
@@ -95,6 +115,22 @@ mod tests {
     use super::*;
 
     const WIDTHS: [(f32, f32); 3] = [(94.0, 120.0), (80.0, 90.0), (110.0, 130.0)];
+
+    #[test]
+    fn hints_leave_after_six_seconds_and_come_back_with_each_new_screen() {
+        let mut visit = Visit::default();
+        let nothing = Some(Empty::Nothing);
+        assert!(visit.shows(nothing, 10.0), "it appears");
+        assert!(visit.shows(nothing, 15.9));
+        assert!(!visit.shows(nothing, 16.1));
+        assert!(!visit.shows(nothing, 60.0), "and stay away");
+        assert!(visit.shows(Some(Empty::Restart), 60.1), "another screen");
+        visit.shows(None, 61.0);
+        assert!(
+            visit.shows(Some(Empty::Restart), 70.0),
+            "back after a track"
+        );
+    }
 
     fn end(at: &[(f32, f32)]) -> f32 {
         at.last().unwrap().1 + WIDTHS.last().unwrap().1

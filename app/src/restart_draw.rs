@@ -73,7 +73,7 @@ impl HintArt {
             "Reboot now"
         };
         // While the reboot call is out, both buttons are dimmed.
-        let buttons = if view.pending { 0.5 * alpha } else { alpha };
+        let dim = if view.pending { 0.5 } else { 1.0 };
         for (i, (rect, word)) in empty::buttons(layout)
             .into_iter()
             .zip([reboot, "Not now"])
@@ -83,7 +83,7 @@ impl HintArt {
             let scale = button_scale(focused, self.feel[i].held(now), FOCUS_GROW);
             let rect = rect.scaled(scale);
             self.batch.clear();
-            pill(&mut self.batch, rect, focused, buttons);
+            pill(&mut self.batch, rect, focused, alpha, dim);
             renderer.batch(&self.batch);
             let label = &mut self.words[i];
             label.set(renderer, fonts, TEXT_SIZE, word, mix(CREAM, INK, focused))?;
@@ -95,7 +95,7 @@ impl HintArt {
                     w,
                     h,
                 };
-                renderer.draw(t, at, tint(label.color(), buttons));
+                renderer.draw(t, at, tint(label.color(), alpha * dim));
             }
         }
         if view.failed {
@@ -132,12 +132,14 @@ impl HintArt {
     }
 }
 
-/// A button's pill: filled and ringed by as much as it has the focus, else outlined.
-fn pill(batch: &mut Batch, rect: Rect, focused: f32, alpha: f32) {
+/// A button's pill: filled and ringed by as much as it has the focus, else outlined. `dim` takes
+/// its colours towards the floor: its capsules lie on each other, so their alphas would add up.
+fn pill(batch: &mut Batch, rect: Rect, focused: f32, alpha: f32, dim: f32) {
     let r = rect.h / 2.0;
     let y = rect.y + r;
     let ends = ((rect.x + r, y), (rect.x + rect.w - r, y));
     let mut capsule = |radius: f32, colour: [u8; 3]| {
+        let colour = mix(BRAND_DUSK, colour, dim);
         batch.capsule(ends.0, ends.1, radius, 0.0, tint(colour, alpha));
     };
     let fill = mix(BRAND_DUSK, CREAM, focused);
@@ -152,6 +154,21 @@ fn pill(batch: &mut Batch, rect: Rect, focused: f32, alpha: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dimmed_pill_is_at_half_on_the_floor_and_still_opaque() {
+        use crate::batch::tests::top;
+        let rect = empty::buttons(Layout { dx: 0.0, dy: 0.0 })[0];
+        let mut batch = Batch::default();
+        pill(&mut batch, rect, 1.0, 1.0, 0.5);
+        let at = |x: f32, y: f32| top(&batch, (x, y)).unwrap();
+        let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        let half = opaque(mix(BRAND_DUSK, CREAM, 0.5));
+        assert_eq!(at(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), half);
+        // The gap between fill and ring stays the floor, the ring is dimmed with the fill.
+        assert_eq!(at(rect.x + rect.w / 2.0, rect.y - 2.0), opaque(BRAND_DUSK));
+        assert_eq!(at(rect.x + rect.w / 2.0, rect.y - 6.0), half);
+    }
 
     #[test]
     fn a_button_is_hit_where_it_stands_at_any_drift_and_the_gap_is_not() {

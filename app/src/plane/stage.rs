@@ -16,6 +16,7 @@ use super::floor::Kicks;
 use super::hand::Landing;
 use super::knowledge::Knowledge;
 use super::layout::{Layout, PLANE};
+use super::legend::Visit;
 use super::mist::{Burst, Mist};
 use super::sky::Sky;
 use super::texts::Mark;
@@ -101,6 +102,14 @@ impl Content {
     /// Whether `view` shows this content: the same words and the same cover.
     fn shown_by(&self, view: &View) -> bool {
         self.words_of(view) && (self.empty.is_some() || self.cover_id == view.cover_id)
+    }
+
+    /// Whether these words are drawn for `view`, also while its new ones are on the way.
+    fn drawn_for(&self, view: &View) -> bool {
+        match idle(view) {
+            Some(idle) => self.empty.as_ref().is_some_and(|e| e.kind == idle.kind),
+            None => self.words_of(view),
+        }
     }
 
     fn words_of(&self, view: &View) -> bool {
@@ -311,6 +320,7 @@ pub struct Stage {
     origin: Instant,
     /// Since then, at this frame.
     seconds: f32,
+    visit: Visit,
     empty: EmptyScreen,
     layout: Layout,
     shown: Option<Shown>,
@@ -354,6 +364,7 @@ impl Stage {
         Self {
             origin,
             seconds: 0.0,
+            visit: Visit::default(),
             empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
             shown: None,
@@ -534,14 +545,20 @@ impl Stage {
         figure: bool,
         hints: bool,
     ) -> Result<(), String> {
-        if let Mode::Brand(kind) = view.mode {
+        let kind = match view.mode {
+            Mode::Brand(kind) => Some(kind),
+            _ => None,
+        };
+        // Told of every frame, so that a screen that comes back shows its hints again.
+        let fresh = self.visit.shows(kind, self.seconds);
+        if let Some(kind) = kind {
             let frame = empty_draw::Frame {
                 kind,
                 layout: self.layout,
                 seconds: self.seconds,
-                shown: self.shown.as_ref().filter(|s| s.content.words_of(view)),
+                shown: self.shown.as_ref().filter(|s| s.content.drawn_for(view)),
                 figure,
-                hints,
+                hints: hints && fresh,
             };
             return self.empty.draw(renderer, fonts, &frame);
         }
@@ -1021,6 +1038,17 @@ mod tests {
         view.server = "192.0.2.10:8927".into();
         view.player = "Living Room".into();
         view
+    }
+
+    #[test]
+    fn a_late_name_keeps_the_screen_s_words_until_the_new_ones_are_made() {
+        let shown = Content::of(&empty_view(Empty::Nothing));
+        let mut renamed = empty_view(Empty::Nothing);
+        renamed.player = "Kitchen".into();
+        assert!(shown.drawn_for(&renamed));
+        assert!(!shown.words_of(&renamed), "they are made anew");
+        assert!(!shown.drawn_for(&empty_view(Empty::Connecting)));
+        assert!(!shown.drawn_for(&view(Mode::Playing)));
     }
 
     #[test]
