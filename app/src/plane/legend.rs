@@ -1,0 +1,132 @@
+//! The key hints at the bottom: a key cap (an outline pill with the key) and what it does. Where
+//! they stand; the stage draws them.
+
+/// The key a cap shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    Ok,
+    Back,
+    LeftRight,
+}
+
+impl Cap {
+    /// The word on the cap; none for the arrows.
+    pub fn word(self) -> Option<&'static str> {
+        match self {
+            Cap::Ok => Some("OK"),
+            Cap::Back => Some("BACK"),
+            Cap::LeftRight => None,
+        }
+    }
+
+    /// The cap's width around a word `word` wide; the arrows have their own.
+    pub fn width(self, word: f32) -> f32 {
+        match self.word() {
+            Some(_) => word + 2.0 * SIDE,
+            None => 2.0 * ARROW_PITCH + ARROWS_PAD,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Item {
+    pub cap: Cap,
+    pub word: &'static str,
+}
+
+const fn item(cap: Cap, word: &'static str) -> Item {
+    Item { cap, word }
+}
+
+/// Under the screen with nothing playing.
+pub const NOTHING: [Item; 2] = [item(Cap::Ok, "SETTINGS"), item(Cap::Back, "EXIT")];
+/// Under the restart hint.
+pub const RESTART: [Item; 3] = [
+    item(Cap::LeftRight, "CHOOSE"),
+    item(Cap::Ok, "PRESS"),
+    item(Cap::Back, "NOT NOW"),
+];
+
+/// The text sizes of the cap and of the word, and their letter spacing in px.
+pub const CAP_SIZE: i32 = 26;
+pub const WORD_SIZE: i32 = 28;
+pub const TRACK: i32 = 2;
+/// The row's middle, the cap's height and outline, and the left and right edges of the screen's
+/// hints.
+pub const Y: f32 = 975.0;
+pub const HEIGHT: f32 = 50.0;
+pub const OUTLINE: f32 = 2.0;
+pub const LEFT: f32 = 96.0;
+pub const RIGHT: f32 = 1824.0;
+/// From the cap's edge to its word; the arrows' pitch, half side and room in their cap.
+const SIDE: f32 = 20.0;
+pub const ARROW_PITCH: f32 = 34.0;
+pub const ARROW: f32 = 10.0;
+pub const ARROW_X: f32 = 30.0;
+const ARROWS_PAD: f32 = 26.0;
+/// From the cap to the word, and from the word to the next cap.
+const AFTER_CAP: f32 = 12.0;
+const AFTER_WORD: f32 = 34.0;
+
+/// Where each item's cap and word start, from the widths of cap and word. The row starts at
+/// `edge`, or ends there when `right`.
+pub fn place(widths: &[(f32, f32)], edge: f32, right: bool) -> Vec<(f32, f32)> {
+    let whole: f32 = widths
+        .iter()
+        .map(|(cap, word)| cap + AFTER_CAP + word + AFTER_WORD)
+        .sum();
+    let mut x = if right {
+        edge - whole + AFTER_WORD
+    } else {
+        edge
+    };
+    widths
+        .iter()
+        .map(|(cap, word)| {
+            let at = (x, x + cap + AFTER_CAP);
+            x = at.1 + word + AFTER_WORD;
+            at
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDTHS: [(f32, f32); 3] = [(94.0, 120.0), (80.0, 90.0), (110.0, 130.0)];
+
+    fn end(at: &[(f32, f32)]) -> f32 {
+        at.last().unwrap().1 + WIDTHS.last().unwrap().1
+    }
+
+    #[test]
+    fn a_row_starts_or_ends_at_its_edge() {
+        let left = place(&WIDTHS, LEFT, false);
+        assert_eq!(left[0].0, LEFT);
+        let right = place(&WIDTHS, RIGHT, true);
+        assert!((end(&right) - RIGHT).abs() < 1e-3, "{}", end(&right));
+        assert!((end(&left) - left[0].0 - (end(&right) - right[0].0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn no_word_touches_the_cap_after_it() {
+        let at = place(&WIDTHS, LEFT, false);
+        for (i, (cap, word)) in WIDTHS.iter().enumerate() {
+            assert_eq!(at[i].1, at[i].0 + cap + AFTER_CAP);
+            if let Some(next) = at.get(i + 1) {
+                assert_eq!(next.0, at[i].1 + word + AFTER_WORD);
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_s_cap_is_as_wide_as_the_word_needs_and_the_arrows_have_their_own() {
+        assert_eq!(Cap::Ok.width(40.0), 40.0 + 2.0 * SIDE);
+        assert_eq!(Cap::LeftRight.width(0.0), Cap::LeftRight.width(500.0));
+        assert_eq!(
+            (Cap::Back.word(), Cap::LeftRight.word()),
+            (Some("BACK"), None)
+        );
+    }
+}

@@ -13,7 +13,7 @@ const WHITE: Rgb = [255, 255, 255];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
-    /// The dark ground: tint over the room, dock, sleeve.
+    /// The dark ground: tint over the dock and the sleeve.
     pub bg: Rgb,
     /// What lives in the beat: progress, ring, state glyph.
     pub acc: Rgb,

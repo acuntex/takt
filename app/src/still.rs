@@ -5,12 +5,12 @@
 //! - `TAKT_SHOT=<path>`: save one frame there and end.
 //! - `TAKT_SHOT_INTRO_MS=<ms>`: the intro at that time on a fixed clock, without waiting.
 //! - `TAKT_SHOT_FLIGHT_MS=<ms>`: the intro's flight that long after the landing.
-//! - `TAKT_SHOT_AT_MS=<ms>`: wait for a track change and show the frame that long into it.
 //! - `TAKT_SHOT_MIN_MS=<ms>`: hold the still back that long; a change before it does not count.
-//! - `TAKT_SHOT_AFTER_MS=<ms>`: the animations that far in (the empty screens fade in).
+//! - `TAKT_SHOT_AFTER_MS=<ms>`: the animations that far in.
 //! - `TAKT_SHOT_QUIET_S=<s>`: the screen that many seconds without input; a pause of 600 s or
 //!   more rests dimmed.
-//! - `TAKT_SHOT_RESTART=ready|failed`: the restart hint at once.
+//! - `TAKT_SHOT_RESTART=ready|rebooting|failed|stalled`: the restart hint at once, or the screen
+//!   after its "Not now".
 //! - `TAKT_SHOT_SHAPES=1`: the sheet of flat shapes (`sheet_draw`) instead of the screen, to judge
 //!   their edges.
 //! - `TAKT_SHOT_CIRCLE=<share>`: shapes, text and a picture in two colours cut by the track change's
@@ -44,7 +44,6 @@ pub struct Still {
     pub path: PathBuf,
     pub intro_ms: Option<f32>,
     pub flight_ms: Option<f32>,
-    at_ms: Option<u64>,
     min_ms: u64,
     after_ms: u64,
     quiet_s: Option<f32>,
@@ -73,10 +72,6 @@ const ROWS: [(&str, Row); 8] = [
 
 /// How long a screenshot waits for the daemon's artwork before it takes what it has.
 const SHOT_WAIT: Duration = Duration::from_secs(3);
-/// How long a still of a change waits for one: a change in the fake daemon's cycle comes after a
-/// few seconds.
-const CHANGE_WAIT: Duration = Duration::from_secs(15);
-
 impl Still {
     /// `None` without `TAKT_SHOT`. `get` gives a switch's value: the environment's, or a test's.
     pub fn read(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
@@ -87,7 +82,6 @@ impl Still {
             path,
             intro_ms: float("TAKT_SHOT_INTRO_MS"),
             flight_ms: float("TAKT_SHOT_FLIGHT_MS"),
-            at_ms: number("TAKT_SHOT_AT_MS"),
             min_ms: number("TAKT_SHOT_MIN_MS").unwrap_or(0),
             after_ms: number("TAKT_SHOT_AFTER_MS").unwrap_or(0),
             quiet_s: float("TAKT_SHOT_QUIET_S"),
@@ -171,12 +165,18 @@ impl Still {
     }
 
     pub fn restart(&self) -> Option<restart::View> {
-        self.restart.as_ref().map(|what| restart::View {
+        let what = self.restart.as_deref().filter(|what| *what != "stalled")?;
+        Some(restart::View {
             focus: restart::Button::Reboot,
             held: None,
-            pending: false,
+            pending: what == "rebooting",
             failed: what == "failed",
         })
+    }
+
+    /// Whether the screen after "Not now" is wanted.
+    pub fn stalled(&self) -> bool {
+        self.restart.as_deref() == Some("stalled")
     }
 
     /// Level and mute of the chip.
@@ -187,34 +187,15 @@ impl Still {
         })
     }
 
-    /// The time to draw, or `None` to wait on. `change` is when the running transition began.
-    pub fn due(
-        &self,
-        now: Instant,
-        began: Instant,
-        heard: bool,
-        change: Option<Instant>,
-    ) -> Option<Instant> {
-        // A still waits for what the daemon has to say, but not forever; with TAKT_SHOT_AT_MS it
-        // waits for a track change and shows the frame that long into it.
+    /// The time to draw, or `None` to wait on.
+    pub fn due(&self, now: Instant, began: Instant, heard: bool) -> Option<Instant> {
+        // A still waits for what the daemon has to say, but not forever; TAKT_SHOT_MIN_MS keeps it
+        // back, e.g. until a lost link shows as offline.
         let waited = now.saturating_duration_since(began);
         let shot_min = Duration::from_millis(self.min_ms);
-        let at = match self.at_ms {
-            Some(ms) => change
-                // TAKT_SHOT_MIN_MS skips the changes before it (the first screen's own).
-                .filter(|since| since.saturating_duration_since(began) >= shot_min)
-                .map(|since| since + Duration::from_millis(ms)),
-            // TAKT_SHOT_MIN_MS keeps the shot back, e.g. until a lost link shows as offline.
-            None => (heard && change.is_none() && waited >= shot_min).then_some(now),
-        };
-        let shot_wait = if self.at_ms.is_some() {
-            CHANGE_WAIT
-        } else {
-            Duration::ZERO
-        };
-        let at =
-            at.or_else(|| (waited >= SHOT_WAIT.max(shot_wait).max(shot_min)).then_some(now))?;
-        // TAKT_SHOT_AFTER_MS shows the animations that far in (the empty screens fade in).
+        let at = (heard && waited >= shot_min).then_some(now);
+        let at = at.or_else(|| (waited >= SHOT_WAIT.max(shot_min)).then_some(now))?;
+        // TAKT_SHOT_AFTER_MS shows the animations that far in.
         Some(at + Duration::from_millis(self.after_ms))
     }
 
@@ -382,7 +363,7 @@ mod tests {
     #[test]
     fn without_a_path_there_is_no_still() {
         assert!(still(&[]).is_none());
-        assert!(still(&[("TAKT_DOCK", "play"), ("TAKT_SHOT_AT_MS", "600")]).is_none());
+        assert!(still(&[("TAKT_DOCK", "play"), ("TAKT_SHOT_MIN_MS", "600")]).is_none());
         assert_eq!(shot(&[]).path, PathBuf::from("still.png"));
     }
 
@@ -390,46 +371,17 @@ mod tests {
     fn a_still_waits_for_the_artwork_but_not_for_ever() {
         let began = Instant::now();
         let plain = shot(&[]);
-        assert_eq!(plain.due(ms(began, 2_900), began, false, None), None);
+        assert_eq!(plain.due(ms(began, 2_900), began, false), None);
         assert_eq!(
-            plain.due(ms(began, 3_000), began, false, None),
+            plain.due(ms(began, 3_000), began, false),
             Some(ms(began, 3_000))
         );
-        assert_eq!(plain.due(began, began, true, None), Some(began));
-        // Not while a transition runs: the still shows the settled screen.
-        let t = ms(began, 50);
-        assert_eq!(plain.due(ms(began, 100), began, true, Some(t)), None);
+        assert_eq!(plain.due(began, began, true), Some(began));
         let held = shot(&[("TAKT_SHOT_MIN_MS", "5000")]);
-        assert_eq!(held.due(ms(began, 4_900), began, true, None), None);
+        assert_eq!(held.due(ms(began, 4_900), began, true), None);
         assert_eq!(
-            held.due(ms(began, 5_000), began, true, None),
+            held.due(ms(began, 5_000), began, true),
             Some(ms(began, 5_000))
-        );
-    }
-
-    #[test]
-    fn a_still_of_a_change_is_dated_from_its_start() {
-        let began = Instant::now();
-        let change = shot(&[("TAKT_SHOT_AT_MS", "600")]);
-        let t = ms(began, 4_000);
-        assert_eq!(
-            change.due(ms(began, 4_100), began, true, Some(t)),
-            Some(ms(t, 600))
-        );
-        // Without a change it waits, even with the artwork there, up to 15 s.
-        assert_eq!(change.due(ms(began, 14_900), began, true, None), None);
-        assert_eq!(
-            change.due(ms(began, 15_000), began, true, None),
-            Some(ms(began, 15_000))
-        );
-        // The first screen's own change, before TAKT_SHOT_MIN_MS, does not count.
-        let later = shot(&[("TAKT_SHOT_AT_MS", "600"), ("TAKT_SHOT_MIN_MS", "2000")]);
-        let early = ms(began, 1_000);
-        assert_eq!(later.due(ms(began, 1_200), began, true, Some(early)), None);
-        let t = ms(began, 2_000);
-        assert_eq!(
-            later.due(ms(began, 2_100), began, true, Some(t)),
-            Some(ms(t, 600))
         );
     }
 
@@ -437,16 +389,10 @@ mod tests {
     fn the_time_after_is_added_to_any_still() {
         let began = Instant::now();
         let after = shot(&[("TAKT_SHOT_AFTER_MS", "300")]);
-        assert_eq!(after.due(began, began, true, None), Some(ms(began, 300)));
+        assert_eq!(after.due(began, began, true), Some(ms(began, 300)));
         assert_eq!(
-            after.due(ms(began, 3_000), began, false, None),
+            after.due(ms(began, 3_000), began, false),
             Some(ms(began, 3_300))
-        );
-        let change = shot(&[("TAKT_SHOT_AT_MS", "600"), ("TAKT_SHOT_AFTER_MS", "300")]);
-        let t = ms(began, 4_000);
-        assert_eq!(
-            change.due(ms(began, 4_100), began, true, Some(t)),
-            Some(ms(t, 900))
         );
     }
 
@@ -560,6 +506,15 @@ mod tests {
         assert_eq!(chip("250"), Some((100, false)));
         assert_eq!(chip("muted"), Some((30, true)));
         assert_eq!(shot(&[]).volume(), None);
+    }
+
+    #[test]
+    fn after_not_now_is_asked_for_without_a_hint() {
+        let stalled = shot(&[("TAKT_SHOT_RESTART", "stalled")]);
+        assert!(stalled.stalled() && stalled.restart().is_none());
+        assert!(!shot(&[("TAKT_SHOT_RESTART", "ready")]).stalled());
+        let rebooting = shot(&[("TAKT_SHOT_RESTART", "rebooting")]).restart();
+        assert!(rebooting.is_some_and(|v| v.pending && !v.failed));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The colour rule of the Plane screen: from the palette Music Assistant sends to every scene colour
 //! that follows the track. Constant colours live in [`crate::colours`]. Pure.
 
-use crate::colours::{BRAND_DUSK, CREAM, NEON};
+use crate::colours::{BRAND_DUSK, CREAM, NEON, SAND, SPLASH};
 use crate::palette::{clamp_spread, hue_gap, luma, mix, scale, set_luma, spread};
 use crate::status::Colors;
 
@@ -120,6 +120,28 @@ pub fn derive(raw: Option<&Colors>) -> Scene {
     }
 }
 
+/// The colours without a track: constant, the splash's sky and the logo's two, never a palette's.
+pub fn without_track() -> Scene {
+    Scene {
+        sky: SPLASH,
+        floor: BRAND_DUSK,
+        floor_played: BRAND_DUSK,
+        ridge: BRAND_DUSK,
+        t: CREAM,
+        hand_low: NEON,
+        hand_high: NEON,
+        hand_ceiling: NO_CEILING,
+        title: CREAM,
+        title_tick: CREAM,
+        artist: SAND,
+        album: SAND,
+        knowledge: SAND,
+        knowledge_rest: SAND,
+        mark: BRAND_DUSK,
+        known: NEON,
+    }
+}
+
 impl Scene {
     /// The hand's colour at the slow energy `energy`, 0 to 1.
     pub fn hand(&self, energy: f32) -> Rgb {
@@ -228,6 +250,15 @@ fn ground(c: &Colors, hand: Rgb) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_track_the_colours_are_the_brand_s_own() {
+        let scene = without_track();
+        assert_eq!(scene.sky, SPLASH);
+        assert_eq!((scene.floor, scene.floor_played), (BRAND_DUSK, BRAND_DUSK));
+        assert_eq!((scene.title, scene.t), (CREAM, CREAM));
+        assert_eq!(scene.hand(0.5), NEON);
+    }
     use crate::palette::{hue_gap, luma, spread};
 
     fn close(a: Rgb, b: Rgb) -> bool {

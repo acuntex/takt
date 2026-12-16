@@ -105,14 +105,6 @@ api!(Gl, "libGLESv2.so.2",
     glEnable(u32);
     glBlendFuncSeparate(u32, u32, u32, u32);
     glReadPixels(c_int, c_int, c_int, c_int, u32, u32, *mut c_void);
-    glActiveTexture(u32);
-    glUniform1i(c_int, c_int);
-    glViewport(c_int, c_int, c_int, c_int);
-    glGenFramebuffers(c_int, *mut u32);
-    glBindFramebuffer(u32, u32);
-    glFramebufferTexture2D(u32, u32, u32, u32, c_int);
-    glCheckFramebufferStatus(u32) -> u32;
-    glDeleteFramebuffers(c_int, *const u32);
 );
 
 /// The webOS SDL's `SDL_webOSCursorVisibility(visible)`: shows or hides the Magic Remote's

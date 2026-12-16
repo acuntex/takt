@@ -18,17 +18,11 @@ pub const SETTINGS_SAND: [u8; 3] = [184, 176, 160];
 
 /// The room's colour before any light: the screen of the OS splash and of the first frame.
 pub const SPLASH: [u8; 3] = [8, 8, 12];
-/// What a brand screen is cleared to.
-pub const NIGHT: [u8; 3] = [6, 13, 39];
 /// The brand's dark ground, when the server sends no colours.
 pub const BRAND_BG: [u8; 3] = [37, 16, 58];
 /// The Plane screen's brand ground: what its colour rule starts from when a track has no palette.
 pub const BRAND_DUSK: [u8; 3] = [30, 20, 46];
+/// The resting dots of the sky without a track.
+pub const EMPTY_DOTS: [u8; 3] = [40, 28, 62];
 /// The brand's primary, when the server sends no colours.
 pub const BRAND_PRI: [u8; 3] = [65, 95, 206];
-
-/// The empty screens' room, from 0 to 255: the night ([`NIGHT`]), its violet-deep glow and its
-/// indigo one ([`BRAND_PRI`]).
-pub const ROOM_NIGHT: [f32; 3] = [6.0, 13.0, 39.0];
-pub const ROOM_VIOLET: [f32; 3] = [53.0, 0.0, 86.0];
-pub const ROOM_INDIGO: [f32; 3] = [65.0, 95.0, 206.0];

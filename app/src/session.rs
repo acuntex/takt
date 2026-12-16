@@ -200,7 +200,6 @@ impl Player {
                 _ => {}
             }
         }
-        self.screen.tick(now);
         let mut view = self.screen.view(now);
         self.line.apply(&mut view, now);
         Ok(view)
@@ -257,7 +256,7 @@ mod tests {
     ) -> (
         u8,
         [String; 3],
-        [u64; 3],
+        [u64; 2],
         (f32, f32),
         (Option<u64>, Option<u64>),
         bool,
@@ -272,7 +271,7 @@ mod tests {
         (
             mode,
             [view.title.clone(), view.artist.clone(), view.album.clone()],
-            [view.revision, view.track, view.cover_id],
+            [view.track, view.cover_id],
             (view.progress, view.fill),
             (view.position_ms, view.duration_ms),
             view.playing,

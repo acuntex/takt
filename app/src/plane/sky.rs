@@ -3,7 +3,8 @@
 //! dot are worked out once per cover, on the worker, and a frame only moves them.
 
 use super::cover;
-use super::layout::{Layout, DRIFT, PLANE};
+use super::empty;
+use super::layout::{Layout, CENTRE, DRIFT, PLANE};
 use super::wave::{Swell, REACH};
 use crate::art;
 use crate::batch::Batch;
@@ -29,6 +30,8 @@ const CURVE: f32 = 1.15;
 const R_FILLED: f32 = 7.5;
 const FILLED_SPREAD: f32 = 0.35;
 const FILLED_Y: f32 = 24.0;
+/// The radius of every dot without a cover.
+const R_REST: f32 = 3.2;
 /// The cover is read in this many samples a side.
 const SAMPLES: u32 = 96;
 /// The shares of the visible part that count as darkest and brightest.
@@ -112,6 +115,32 @@ impl Sky {
                 inks::set(field, 1),
                 inks::set(wedge, 2),
             ],
+        }
+    }
+
+    /// The sky without a cover: every dot small, in one ink.
+    pub fn resting(ink: Rgb) -> Self {
+        let dots = grid().map(|(x, y)| Dot {
+            x,
+            y,
+            radius: R_REST,
+            tone: 0,
+        });
+        Self {
+            dots: dots.collect(),
+            inks: [ink; 3],
+        }
+    }
+
+    /// Puts the resting dots into `batch`, grown where the slow ring of radius `ring` stands.
+    pub fn draw_ring(&self, batch: &mut Batch, layout: Layout, ring: Option<f32>) {
+        let centre = (layout.x(CENTRE), layout.plane());
+        for dot in &self.dots {
+            let at = (dot.x + layout.dx, dot.y + layout.dy);
+            let grown = ring.map_or(0.0, |ring| {
+                empty::swell((at.0 - centre.0).hypot(at.1 - centre.1), ring)
+            });
+            batch.disc(at, dot.radius + grown, 0.0, tint(self.inks[dot.tone], 1.0));
         }
     }
 
@@ -214,6 +243,22 @@ mod tests {
             .iter()
             .min_by(|a, b| far(a).total_cmp(&far(b)))
             .unwrap()
+    }
+
+    #[test]
+    fn the_resting_dots_are_small_and_grow_only_on_the_ring() {
+        let sky = Sky::resting([40, 28, 62]);
+        assert!(sky.dots.iter().all(|d| d.radius == R_REST));
+        let widest = |ring| {
+            let mut batch = Batch::default();
+            sky.draw_ring(&mut batch, REST, ring);
+            batch
+                .vertices()
+                .iter()
+                .fold(0.0_f32, |m, v| m.max(v.shape[0]))
+        };
+        assert!((widest(None) - R_REST).abs() < 1e-3);
+        assert!(widest(Some(300.0)) > R_REST + 2.0);
     }
 
     #[test]

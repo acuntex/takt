@@ -1,83 +1,13 @@
-//! "The dot turns the room on": the hand-over from the start intro to the real screen, as pure
-//! numbers (spec 7.7 a). `h` is the time in ms since the trigger, normally the landing pop on
-//! beat 1; everything is done by [`DONE_MS`]. While the scene is not ready the figure goes on
-//! conducting in the centre, and the trigger waits for its next beat point.
+//! The hand-over from the start intro to the first screen, as pure numbers (spec 7.7 a): while the
+//! screen is not ready the figure goes on conducting in the centre, and its flight onto the screen
+//! waits for the next beat point.
 
-use crate::anim::Curve;
 use crate::figure::{pop, Dot};
 use crate::intro;
-use crate::motion::Pose;
 use crate::react::Reaction;
 
-/// Where the room blooms from: the dot's landing point on the 1920 x 1080 screen.
+/// Where the waiting dot's light glows from: the dot's landing point on the 1920 x 1080 screen.
 pub const ORIGIN: (f32, f32) = (960.0, 606.0);
-/// Everything is done this long after the trigger.
-pub const DONE_MS: f32 = 1000.0;
-/// The room bloom and its exhale take this long.
-pub const BLOOM_MS: f32 = 800.0;
-/// The bloom's last radius: the farthest corner and a feather.
-pub const BLOOM_RADIUS: f32 = 1400.0;
-/// The veil's texture is clear inside this fraction of its half size and rises to the splash colour
-/// from there, and it is drawn this much larger than the bloom's radius, so the clear part
-/// reaches past the farthest corner when the bloom is whole.
-pub const VEIL_FEATHER: f32 = 0.65;
-pub const VEIL_SCALE: f32 = 1.3;
-
-/// Half the side of the veil's square at `h`.
-pub fn veil_half_size(h: f32) -> f32 {
-    VEIL_SCALE * bloom_radius(h)
-}
-
-/// The radius, in px, that is fully revealed at `h`.
-#[cfg(test)]
-fn revealed_radius(h: f32) -> f32 {
-    VEIL_FEATHER * veil_half_size(h)
-}
-
-/// The dot's light: how long it lasts, the radii it grows between, its strongest alpha.
-const LIGHT_MS: f32 = 500.0;
-const LIGHT_FROM: f32 = 20.0;
-const LIGHT_TO: f32 = 240.0;
-const LIGHT_ALPHA: f32 = 0.6;
-/// Text line `i` starts at `TEXT_START + TEXT_STEP * i` and takes `TEXT_MS`.
-const TEXT_START: f32 = 300.0;
-const TEXT_STEP: f32 = 60.0;
-const TEXT_MS: f32 = 500.0;
-
-/// How far a part that starts at `start` and takes `ms` has gone at `h`, 0 to 1.
-fn span(h: f32, start: f32, ms: f32) -> f32 {
-    ((h - start) / ms).clamp(0.0, 1.0)
-}
-
-/// The bloom's radius in px.
-pub fn bloom_radius(h: f32) -> f32 {
-    BLOOM_RADIUS * Curve::Expo.at(span(h, 0.0, BLOOM_MS))
-}
-
-/// The room field's scale: it exhales from 1.04 to 1.
-pub fn exhale(h: f32) -> f32 {
-    1.04 - 0.04 * Curve::Expo.at(span(h, 0.0, BLOOM_MS))
-}
-
-/// The dot's light: radius in px and alpha.
-pub fn dot_light(h: f32) -> (f32, f32) {
-    let t = Curve::Out.at(span(h, 0.0, LIGHT_MS));
-    (
-        LIGHT_FROM + (LIGHT_TO - LIGHT_FROM) * t,
-        LIGHT_ALPHA * (1.0 - t),
-    )
-}
-
-/// Text line `index` (0 the status line, 1 title, 2 artist, 3 album).
-pub fn text(index: usize, h: f32) -> Pose {
-    let t = Curve::Expo.at(span(h, TEXT_START + TEXT_STEP * index as f32, TEXT_MS));
-    Pose {
-        dx: 0.0,
-        dy: 16.0 * (1.0 - t),
-        scale: 1.0,
-        alpha: t,
-    }
-}
 
 // The conducting before the scene is ready: from the landing the dot goes on round the figure
 // and its tempo glides from the intro's to 50 BPM.
@@ -171,33 +101,6 @@ pub fn breath(t: f32) -> f32 {
 mod tests {
     use super::*;
 
-    /// Every value of a layer, stepped by 1 ms over the whole hand-over, never jumps.
-    fn smooth(name: &str, value: impl Fn(f32) -> f32, per_ms: f32) {
-        let mut last = value(0.0);
-        for ms in 1..=1100 {
-            let now = value(ms as f32);
-            assert!(
-                (now - last).abs() <= per_ms,
-                "{name} jumps by {} at {ms} ms",
-                (now - last).abs()
-            );
-            last = now;
-        }
-    }
-
-    #[test]
-    fn the_bloom_covers_the_screen_by_800_ms() {
-        let corners = [(0.0, 0.0), (1920.0, 0.0), (0.0, 1080.0), (1920.0, 1080.0)];
-        let far = corners
-            .iter()
-            .map(|(x, y)| ((x - ORIGIN.0).powi(2) + (y - ORIGIN.1).powi(2)).sqrt())
-            .fold(0.0, f32::max);
-        assert!(revealed_radius(BLOOM_MS) >= far, "{far}");
-        assert!(bloom_radius(BLOOM_MS) >= BLOOM_RADIUS - 0.5);
-        // Nothing is revealed before the bloom starts.
-        assert_eq!(revealed_radius(0.0), 0.0);
-    }
-
     #[test]
     fn the_figure_has_landed_on_its_place_by_700_ms() {
         assert_eq!(intro::flight(700.0), 1.0);
@@ -238,61 +141,8 @@ mod tests {
         assert!(breath(beat_time(10)) > 0.29 && breath(beat_time(10) + 1000.0) < 0.01);
     }
 
-    #[test]
-    fn the_whole_hand_over_is_done_within_a_second() {
-        const { assert!(TEXT_START + TEXT_STEP * 3.0 + TEXT_MS <= DONE_MS) };
-        const { assert!(intro::FLIGHT_MS <= DONE_MS) };
-    }
-
-    #[test]
-    fn nothing_is_visible_before_its_start() {
-        assert_eq!(text(0, TEXT_START).alpha, 0.0);
-        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP).alpha, 0.0);
-        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP - 1.0).alpha, 0.0);
-    }
-
-    #[test]
-    fn every_layer_starts_at_its_start_value_and_ends_at_rest() {
-        assert_eq!(bloom_radius(0.0), 0.0);
-        assert_eq!(exhale(0.0), 1.04);
-        assert_eq!(dot_light(0.0), (LIGHT_FROM, LIGHT_ALPHA));
-        for i in 0..4 {
-            assert_eq!(text(i, 0.0).alpha, 0.0);
-            let rest = Pose {
-                dx: 0.0,
-                dy: 0.0,
-                scale: 1.0,
-                alpha: 1.0,
-            };
-            assert_eq!(text(i, DONE_MS), rest);
-        }
-        let end = DONE_MS;
-        assert!((exhale(end) - 1.0).abs() < 1e-6);
-        assert_eq!(dot_light(end).1, 0.0);
-    }
-
-    #[test]
-    fn every_layer_is_continuous_from_its_start_to_rest() {
-        smooth("bloom", bloom_radius, 12.0);
-        smooth("exhale", exhale, 0.002);
-        smooth("light radius", |h| dot_light(h).0, 3.0);
-        smooth("light alpha", |h| dot_light(h).1, 0.006);
-        for i in 0..4 {
-            smooth("text alpha", move |h| text(i, h).alpha, 0.02);
-            smooth("text dy", move |h| text(i, h).dy, 0.4);
-        }
-    }
-
     fn close(got: f32, want: f32) -> bool {
         (got - want).abs() < 1e-3
-    }
-
-    #[test]
-    fn the_dots_light_grows_and_fades_on_the_way() {
-        let t = Curve::Out.at(0.5);
-        let (radius, alpha) = dot_light(250.0);
-        assert!(close(radius, 20.0 + 220.0 * t), "{radius}");
-        assert!(close(alpha, 0.6 * (1.0 - t)), "{alpha}");
     }
 
     #[test]

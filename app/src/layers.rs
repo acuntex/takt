@@ -6,10 +6,6 @@
 /// A layer of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
-    /// An empty screen's room: the picture and the noise (a flat clear colour instead).
-    Room,
-    /// An empty screen's centre column.
-    Brand,
     /// The stage's cover.
     Cover,
     /// The stage's title.
@@ -28,9 +24,7 @@ pub enum Layer {
     Mist,
 }
 
-const ALL: [(Layer, &str); 10] = [
-    (Layer::Room, "room"),
-    (Layer::Brand, "brand"),
+const ALL: [(Layer, &str); 8] = [
     (Layer::Cover, "cover"),
     (Layer::Title, "title"),
     (Layer::Floor, "floor"),
@@ -87,9 +81,9 @@ mod tests {
 
     #[test]
     fn the_named_layers_are_left_out_and_only_those() {
-        let layers = Layers::parse("room, title\nfigure");
+        let layers = Layers::parse("floor, title\nfigure");
         for (layer, name) in ALL {
-            let left_out = matches!(name, "room" | "title" | "figure");
+            let left_out = matches!(name, "floor" | "title" | "figure");
             assert_eq!(layers.on(layer), !left_out, "{name}");
         }
     }
@@ -103,7 +97,7 @@ mod tests {
 
     #[test]
     fn names_it_does_not_know_and_parts_of_names_change_nothing() {
-        assert_eq!(Layers::parse("rooms cov spaceship  ,,"), Layers::default());
+        assert_eq!(Layers::parse("floors cov spaceship  ,,"), Layers::default());
     }
 
     #[test]

@@ -21,14 +21,7 @@ const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_FLOAT: u32 = 0x1406;
 const GL_RGBA: u32 = 0x1908;
-const GL_NEAREST: c_int = 0x2600;
 const GL_LINEAR: c_int = 0x2601;
-const GL_REPEAT: c_int = 0x2901;
-const GL_TEXTURE0: u32 = 0x84C0;
-const GL_TEXTURE1: u32 = 0x84C1;
-const GL_FRAMEBUFFER: u32 = 0x8D40;
-const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
-const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
@@ -97,74 +90,31 @@ void main() {
 }\0"
 ));
 
-/// The room's field in one pass at a fraction of the frame (`field::Size`): the picture and the
-/// dim, then the floor under the darkest colour (`dither::floor`, gone as the dim reaches black),
-/// then a fixed noise of `dither` levels from the noise texture (triangular, from two of its
-/// independent channels, so that its power does not pulse with the level), one texel of noise to
-/// one texel of the field, so that no gradient steps in whole levels. The noise is a function of
-/// the texel only: it never moves, so nothing shimmers.
-const ROOM: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 v;
-uniform sampler2D image; uniform sampler2D noise; uniform float dim; uniform float dither;
-void main() {
-  vec3 c = texture2D(image, v).rgb;
-  c *= 1.0 - dim;
-  float m = max(c.r, max(c.g, c.b)) * 255.0;
-  float g = m <= 12.0 ? 16.0 : (m < 20.0 ? m + (20.0 - m) * (20.0 - m) / 16.0 : m);
-  vec3 lifted = m > 0.001 ? c * (g / m) : vec3(16.0 / 255.0);
-  c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, dim));
-  vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
-  gl_FragColor = vec4(c + (n.r + n.g - 1.0) * dither / 255.0, 1.0);
-}";
-
-/// Flat shapes of a `Batch` (see `batch`), in screen pixels: moved by the block (`move` is its
-/// scale and offset about the screen's centre) and handed their own coordinates.
+/// Flat shapes of a `Batch` (see `batch`), in screen pixels and handed their own coordinates.
 const SHAPE_VERTEX: &CStr = c"attribute vec2 pos; attribute vec2 local; attribute vec3 shape;
-attribute vec4 ink_old; attribute vec4 ink_new; uniform vec3 move;
+attribute vec4 ink_old; attribute vec4 ink_new;
 varying vec2 l; varying vec3 s; varying vec4 c_old; varying vec4 c_new;
 void main() {
   l = local; s = shape; c_old = ink_old; c_new = ink_new;
-  vec2 p = vec2(960.0, 540.0) + (pos - vec2(960.0, 540.0)) * move.x + move.yz;
-  gl_Position = vec4(p.x / 960.0 - 1.0, 1.0 - p.y / 540.0, 0.0, 1.0);
+  gl_Position = vec4(pos.x / 960.0 - 1.0, 1.0 - pos.y / 540.0, 0.0, 1.0);
 }";
 /// The distance from the pixel to the outline of its shape's rounded box (half size `s.xy`,
-/// corner radius `s.z`), in screen pixels (times the block's scale, `fade.x`), covers it from full
-/// half a pixel inside to nothing half a pixel outside. Only the alpha takes the coverage, the
-/// block's alpha (`fade.y`) and nothing of the veil, which darkens the colour (`fade.z` is what it
-/// keeps). A shape thinner than a pixel covers only that share of it (`thin`), so a shape that
+/// corner radius `s.z`), in screen pixels, covers it from full half a pixel inside to nothing
+/// half a pixel outside. Only the alpha takes the coverage; the veil darkens the colour (`keep` is
+/// what it leaves). A shape thinner than a pixel covers only that share of it (`thin`), so a shape that
 /// shrinks to nothing fades with it. The colour is the old one outside the circle, the new one
 /// inside (`circle_glsl`, which also sets the precision: `l` runs to a thousand pixels).
 const SHAPE: &CStr = shader_text(concat!(
     circle_glsl!(),
-    "varying vec2 l; varying vec3 s; varying vec4 c_old; varying vec4 c_new; uniform vec3 fade;
+    "varying vec2 l; varying vec3 s; varying vec4 c_old; varying vec4 c_new; uniform float keep;
 void main() {
   vec2 q = abs(l) - (s.xy - s.z);
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s.z;
-  float thin = clamp(2.0 * min(s.x, s.y) * fade.x, 0.0, 1.0);
+  float thin = clamp(2.0 * min(s.x, s.y), 0.0, 1.0);
   vec4 c = mix(c_old, c_new, inside());
-  gl_FragColor = vec4(c.rgb * fade.z, c.a * fade.y * thin * clamp(0.5 - d * fade.x, 0.0, 1.0));
+  gl_FragColor = vec4(c.rgb * keep, c.a * thin * clamp(0.5 - d, 0.0, 1.0));
 }\0"
 ));
-
-/// The field stretched over the frame: the field as it is (its texels are the blocks of the
-/// dither, which is all in the field: noise added here to a value already rounded could not
-/// dither it) and the room's alpha (`shade`). The field is stored upside down (a texture drawn
-/// into starts at the bottom), hence the flip. The precision is high where there is one, so that
-/// the coordinate meets its texel exactly.
-const COMPOSE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 v;
-uniform sampler2D image; uniform float shade;
-void main() {
-  gl_FragColor = vec4(texture2D(image, vec2(v.x, 1.0 - v.y)).rgb, shade);
-}";
 
 /// A rectangle in screen pixels, from the top left.
 #[derive(Debug, Clone, Copy)]
@@ -214,13 +164,9 @@ pub fn vertices(r: Rect) -> [f32; 16] {
     corners
 }
 
-static TEXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// A texture on the GPU, deleted when dropped. It must not outlive the GL context.
 pub struct Texture {
     id: u32,
-    /// Which picture this is: unlike the GL name, which is reused, it is never given twice.
-    serial: u64,
     pub width: u32,
     pub height: u32,
     delete: unsafe extern "C" fn(c_int, *const u32),
@@ -233,76 +179,27 @@ impl Drop for Texture {
     }
 }
 
-/// A transform for what is drawn while it is set: scale about the centre of the screen, then a
-/// move, and an opacity. The empty screen's column sits back with it behind the Settings panel.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Block {
-    pub scale: f32,
-    pub dx: f32,
-    pub dy: f32,
-    pub alpha: f32,
-}
-
-impl Block {
-    pub fn apply(self, r: Rect) -> Rect {
-        let (cx, cy) = (WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
-        Rect {
-            x: cx + (r.x - cx) * self.scale + self.dx,
-            y: cy + (r.y - cy) * self.scale + self.dy,
-            w: r.w * self.scale,
-            h: r.h * self.scale,
-        }
-    }
-}
-
-/// Whether `rect` has an edge between two pixels (more than float noise off the grid).
-fn between_pixels(rect: Rect) -> bool {
-    let off = |v: f32| (v - v.round()).abs() > 0.001;
-    off(rect.x) || off(rect.y) || off(rect.w) || off(rect.h)
-}
-
-/// How the room is composed; see [`ROOM`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RoomLook {
-    /// A black dim over the whole room, 0 to 1.
-    pub dim: f32,
-    /// The alpha of the whole pass.
-    pub alpha: f32,
-}
-
 pub struct Renderer {
     gl: Gl,
     /// A black veil over everything drawn from now on, 0 to 1, applied inside each draw instead
-    /// of as a last black fill: the room's dither then comes after the veil, and no layer rounds
-    /// the frame to 8 bits one more time.
+    /// of as a last black fill: no layer rounds the frame to 8 bits one more time.
     veil: std::cell::Cell<f32>,
     program: u32,
     tint: Tint,
     /// The track change's circle over everything drawn from now on (see `batch::Circle`).
     circle: std::cell::Cell<Circle>,
-    room: RoomProgram,
-    compose: ComposeProgram,
-    /// The room's field and the inputs it was last worked out from: it is drawn again only when
-    /// they change.
-    field: Field,
-    field_key: std::cell::Cell<Option<RoomKey>>,
-    /// The noise the dither reads, on texture unit 1 for good.
-    _noise: Texture,
     tilt: TiltProgram,
     shape: ShapeProgram,
-    /// How the room's noise is laid, read once at start.
-    dither: crate::dither::Mode,
     /// The layers left out by the start-up switch, read once at start.
     layers: crate::layers::Layers,
     white: Texture,
-    block: std::cell::Cell<Option<Block>>,
 }
 
 impl Renderer {
     /// Needs a current GL context; it and every texture stay on this thread.
     pub fn new(gl: Gl) -> Result<Self, String> {
         // SAFETY: the caller made a context current; all pointers are live for their call.
-        let (program, tint, room, compose, tilt, shape) = unsafe {
+        let (program, tint, tilt, shape) = unsafe {
             let tilt_program = link(&gl, TILT)?;
             let tilt = TiltProgram {
                 id: tilt_program,
@@ -312,27 +209,9 @@ impl Renderer {
             let shape_program = link_with(&gl, SHAPE_VERTEX, SHAPE, &SHAPE_ATTRIBUTES)?;
             let shape = ShapeProgram {
                 id: shape_program,
-                place: (gl.glGetUniformLocation)(shape_program, c"move".as_ptr()),
-                fade: (gl.glGetUniformLocation)(shape_program, c"fade".as_ptr()),
+                keep: (gl.glGetUniformLocation)(shape_program, c"keep".as_ptr()),
                 circle: (gl.glGetUniformLocation)(shape_program, c"circle".as_ptr()),
             };
-            let room_program = link(&gl, ROOM)?;
-            let room = RoomProgram {
-                id: room_program,
-                dim: (gl.glGetUniformLocation)(room_program, c"dim".as_ptr()),
-                dither: (gl.glGetUniformLocation)(room_program, c"dither".as_ptr()),
-            };
-            let compose_program = link(&gl, COMPOSE)?;
-            let compose = ComposeProgram {
-                id: compose_program,
-                shade: (gl.glGetUniformLocation)(compose_program, c"shade".as_ptr()),
-            };
-            // The room reads the noise from texture unit 1, bound below.
-            (gl.glUseProgram)(room_program);
-            (gl.glUniform1i)(
-                (gl.glGetUniformLocation)(room_program, c"noise".as_ptr()),
-                1,
-            );
             let program = link(&gl, FRAGMENT)?;
             (gl.glUseProgram)(program);
             (gl.glEnableVertexAttribArray)(0);
@@ -345,7 +224,7 @@ impl Renderer {
                 GL_ONE,
                 GL_ONE_MINUS_SRC_ALPHA,
             );
-            (program, Tint::of(&gl, program), room, compose, tilt, shape)
+            (program, Tint::of(&gl, program), tilt, shape)
         };
         let white = upload(
             &gl,
@@ -355,42 +234,16 @@ impl Renderer {
                 data: vec![255; 4],
             },
         );
-        let noise = texture_with(
-            &gl,
-            crate::field::NOISE_SIDE as u32,
-            crate::field::NOISE_SIDE as u32,
-            crate::field::noise_bytes().as_ptr().cast(),
-            GL_NEAREST,
-            GL_REPEAT,
-        );
-        // SAFETY: plain GL state calls; the noise stays bound to unit 1, the rest to unit 0.
-        unsafe {
-            (gl.glActiveTexture)(GL_TEXTURE1);
-            (gl.glBindTexture)(GL_TEXTURE_2D, noise.id);
-            (gl.glActiveTexture)(GL_TEXTURE0);
-        }
-        let dither = crate::dither::Mode::read();
-        let (field_width, field_height) = dither
-            .field_size(crate::field::Size::read())
-            .of(WIDTH, HEIGHT);
-        let field = Field::new(&gl, field_width, field_height)?;
         Ok(Self {
             gl,
             veil: std::cell::Cell::new(0.0),
             program,
             tint,
             circle: std::cell::Cell::new(Circle::default()),
-            room,
-            compose,
-            field,
-            field_key: std::cell::Cell::new(None),
-            _noise: noise,
             tilt,
             shape,
-            dither,
             layers: crate::layers::Layers::read(),
             white,
-            block: std::cell::Cell::new(None),
         })
     }
 
@@ -422,19 +275,7 @@ impl Renderer {
     /// circle).
     pub fn draw(&self, texture: &Texture, rect: Rect, tint: impl Into<Ink>) {
         let tint = tint.into();
-        // A rectangle off the pixel grid (a moving block) is drawn with its edge faded
-        // over a pixel: a hard edge moves in whole-pixel jumps, which at 14 to 48 px/s on a 50 Hz
-        // screen is a stutter. On the grid nothing changes.
-        if let Some(block) = self.block.get() {
-            if between_pixels(block.apply(rect)) {
-                return self.draw_tilted(texture, rect, ((0.0, 0.0), 0.0), tint);
-            }
-        }
-        let keep = 1.0 - self.veil.get();
-        let (rect, ink) = match self.block.get() {
-            Some(block) => (block.apply(rect), tint.scaled(keep, block.alpha)),
-            None => (rect, tint.scaled(keep, 1.0)),
-        };
+        let ink = tint.scaled(1.0 - self.veil.get(), 1.0);
         let corners = vertices(rect);
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
         // SAFETY: `corners` lives until glDrawArrays has read it.
@@ -457,24 +298,7 @@ impl Renderer {
         (pivot, degrees): ((f32, f32), f32),
         tint: impl Into<Ink>,
     ) {
-        let keep = 1.0 - self.veil.get();
-        let tint = tint.into();
-        let (rect, pivot, ink) = match self.block.get() {
-            Some(block) => {
-                let at = block.apply(Rect {
-                    x: pivot.0,
-                    y: pivot.1,
-                    w: 0.0,
-                    h: 0.0,
-                });
-                (
-                    block.apply(rect),
-                    (at.x, at.y),
-                    tint.scaled(keep, block.alpha),
-                )
-            }
-            None => (rect, pivot, tint.scaled(keep, 1.0)),
-        };
+        let ink = tint.into().scaled(1.0 - self.veil.get(), 1.0);
         let quad = crate::tilt::quad(rect, pivot, degrees, crate::tilt::PAD);
         let mut corners = [0.0_f32; 16];
         for (i, [x, y, u, v]) in quad.into_iter().enumerate() {
@@ -521,18 +345,12 @@ impl Renderer {
     }
 
     /// Draws every shape of `batch` in one call, back to front, over what is drawn so far; the veil
-    /// and the block apply as to `draw`.
+    /// applies as to `draw`.
     pub fn batch(&self, batch: &Batch) {
         let vertices = batch.vertices();
         if vertices.is_empty() {
             return;
         }
-        let block = self.block.get().unwrap_or(Block {
-            scale: 1.0,
-            dx: 0.0,
-            dy: 0.0,
-            alpha: 1.0,
-        });
         let stride = std::mem::size_of::<Vertex>() as c_int;
         let field = |offset: usize| -> *const c_void {
             vertices.as_ptr().cast::<u8>().wrapping_add(offset).cast()
@@ -541,13 +359,7 @@ impl Renderer {
         // the extra attributes are switched off and the other program is put back.
         unsafe {
             (self.gl.glUseProgram)(self.shape.id);
-            (self.gl.glUniform3f)(self.shape.place, block.scale, block.dx, block.dy);
-            (self.gl.glUniform3f)(
-                self.shape.fade,
-                block.scale,
-                block.alpha,
-                1.0 - self.veil.get(),
-            );
+            (self.gl.glUniform1f)(self.shape.keep, 1.0 - self.veil.get());
             let circle = self.circle.get();
             (self.gl.glUniform3f)(
                 self.shape.circle,
@@ -606,98 +418,14 @@ impl Renderer {
         }
     }
 
-    /// Draws the room over the whole frame from `texture`: the field, worked out again only if
-    /// something it depends on changed, stretched by one quad.
-    pub fn room(&self, texture: &Texture, look: RoomLook) {
-        let (rect, alpha) = match self.block.get() {
-            Some(block) => (
-                block.apply(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: WIDTH as f32,
-                    h: HEIGHT as f32,
-                }),
-                look.alpha * block.alpha,
-            ),
-            None => (
-                Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: WIDTH as f32,
-                    h: HEIGHT as f32,
-                },
-                look.alpha,
-            ),
-        };
-        let key = RoomKey::new(texture.serial, look, self.veil.get());
-        if self.field_key.get() != Some(key) {
-            self.field_key.set(Some(key));
-            self.work_out_field(texture, key.look);
-        }
-        let corners = vertices(rect);
-        let stride = 4 * std::mem::size_of::<f32>() as c_int;
-        // SAFETY: `corners` lives until glDrawArrays has read it; the other program is put back.
-        unsafe {
-            (self.gl.glUseProgram)(self.compose.id);
-            (self.gl.glBindTexture)(GL_TEXTURE_2D, self.field.texture.id);
-            (self.gl.glUniform1f)(self.compose.shade, alpha);
-            let position: *const c_void = corners.as_ptr().cast();
-            let uv: *const c_void = corners[2..].as_ptr().cast();
-            (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
-            (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
-            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
-            (self.gl.glUseProgram)(self.program);
-        }
-    }
-
-    /// Draws the room's field into its texture: `look` is the key's, whole and opaque, with the
-    /// veil in its dim already.
-    fn work_out_field(&self, texture: &Texture, look: RoomLook) {
-        let corners = vertices(Rect {
-            x: 0.0,
-            y: 0.0,
-            w: WIDTH as f32,
-            h: HEIGHT as f32,
-        });
-        let stride = 4 * std::mem::size_of::<f32>() as c_int;
-        // SAFETY: `corners` lives until glDrawArrays has read it; the frame buffer, the viewport
-        // and the other program are put back.
-        unsafe {
-            (self.gl.glBindFramebuffer)(GL_FRAMEBUFFER, self.field.fbo);
-            (self.gl.glViewport)(
-                0,
-                0,
-                self.field.texture.width as c_int,
-                self.field.texture.height as c_int,
-            );
-            (self.gl.glUseProgram)(self.room.id);
-            (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
-            (self.gl.glUniform1f)(self.room.dim, look.dim);
-            (self.gl.glUniform1f)(self.room.dither, self.dither.field_levels());
-            let position: *const c_void = corners.as_ptr().cast();
-            let uv: *const c_void = corners[2..].as_ptr().cast();
-            (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
-            (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
-            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
-            (self.gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
-            (self.gl.glViewport)(0, 0, WIDTH as c_int, HEIGHT as c_int);
-            (self.gl.glUseProgram)(self.program);
-        }
-    }
-
     /// Whether the layer is drawn (see `layers`).
     pub fn layer(&self, layer: crate::layers::Layer) -> bool {
         self.layers.on(layer)
     }
 
-    /// The 1 x 1 white picture, for a room that is only a colour.
+    /// The 1 x 1 white picture.
     pub fn white(&self) -> &Texture {
         &self.white
-    }
-
-    /// Transforms everything drawn from now on, until `None`.
-    pub fn set_block(&self, block: Option<Block>) {
-        self.block.set(block);
     }
 
     pub fn fill(&self, rect: Rect, color: impl Into<Ink>) {
@@ -728,11 +456,6 @@ impl Renderer {
     }
 }
 
-/// Two black dims one over the other: what remains of the light after both.
-fn combined_dim(own: f32, veil: f32) -> f32 {
-    1.0 - (1.0 - own) * (1.0 - veil)
-}
-
 struct TiltProgram {
     id: u32,
     tint: Tint,
@@ -741,8 +464,7 @@ struct TiltProgram {
 
 struct ShapeProgram {
     id: u32,
-    place: c_int,
-    fade: c_int,
+    keep: c_int,
     circle: c_int,
 }
 
@@ -775,92 +497,6 @@ impl Tint {
         (gl.glUniform4f)(self.new, r, g, b, a);
         (gl.glUniform3f)(self.circle, circle.centre.0, circle.centre.1, circle.radius);
     }
-}
-
-struct ComposeProgram {
-    id: u32,
-    shade: c_int,
-}
-
-/// What the room's field was worked out from: the picture and the look, opaque and with the veil
-/// in the dim (the alpha, the block and the veil's own changes outside the dim only touch the
-/// quad). Equal keys give the same field.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct RoomKey {
-    picture: u64,
-    look: RoomLook,
-}
-
-impl RoomKey {
-    fn new(picture: u64, look: RoomLook, veil: f32) -> Self {
-        Self {
-            picture,
-            look: RoomLook {
-                alpha: 1.0,
-                dim: combined_dim(look.dim, veil),
-            },
-        }
-    }
-}
-
-/// The room's field: a texture drawn into, and the frame buffer that draws into it.
-struct Field {
-    fbo: u32,
-    texture: Texture,
-    delete: unsafe extern "C" fn(c_int, *const u32),
-}
-
-impl Field {
-    /// Needs a current GL context.
-    fn new(gl: &Gl, width: u32, height: u32) -> Result<Self, String> {
-        let texture = texture_with(
-            gl,
-            width,
-            height,
-            std::ptr::null(),
-            GL_NEAREST,
-            GL_CLAMP_TO_EDGE,
-        );
-        let mut fbo = 0;
-        // SAFETY: plain GL calls on the context's thread; the texture lives as long as the field.
-        let status = unsafe {
-            (gl.glGenFramebuffers)(1, &mut fbo);
-            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, fbo);
-            (gl.glFramebufferTexture2D)(
-                GL_FRAMEBUFFER,
-                GL_COLOR_ATTACHMENT0,
-                GL_TEXTURE_2D,
-                texture.id,
-                0,
-            );
-            let status = (gl.glCheckFramebufferStatus)(GL_FRAMEBUFFER);
-            (gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
-            status
-        };
-        if status != GL_FRAMEBUFFER_COMPLETE {
-            return Err(format!(
-                "the room's field {width}x{height}: frame buffer status {status:#x}"
-            ));
-        }
-        Ok(Self {
-            fbo,
-            texture,
-            delete: gl.glDeleteFramebuffers,
-        })
-    }
-}
-
-impl Drop for Field {
-    fn drop(&mut self) {
-        // SAFETY: the id came from glGenFramebuffers on this thread.
-        unsafe { (self.delete)(1, &self.fbo) }
-    }
-}
-
-struct RoomProgram {
-    id: u32,
-    dim: c_int,
-    dither: c_int,
 }
 
 /// The attributes of the textured programs, at locations 0 and 1, which stay switched on.
@@ -912,36 +548,16 @@ fn upload(gl: &Gl, image: &Rgba) -> Texture {
         image.width as usize * image.height as usize * 4
     );
     // Sizes are not powers of two: ES 2 then needs clamping and no mipmaps.
-    texture_with(
-        gl,
-        image.width,
-        image.height,
-        image.data.as_ptr().cast(),
-        GL_LINEAR,
-        GL_CLAMP_TO_EDGE,
-    )
-}
-
-/// A texture of RGBA bytes read from `data` (null leaves it unwritten, to be drawn into), with
-/// `filter` for both magnifying and minifying and `wrap` on both axes.
-fn texture_with(
-    gl: &Gl,
-    width: u32,
-    height: u32,
-    data: *const c_void,
-    filter: c_int,
-    wrap: c_int,
-) -> Texture {
     let mut id = 0;
-    // SAFETY: the callers pass null or `width * height * 4` bytes that live through the call.
+    // SAFETY: the image holds `width * height * 4` bytes (asserted) that live through the call.
     unsafe {
         (gl.glGenTextures)(1, &mut id);
         (gl.glBindTexture)(GL_TEXTURE_2D, id);
         for (name, value) in [
-            (GL_TEXTURE_MIN_FILTER, filter),
-            (GL_TEXTURE_MAG_FILTER, filter),
-            (GL_TEXTURE_WRAP_S, wrap),
-            (GL_TEXTURE_WRAP_T, wrap),
+            (GL_TEXTURE_MIN_FILTER, GL_LINEAR),
+            (GL_TEXTURE_MAG_FILTER, GL_LINEAR),
+            (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE),
+            (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE),
         ] {
             (gl.glTexParameteri)(GL_TEXTURE_2D, name, value);
         }
@@ -949,19 +565,18 @@ fn texture_with(
             GL_TEXTURE_2D,
             0,
             GL_RGBA as c_int,
-            width as c_int,
-            height as c_int,
+            image.width as c_int,
+            image.height as c_int,
             0,
             GL_RGBA,
             GL_UNSIGNED_BYTE,
-            data,
+            image.data.as_ptr().cast(),
         );
     }
     Texture {
         id,
-        serial: TEXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        width,
-        height,
+        width: image.width,
+        height: image.height,
         delete: gl.glDeleteTextures,
     }
 }
@@ -987,89 +602,6 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn look() -> RoomLook {
-        RoomLook {
-            dim: 0.25,
-            alpha: 1.0,
-        }
-    }
-
-    #[test]
-    fn the_field_is_worked_out_again_only_when_what_it_is_made_of_changed() {
-        let key = |serial, look, veil| Some(RoomKey::new(serial, look, veil));
-        let base = key(7, look(), 0.0);
-        assert_eq!(base, key(7, look(), 0.0), "the same inputs");
-        // The quad's own inputs do not touch it: the alpha, and the veil where the dim is the same.
-        let faded = RoomLook {
-            alpha: 0.4,
-            ..look()
-        };
-        assert_eq!(base, key(7, faded, 0.0), "the alpha is the quad's");
-        let veiled = RoomLook { dim: 0.0, ..look() };
-        assert_eq!(key(7, veiled, 0.25), base, "a veil is a dim");
-        // Everything else does.
-        assert_ne!(base, key(8, look(), 0.0), "another picture");
-        assert_ne!(base, key(7, look(), 0.1), "a veil");
-    }
-
-    #[test]
-    fn two_dims_leave_what_the_two_leave() {
-        assert_eq!(combined_dim(0.0, 0.0), 0.0);
-        assert_eq!(combined_dim(0.5, 0.0), 0.5);
-        assert_eq!(combined_dim(0.0, 0.5), 0.5);
-        assert!((combined_dim(0.5, 0.5) - 0.75).abs() < 1e-6);
-        assert_eq!(combined_dim(1.0, 0.3), 1.0);
-    }
-
-    #[test]
-    fn a_block_scales_about_the_centre_moves_and_fades() {
-        let block = Block {
-            scale: 0.5,
-            dx: 100.0,
-            dy: -50.0,
-            alpha: 0.4,
-        };
-        // A 200 x 100 rectangle centred on the screen keeps its centre, plus the offset.
-        let r = Rect {
-            x: 860.0,
-            y: 490.0,
-            w: 200.0,
-            h: 100.0,
-        };
-        let out = block.apply(r);
-        assert_eq!((out.w, out.h), (100.0, 50.0));
-        assert_eq!((out.x + out.w / 2.0, out.y + out.h / 2.0), (1060.0, 490.0));
-        // A point at the left edge moves toward the centre by half.
-        let edge = block.apply(Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 100.0,
-            h: 100.0,
-        });
-        assert_eq!((edge.x, edge.y), (480.0 + 100.0, 270.0 - 50.0));
-    }
-
-    #[test]
-    fn a_rect_between_pixels_needs_soft_edges_and_one_on_the_grid_does_not() {
-        let on = Rect {
-            x: 150.0,
-            y: 190.0,
-            w: 600.0,
-            h: 600.0,
-        };
-        assert!(!between_pixels(on));
-        // A drift of a third of a pixel: a hard edge would stay put, then jump.
-        assert!(between_pixels(Rect { x: 150.33, ..on }));
-        assert!(between_pixels(Rect { y: 189.7, ..on }));
-        // The scaled block has a fractional size even where its corner sits on the grid.
-        assert!(between_pixels(Rect {
-            w: 372.0 + 0.4,
-            ..on
-        }));
-        assert!(between_pixels(Rect { h: 372.4, ..on }));
-        assert!(!between_pixels(Rect { x: 150.0004, ..on }), "float noise");
-    }
 
     #[test]
     fn a_rect_holds_its_left_and_top_edge_only() {

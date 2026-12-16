@@ -5,10 +5,12 @@
 
 use std::time::Instant;
 
-use super::colours::Scene;
+use super::colours::{without_track, Scene};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::dim::{Dim, Light};
+use super::empty;
+use super::empty_draw::{self, EmptyScreen};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
 use super::hand::Landing;
@@ -31,14 +33,39 @@ use crate::music::{Facts, Source};
 use crate::palette::{mix, scale, set_luma};
 use crate::pixels::Rgba;
 use crate::react::BANDS;
-use crate::scene::FigureTarget;
-use crate::screen::{Cover, Mode, View};
+use crate::screen::{Cover, Empty, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
 
-/// What the worker makes pictures of: a track's words and its cover.
+/// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
+/// stroke ends at.
+pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
+
+/// An empty screen and what is known for its words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Idle {
+    pub kind: Empty,
+    pub server: String,
+    pub player: String,
+}
+
+/// The empty screen `view` shows; `None` with a track.
+fn idle(view: &View) -> Option<Idle> {
+    match view.mode {
+        Mode::Brand(kind) => Some(Idle {
+            kind,
+            server: view.server.clone(),
+            player: view.player.clone(),
+        }),
+        Mode::Playing | Mode::Paused | Mode::Offline => None,
+    }
+}
+
+/// What the worker makes pictures of: a track's words and its cover, or an empty screen's words.
 #[derive(Clone)]
 pub struct Content {
+    /// The empty screen; `None` for a track.
+    pub empty: Option<Idle>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -46,38 +73,49 @@ pub struct Content {
     pub cover_id: u64,
 }
 
-/// Whether `view` has a track, so the stage draws it.
-pub fn shows(view: &View) -> bool {
-    match view.mode {
-        Mode::Playing | Mode::Paused | Mode::Offline => true,
-        Mode::Brand(_) => false,
-    }
-}
-
 impl Content {
-    /// The content `view` shows; `None` without a track.
-    pub fn of(view: &View) -> Option<Self> {
-        shows(view).then(|| Self {
-            title: view.title.clone(),
-            artist: view.artist.clone(),
-            album: view.album.clone(),
-            cover: view.cover.clone(),
-            cover_id: view.cover_id,
-        })
+    /// The content `view` shows.
+    pub fn of(view: &View) -> Self {
+        match idle(view) {
+            Some(idle) => Self {
+                title: empty::copy(idle.kind, &idle.server, &idle.player)
+                    .title
+                    .to_owned(),
+                empty: Some(idle),
+                artist: String::new(),
+                album: String::new(),
+                cover: Cover::Sleeve,
+                cover_id: 0,
+            },
+            None => Self {
+                empty: None,
+                title: view.title.clone(),
+                artist: view.artist.clone(),
+                album: view.album.clone(),
+                cover: view.cover.clone(),
+                cover_id: view.cover_id,
+            },
+        }
     }
 
     /// Whether `view` shows this content: the same words and the same cover.
     fn shown_by(&self, view: &View) -> bool {
-        self.words_of(view) && self.cover_id == view.cover_id
+        self.words_of(view) && (self.empty.is_some() || self.cover_id == view.cover_id)
     }
 
     fn words_of(&self, view: &View) -> bool {
-        self.title == view.title && self.artist == view.artist && self.album == view.album
+        let idle = idle(view);
+        self.empty == idle
+            && (idle.is_some()
+                || (self.title == view.title
+                    && self.artist == view.artist
+                    && self.album == view.album))
     }
 
     fn same(&self, other: &Content) -> bool {
-        (&self.title, &self.artist, &self.album, self.cover_id)
-            == (&other.title, &other.artist, &other.album, other.cover_id)
+        (&self.empty, &self.title, &self.artist, &self.album)
+            == (&other.empty, &other.title, &other.artist, &other.album)
+            && self.cover_id == other.cover_id
     }
 }
 
@@ -99,6 +137,9 @@ pub struct Plan {
     pub cut_out: Option<CutOut>,
     pub artist: Option<Line>,
     pub album: Option<Line>,
+    /// An empty screen's hint, line by line, and its identity row.
+    pub hint: Vec<Option<Line>>,
+    pub identity: Option<Line>,
 }
 
 /// Measures a string in a face at a size.
@@ -146,6 +187,24 @@ fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, Strin
     };
     let artist = one(texts::ARTIST_SIZE, &content.artist)?;
     let album = one(texts::ALBUM_SIZE, &content.album)?;
+    let (mut hint, mut identity) = (Vec::new(), None);
+    if let Some(idle) = &content.empty {
+        let words = empty::copy(idle.kind, &idle.server, &idle.player);
+        let (size, column) = if idle.kind == Empty::Restart {
+            (empty::BODY_SIZE, empty::BODY_WIDTH)
+        } else {
+            (empty::HINT_SIZE, title::COLUMN)
+        };
+        for line in wrap::wrap_lines(&words.hint, column, &|s| width(Face::Sans, size, s)) {
+            hint.push(raster(Face::Sans, size, &line)?);
+        }
+        if let Some(text) = words.identity {
+            let size = empty::IDENTITY_SIZE;
+            let room = title::COLUMN - empty::IDENTITY_WORDS as i32;
+            let cut = wrap::ellipsize(&text, room, &|s| width(Face::Sans, size, s));
+            identity = raster(Face::Sans, size, &cut)?;
+        }
+    }
     Ok(Plan {
         content,
         cover,
@@ -154,6 +213,8 @@ fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, Strin
         cut_out,
         artist,
         album,
+        hint,
+        identity,
     })
 }
 
@@ -179,7 +240,7 @@ impl Reacting {
 }
 
 /// A line of text on the GPU.
-struct Text {
+pub(super) struct Text {
     texture: Texture,
     ascent: f32,
 }
@@ -192,8 +253,12 @@ impl Text {
         })
     }
 
+    pub(super) fn width(&self) -> f32 {
+        self.texture.width as f32
+    }
+
     /// Drawn with its baseline at `(x, y)`.
-    fn draw(&self, renderer: &Renderer, (x, y): (f32, f32), colour: [u8; 3]) {
+    pub(super) fn draw(&self, renderer: &Renderer, (x, y): (f32, f32), colour: [u8; 3]) {
         let rect = Rect {
             x,
             y: y - self.ascent,
@@ -205,15 +270,17 @@ impl Text {
 }
 
 /// The textures of the content on screen.
-struct Shown {
+pub(super) struct Shown {
     content: Content,
     cover: Option<Texture>,
     sky: Option<Sky>,
-    title: (Fitted, Vec<Option<Text>>),
+    pub(super) title: (Fitted, Vec<Option<Text>>),
     /// The title's cut-out and its place, from the title's left edge and the plane.
-    cut_out: Option<(Texture, f32, f32)>,
+    pub(super) cut_out: Option<(Texture, f32, f32)>,
     artist: Option<Text>,
     album: Option<Text>,
+    pub(super) hint: Vec<Option<Text>>,
+    pub(super) identity: Option<Text>,
 }
 
 /// The labels made on the render thread: they change while a track plays.
@@ -242,6 +309,9 @@ fn words(slot: &mut (Option<u64>, String), ms: u64, make: fn(u64) -> String) -> 
 pub struct Stage {
     /// The drift counts from here.
     origin: Instant,
+    /// Since then, at this frame.
+    seconds: f32,
+    empty: EmptyScreen,
     layout: Layout,
     shown: Option<Shown>,
     /// The content the worker was last asked for, until its plan is taken.
@@ -283,6 +353,8 @@ impl Stage {
     pub fn new(origin: Instant) -> Self {
         Self {
             origin,
+            seconds: 0.0,
+            empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
             shown: None,
             wanted: None,
@@ -320,9 +392,6 @@ impl Stage {
 
     /// The content `view` needs pictures for, once: neither on screen nor asked for already.
     pub fn wants(&mut self, view: &View) -> Option<Content> {
-        if !shows(view) {
-            return None;
-        }
         if self.ready(view) {
             // Back to what is on screen: a plan on its way is not wanted any more.
             self.wanted = None;
@@ -331,7 +400,7 @@ impl Stage {
         if self.wanted.as_ref().is_some_and(|w| w.shown_by(view)) {
             return None;
         }
-        let content = Content::of(view)?;
+        let content = Content::of(view);
         self.wanted = Some(content.clone());
         Some(content)
     }
@@ -361,6 +430,12 @@ impl Stage {
             ),
             artist: Text::of(renderer, plan.artist),
             album: Text::of(renderer, plan.album),
+            hint: plan
+                .hint
+                .into_iter()
+                .map(|l| Text::of(renderer, l))
+                .collect(),
+            identity: Text::of(renderer, plan.identity),
         });
     }
 
@@ -377,7 +452,10 @@ impl Stage {
             now.saturating_duration_since(last).as_secs_f32()
         });
         self.last = Some(now);
-        self.layout = Layout::at(now.saturating_duration_since(self.origin).as_secs_f32());
+        self.seconds = now.saturating_duration_since(self.origin).as_secs_f32();
+        self.layout = Layout::at(self.seconds);
+        // Nothing plays on an empty screen, whatever is left of the music's facts.
+        let facts = facts.filter(|_| idle(view).is_none());
         let gain = view.beat_reaction.gain();
         let mut landing = None;
         if let Some((facts, place)) = &facts {
@@ -423,6 +501,11 @@ impl Stage {
         self.light = self.dim.quiet_for(seconds, mode);
     }
 
+    /// Where the stage stands in this frame.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
     /// How the cover stands this frame: its dance, sunk when the link is lost.
     fn moves(&self) -> Moves {
         sunk(self.moves, self.light)
@@ -432,19 +515,36 @@ impl Stage {
     pub fn flight_target(&self, view: &View) -> FigureTarget {
         let field = self.layout.figure();
         let side = 100.0 * field.unit;
+        let scene = match view.mode {
+            Mode::Brand(_) => without_track(),
+            Mode::Playing | Mode::Paused | Mode::Offline => view.scene,
+        };
         let left = field.x - side / 2.0;
         let top = field.plane - 25.0 * field.unit;
-        ((left, top, side), view.scene.t, view.scene.hand_low, 1.0)
+        ((left, top, side), scene.t, scene.hand_low, 1.0)
     }
 
-    /// The frame. `figure` false leaves the figure out (the old intro's flight is on its way).
+    /// The frame. `figure` false leaves the figure out (the old intro's flight is on its way);
+    /// `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
         figure: bool,
+        hints: bool,
     ) -> Result<(), String> {
+        if let Mode::Brand(kind) = view.mode {
+            let frame = empty_draw::Frame {
+                kind,
+                layout: self.layout,
+                seconds: self.seconds,
+                shown: self.shown.as_ref().filter(|s| s.content.words_of(view)),
+                figure,
+                hints,
+            };
+            return self.empty.draw(renderer, fonts, &frame);
+        }
         let (scene, layout, light) = (&view.scene, self.layout, self.light);
         // Paused or offline, each part is drawn darker: an opaque multiply, never alpha.
         let dim = |factor: f32| renderer.set_veil(1.0 - factor);
@@ -764,6 +864,8 @@ enum Pick {
 /// this track's or its successor is not made yet (the words still match), so a new cover replaces
 /// the old one without a gap; else the sleeve if the view has one.
 fn pick_cover(shown: Option<&Content>, view: &View) -> Pick {
+    // An empty screen's words have no cover.
+    let shown = shown.filter(|c| c.empty.is_none());
     match (shown, &view.cover) {
         (Some(c), _) if c.cover_id == view.cover_id || c.words_of(view) => match c.cover {
             Cover::Image(_) => Pick::Shown,
@@ -777,6 +879,7 @@ fn pick_cover(shown: Option<&Content>, view: &View) -> Pick {
 /// Whose dots fill the sky: those of what stands where the cover goes; while nothing stands there
 /// (the next cover is not made yet) the old ones stay, so that the sky does not go dark and back.
 fn pick_dots(shown: Option<&Content>, view: &View) -> Pick {
+    let shown = shown.filter(|c| c.empty.is_none());
     match (pick_cover(shown, view), shown.map(|c| &c.cover)) {
         (Pick::Nothing, Some(Cover::Image(_))) => Pick::Shown,
         (Pick::Nothing, Some(Cover::Sleeve)) => Pick::Sleeve,
@@ -913,13 +1016,80 @@ mod tests {
         assert!(!stage.asleep());
     }
 
+    fn empty_view(kind: Empty) -> View {
+        let mut view = view(Mode::Brand(kind));
+        view.server = "192.0.2.10:8927".into();
+        view.player = "Living Room".into();
+        view
+    }
+
     #[test]
-    fn only_a_screen_with_a_track_has_content() {
-        assert!(Content::of(&view(Mode::Playing)).is_some());
-        assert!(Content::of(&view(Mode::Paused)).is_some());
-        assert!(Content::of(&view(Mode::Offline)).is_some());
-        let empty = Mode::Brand(crate::screen::Empty::Nothing);
-        assert!(Content::of(&view(empty)).is_none());
+    fn an_empty_screen_has_its_title_hint_and_identity() {
+        let plan = plan_of(Content::of(&empty_view(Empty::Nothing)));
+        assert_eq!(plan.title.0.lines, ["NOTHING", "PLAYING"]);
+        assert!(plan.cut_out.is_some());
+        assert!(plan.cover.is_none() && plan.sky.is_none() && plan.artist.is_none());
+        assert!(plan.hint.len() > 1, "wrapped into the column");
+        for line in plan.hint.iter().flatten() {
+            assert!(line.image.width as i32 <= title::COLUMN);
+        }
+        assert!(plan.identity.is_some());
+    }
+
+    #[test]
+    fn the_restart_body_is_wider_and_long_names_are_cut() {
+        let restart = plan_of(Content::of(&empty_view(Empty::Restart)));
+        let widest = restart
+            .hint
+            .iter()
+            .flatten()
+            .map(|l| l.image.width as i32)
+            .max();
+        assert!(widest > Some(title::COLUMN) && widest <= Some(empty::BODY_WIDTH));
+        let mut long = empty_view(Empty::Nothing);
+        long.player = "n".repeat(200);
+        let mut shown = String::new();
+        compose(Content::of(&long), &width, &mut |face, size, s| {
+            if size == empty::IDENTITY_SIZE {
+                shown = s.to_owned();
+            }
+            raster(face, size, s)
+        })
+        .unwrap();
+        assert!(shown.ends_with('\u{2026}'), "{shown}");
+        let room = title::COLUMN - empty::IDENTITY_WORDS as i32;
+        assert!(width(Face::Sans, empty::IDENTITY_SIZE, &shown) <= room);
+    }
+
+    #[test]
+    fn a_new_kind_or_server_wants_new_words() {
+        let mut stage = Stage::new(Instant::now());
+        let mut v = empty_view(Empty::Connecting);
+        v.server = String::new();
+        assert!(stage.wants(&v).is_some());
+        assert!(stage.wants(&v).is_none());
+        v.server = "192.0.2.10:8927".into();
+        assert!(stage.wants(&v).is_some());
+        v.mode = Mode::Brand(Empty::Nothing);
+        assert!(stage.wants(&v).is_some());
+        // Words the last track left in the view do not matter to an empty screen.
+        v.title = "Another".into();
+        assert!(stage.wants(&v).is_none());
+    }
+
+    #[test]
+    fn a_track_s_late_plan_is_dropped_on_an_empty_screen() {
+        let mut stage = Stage::new(Instant::now());
+        let track = stage.wants(&view(Mode::Playing)).unwrap();
+        stage.wants(&empty_view(Empty::Nothing));
+        assert!(!stage.accepts(&plan_of(track)));
+    }
+
+    #[test]
+    fn the_flight_to_an_empty_screen_lands_in_the_brand_s_colours() {
+        let stage = Stage::new(Instant::now());
+        let (_, t, hand, _) = stage.flight_target(&empty_view(Empty::Nothing));
+        assert_eq!((t, hand), (crate::colours::CREAM, crate::colours::NEON));
     }
 
     #[test]
@@ -966,7 +1136,7 @@ mod tests {
             height: 700,
             data: vec![0; 900 * 700 * 4],
         }));
-        let plan = plan_of(Content::of(&v).unwrap());
+        let plan = plan_of(Content::of(&v));
         let (fitted, lines) = &plan.title;
         assert!(lines.len() <= title::LINES);
         for line in lines.iter().flatten() {
@@ -984,14 +1154,14 @@ mod tests {
         let mut v = view(Mode::Playing);
         v.album = String::new();
         v.cover = Cover::Sleeve;
-        let plan = plan_of(Content::of(&v).unwrap());
+        let plan = plan_of(Content::of(&v));
         assert!(plan.cover.is_none() && plan.album.is_none());
         assert!(plan.artist.is_some());
     }
 
     #[test]
     fn the_words_of_an_older_track_are_not_the_view_s() {
-        let content = Content::of(&view(Mode::Playing)).unwrap();
+        let content = Content::of(&view(Mode::Playing));
         let mut next = view(Mode::Playing);
         assert!(content.shown_by(&next));
         next.title = "Another".into();
@@ -1022,7 +1192,7 @@ mod tests {
         let image = || Cover::Image(Arc::new(Rgba::default()));
         let mut old = view(Mode::Playing);
         old.cover = image();
-        let shown = Content::of(&old).unwrap();
+        let shown = Content::of(&old);
         // The same track's next picture, still being made: the old one stays.
         let mut art = view(Mode::Playing);
         art.cover = image();
@@ -1038,7 +1208,7 @@ mod tests {
         // A shown sleeve stays until the picture is made.
         let mut sleeve = view(Mode::Playing);
         sleeve.cover = Cover::Sleeve;
-        let shown = Content::of(&sleeve).unwrap();
+        let shown = Content::of(&sleeve);
         assert_eq!(pick_cover(Some(&shown), &old), Pick::Sleeve);
     }
 
@@ -1056,6 +1226,8 @@ mod tests {
             title: (title::fit("", &|_, _| 0), Vec::new()),
             artist: None,
             album: None,
+            hint: Vec::new(),
+            identity: None,
         });
         let mut b = view(Mode::Playing);
         b.title = "Another".into();
@@ -1083,7 +1255,7 @@ mod tests {
             view = Some(v);
         }
         let view = view.unwrap();
-        assert!(shows(&view) && stage.wants(&view).is_some());
+        assert!(idle(&view).is_none() && stage.wants(&view).is_some());
         assert_eq!(pose(view.mode), Pose::Live);
         assert!(
             stage.knowledge.text().starts_with("BEATS KNOWN · 4/4"),
@@ -1154,7 +1326,7 @@ mod tests {
 
     /// `stage` with the content of `view` on it, as after `take`, without textures.
     fn put_on(stage: &mut Stage, view: &View) {
-        let plan = plan_of(Content::of(view).unwrap());
+        let plan = plan_of(Content::of(view));
         stage.shown = Some(Shown {
             content: plan.content,
             cover: None,
@@ -1163,6 +1335,8 @@ mod tests {
             title: (plan.title.0, Vec::new()),
             artist: None,
             album: None,
+            hint: Vec::new(),
+            identity: None,
         });
     }
 
@@ -1171,7 +1345,7 @@ mod tests {
         let mut v = view(Mode::Playing);
         v.title = "Low tide at the harbour".into();
         v.cover = cover_image();
-        let plan = plan_of(Content::of(&v).unwrap());
+        let plan = plan_of(Content::of(&v));
         let Cover::Image(image) = &v.cover else {
             unreachable!()
         };
@@ -1191,7 +1365,7 @@ mod tests {
         assert!(cut.left < 0.0 && around(cut.left, 0.0));
         v.title = String::new();
         v.cover = Cover::Sleeve;
-        let plan = plan_of(Content::of(&v).unwrap());
+        let plan = plan_of(Content::of(&v));
         assert!(plan.sky.is_none() && plan.cut_out.is_none());
     }
 
@@ -1199,7 +1373,7 @@ mod tests {
     fn the_dots_are_those_of_the_cover_shown_and_stay_until_the_next() {
         let mut old = view(Mode::Playing);
         old.cover = cover_image();
-        let shown = Content::of(&old).unwrap();
+        let shown = Content::of(&old);
         assert_eq!(pick_dots(Some(&shown), &old), Pick::Shown);
         assert_eq!(pick_dots(None, &old), Pick::Nothing);
         // The next track, its picture not made yet: the cover is gone, the old dots are not.
@@ -1212,7 +1386,7 @@ mod tests {
         next.cover = Cover::Sleeve;
         assert_eq!(pick_dots(Some(&shown), &next), Pick::Sleeve);
         // After a sleeve its dots stay just so.
-        let sleeve = Content::of(&next).unwrap();
+        let sleeve = Content::of(&next);
         next.title = "A third".into();
         next.cover = cover_image();
         next.cover_id += 1;
