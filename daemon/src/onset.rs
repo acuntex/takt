@@ -881,6 +881,18 @@ mod tests {
     }
 
     #[test]
+    fn the_low_threshold_takes_the_median_of_the_whole_history() {
+        // Five 1s and five 10s: the median is 10 and the threshold 96. The first half alone would
+        // give a median of 1 and a threshold of 24.
+        let mut lows = vec![1.0; 5];
+        lows.extend([10.0; 5]);
+        lows.extend([50.0, 1.0]);
+        assert!(with_lows(&lows).pick_low().is_none(), "50 is under 96");
+        lows[10] = 120.0;
+        assert!(with_lows(&lows).pick_low().is_some(), "120 is over 96");
+    }
+
+    #[test]
     fn the_low_picker_needs_some_history_and_a_peak() {
         let low = |lows: &[f32]| with_lows(lows).pick_low().is_some();
         assert!(!low(&after_quiet(6, &[1.0, 100.0, 1.0])));
