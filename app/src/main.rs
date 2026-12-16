@@ -32,6 +32,7 @@ mod layers;
 mod luna;
 mod memo;
 mod motion;
+mod music;
 mod onsets;
 mod overlay;
 mod palette;
