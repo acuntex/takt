@@ -155,3 +155,52 @@ impl AppState {
 
 /// Thread-safe handle shared by the daemon loop and, later, the HTTP/SSE API.
 pub type SharedAppState = Arc<RwLock<AppState>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app reads this very file (`app/src/status.rs`): a renamed field fails here or there.
+    /// Every value differs from the app's default, so that none can go missing unnoticed.
+    #[test]
+    fn the_status_serialises_to_the_fixture_the_app_reads() {
+        let state = AppState {
+            state: PlaybackState::Playing,
+            title: Some("Neon Harbour".into()),
+            artist: Some("Mara Vell".into()),
+            album: Some("Harbour Lights".into()),
+            artwork_url: Some("http://192.0.2.10:8095/imageproxy/neon".into()),
+            artwork: None,
+            artwork_revision: 7,
+            artwork_bound_revision: 6,
+            artwork_pending: 0,
+            artwork_awaited: false,
+            artwork_awaited_by_clear: false,
+            artist_artwork: None,
+            artist_artwork_revision: 3,
+            color: Some(ThemeColors {
+                background_dark: Some([58, 16, 48]),
+                background_light: Some([245, 232, 236]),
+                primary: Some([194, 54, 122]),
+                accent: Some([255, 122, 89]),
+                on_dark: Some([255, 240, 230]),
+                on_light: Some([30, 12, 24]),
+            }),
+            progress_ms: Some(61_000),
+            duration_ms: Some(227_000),
+            playback_speed: Some(1000),
+            metadata_revision: 12,
+            seeking: true,
+            volume: Some(23),
+            volume_scenario: Some("mastervolume_tv_speaker".into()),
+            muted: true,
+            server: "192.0.2.10:8927".into(),
+            player_name: "Living Room".into(),
+            output_delay_ms: 40,
+            beat_reaction: crate::config::BeatReaction::Subtle,
+        };
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/status.json")).unwrap();
+        assert_eq!(serde_json::to_value(&state).unwrap(), fixture);
+    }
+}

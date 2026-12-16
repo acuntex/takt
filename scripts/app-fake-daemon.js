@@ -4,6 +4,8 @@
 // `TAKT_DAEMON=127.0.0.1:<port> takt-app`. Scenarios: playing, paused, long, noart,
 // connecting, empty (no track), error; dies is playing, then the daemon exits after 1.5 s;
 // cycle swaps between two tracks every 4 s, late sends the cover 4 s after the title.
+// firstplay, lock, known and threefour are playing with onsets and the daemon's pulse at 120 BPM
+// (see MUSIC below); the others keep their plain beats.
 "use strict";
 const http = require("http");
 const { artwork } = require("./viz/cover");
@@ -75,21 +77,34 @@ const SCENARIOS = {
   },
 };
 
+// bar: beats in a bar of the server's beats, 0 while it has none (a first play). lockMs: when the
+// daemon's pulse locks, counted from the connect.
+const MUSIC = {
+  firstplay: { bar: 0, lockMs: Infinity },
+  lock: { bar: 0, lockMs: 4000 },
+  known: { bar: 4, lockMs: 4000 },
+  threefour: { bar: 3, lockMs: 4000 },
+};
+const PERIOD = 500; // ms between two beats
+// The daemon hears an onset only shortly before the speakers do.
+const ONSET_LEAD = 400;
+
 const mode = process.argv[2] || "playing";
+const music = MUSIC[mode];
 const STEP_MS = 4000;
 const TRACKS = {
   cycle: [SCENARIOS.playing, { ...SCENARIOS.paused, state: "playing" }],
 };
-if (
-  !SCENARIOS[mode] &&
-  mode !== "cycle" &&
-  mode !== "late" &&
-  mode !== "lateart" &&
-  mode !== "dies"
-) {
-  console.error(
-    "scenarios: " + [...Object.keys(SCENARIOS), "cycle", "late", "lateart", "dies"].join(", ")
-  );
+const names = [
+  ...Object.keys(SCENARIOS),
+  ...Object.keys(MUSIC),
+  "cycle",
+  "late",
+  "lateart",
+  "dies",
+];
+if (!names.includes(mode)) {
+  console.error("scenarios: " + names.join(", "));
   process.exit(2);
 }
 const port = Number(process.argv[3] || 3927);
@@ -147,12 +162,18 @@ http
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
       res.write("data: " + status() + "\n\n");
       const timer = setInterval(() => res.write("data: " + status() + "\n\n"), 1000);
-      // The daemon's `viz` event with all five types, dated 1.5 s ahead: a steady 120 BPM, a
-      // loudness wave, a gliding f_peak, a 16-band spectrum and a peak every two seconds.
-      res.write(
-        'event: viz\ndata: {"stream":{"beat":true,"downbeats":false,"loudness":true,' +
-          '"f_peak":true,"peak":true,"spectrum":16}}\n\n'
-      );
+      // The daemon's `viz` event with the server's types, dated 1.5 s ahead: a steady 120 BPM, a
+      // loudness wave, a gliding f_peak, a 16-band spectrum and a peak every two seconds. The
+      // MUSIC scenarios send no server peak, but the daemon's own onsets and pulse.
+      const stream = {
+        beat: !music || music.bar > 0,
+        downbeats: !!music && music.bar > 0,
+        loudness: true,
+        f_peak: true,
+        peak: !music,
+        spectrum: 16,
+      };
+      res.write("event: viz\ndata: " + JSON.stringify({ stream }) + "\n\n");
       const LEAD = 1500;
       let tick = 0;
       const viz = setInterval(() => {
@@ -161,7 +182,10 @@ http
         const beats = [];
         const loudness = [];
         const at = now + LEAD;
-        if (at % 500 === 0) beats.push({ in_ms: LEAD, downbeat: false });
+        if (stream.beat && at % PERIOD === 0) {
+          const downbeat = stream.downbeats && (at / PERIOD) % music.bar === 0;
+          beats.push({ in_ms: LEAD, downbeat });
+        }
         loudness.push({ in_ms: LEAD, level: Math.round(32768 + 20000 * Math.sin(at / 700)) });
         const f_peak = [
           { in_ms: LEAD, hz: Math.round(220 + 200 * Math.sin(at / 1900) + 200), amp: 30000 },
@@ -170,12 +194,26 @@ http
         for (let b = 0; b < 16; b++) {
           bins.push(Math.round(30000 + 25000 * Math.sin(at / 500 + b) * (1 - b / 20)));
         }
-        const peaks = at % 2000 === 0 ? [{ in_ms: LEAD, strength: 180 }] : [];
-        res.write(
-          "event: viz\ndata: " +
-            JSON.stringify({ beats, loudness, f_peak, spectrum: [{ in_ms: LEAD, bins }], peaks }) +
-            "\n\n"
-        );
+        const peaks = stream.peak && at % 2000 === 0 ? [{ in_ms: LEAD, strength: 180 }] : [];
+        const event = { beats, loudness, f_peak, spectrum: [{ in_ms: LEAD, bins }], peaks };
+        if (music) {
+          // A low hit on every beat and a weaker high one between two.
+          const heard = (now + ONSET_LEAD) % PERIOD;
+          if (heard === 0) event.onsets = [{ in_ms: ONSET_LEAD, strength: 0.8, band: "low" }];
+          if (heard === PERIOD / 2) {
+            event.onsets = [{ in_ms: ONSET_LEAD, strength: 0.5, band: "high" }];
+          }
+          if (tick % 5 === 0) {
+            const locked = now >= music.lockMs;
+            event.pulse = {
+              period_ms: PERIOD,
+              phase_in_ms: PERIOD - (now % PERIOD),
+              confidence: locked ? 0.85 : 0.3,
+              locked,
+            };
+          }
+        }
+        res.write("event: viz\ndata: " + JSON.stringify(event) + "\n\n");
       }, 50);
       req.on("close", () => {
         clearInterval(timer);

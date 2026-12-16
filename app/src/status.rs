@@ -72,29 +72,43 @@ impl Status {
 mod tests {
     use super::*;
 
-    const FULL: &str = r#"{
-        "state": "playing", "title": "Neon Harbour", "artist": "Mara Vell", "album": "Low Tide Radio",
-        "artwork_url": null, "artwork_revision": 7,
-        "color": {"background_dark": [58, 16, 48], "background_light": null, "primary": [194, 54, 122],
-                  "accent": [255, 122, 89], "on_dark": null, "on_light": [30, 8, 20]},
-        "progress_ms": 61000, "duration_ms": 227000, "playback_speed": 1000, "metadata_revision": 12,
-        "seeking": false, "volume": 23, "muted": false, "server": "192.0.2.10:8927",
-        "player_name": "Living Room", "output_delay_ms": 40, "beat_reaction": "lively"
-    }"#;
-
+    /// The daemon serialises exactly this file (`daemon/src/state.rs`): every field of it that the
+    /// screen needs must be read, or a renamed key would silently leave its default.
     #[test]
-    fn a_full_status_parses() {
-        let status = Status::parse(FULL).unwrap();
-        assert_eq!(status.state, State::Playing);
-        assert_eq!(status.title.as_deref(), Some("Neon Harbour"));
-        assert_eq!(status.artwork_revision, 7);
-        assert_eq!(status.duration_ms, Some(227_000));
-        assert_eq!(status.volume, Some(23));
-        assert_eq!(status.output_delay_ms, 40);
-        assert_eq!(status.beat_reaction, crate::react::Intensity::Lively);
-        let color = status.color.unwrap();
-        assert_eq!(color.accent, Some([255, 122, 89]));
-        assert_eq!(color.background_light, None);
+    fn the_fixture_the_daemon_sends_is_read_whole() {
+        let status = Status::parse(include_str!("../../daemon/tests/fixtures/status.json"))
+            .expect("the daemon's status parses");
+        assert_eq!(
+            status,
+            Status {
+                state: State::Playing,
+                title: Some("Neon Harbour".into()),
+                artist: Some("Mara Vell".into()),
+                album: Some("Harbour Lights".into()),
+                artwork_url: Some("http://192.0.2.10:8095/imageproxy/neon".into()),
+                artwork_revision: 7,
+                artwork_bound_revision: Some(6),
+                color: Some(Colors {
+                    background_dark: Some([58, 16, 48]),
+                    background_light: Some([245, 232, 236]),
+                    primary: Some([194, 54, 122]),
+                    accent: Some([255, 122, 89]),
+                    on_dark: Some([255, 240, 230]),
+                    on_light: Some([30, 12, 24]),
+                }),
+                progress_ms: Some(61_000),
+                duration_ms: Some(227_000),
+                playback_speed: Some(1000),
+                metadata_revision: 12,
+                seeking: true,
+                volume: Some(23),
+                muted: true,
+                server: "192.0.2.10:8927".into(),
+                player_name: "Living Room".into(),
+                output_delay_ms: 40,
+                beat_reaction: crate::react::Intensity::Subtle,
+            }
+        );
     }
 
     #[test]
