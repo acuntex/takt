@@ -78,6 +78,11 @@ impl Knowledge {
         (&self.text, t * t * (3.0 - 2.0 * t))
     }
 
+    /// The words show bright again, as if they were new.
+    pub fn renew(&mut self) {
+        self.since = 0.0;
+    }
+
     /// The words as of the last step.
     pub fn text(&self) -> &str {
         &self.text

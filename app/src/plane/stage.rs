@@ -1,7 +1,7 @@
 //! The stage of a track: what its elements need made ahead (the cover and the lines of text, on
 //! the worker), their textures on screen and those waiting for their moment in the track change,
-//! the figure and the knowledge line, and the frame in the order of the design: sky with its cut-outs, ridge, cover, title, floor with what
-//! moves on it, texts, figure.
+//! the figure and the knowledge line, and the frame in the order of the design: sky with its
+//! cut-outs, ridge, cover, title, floor with what moves on it, texts, figure.
 
 use std::time::Instant;
 
@@ -64,16 +64,22 @@ fn idle(view: &View) -> Option<Idle> {
 }
 
 /// What pictures are of: an empty screen's words, or a track's words and what stands where its
-/// cover goes.
+/// cover goes; while its artwork is awaited (`None`), only the texts under the plane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
     Empty(Idle),
-    Track(u64, Art),
+    Track(u64, Option<Art>),
 }
 
 impl Subject {
     fn of(view: &View) -> Self {
-        idle(view).map_or_else(|| Self::Track(view.track, Art::of(view)), Self::Empty)
+        idle(view).map_or_else(
+            || {
+                let target = Target::of(view);
+                Self::Track(target.track, target.art)
+            },
+            Self::Empty,
+        )
     }
 }
 
@@ -101,9 +107,9 @@ impl Content {
                 album: String::new(),
                 cover: Cover::Sleeve,
             },
-            Subject::Track(..) => Self {
+            Subject::Track(_, art) => Self {
+                title: art.map_or_else(String::new, |_| view.title.clone()),
                 subject,
-                title: view.title.clone(),
                 artist: view.artist.clone(),
                 album: view.album.clone(),
                 cover: view.cover.clone(),
@@ -132,7 +138,7 @@ pub enum Front {
 /// The pictures of one content, made on the worker.
 pub struct Plan {
     pub subject: Subject,
-    /// `None` for an empty screen.
+    /// `None` for an empty screen and while the artwork is awaited.
     pub front: Option<Front>,
     pub title: (Fitted, Vec<Option<Line>>),
     /// Clears the dots from around the title.
@@ -165,7 +171,7 @@ pub fn make(fonts: &Fonts, content: Content) -> Result<Plan, String> {
 
 fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, String> {
     let front = match (&content.subject, &content.cover) {
-        (Subject::Empty(_), _) => None,
+        (Subject::Empty(_) | Subject::Track(_, None), _) => None,
         (Subject::Track(..), Cover::Image(image)) => Some(Front::Cover {
             image: art::downscale(image, cover::SIDE as u32),
             sky: Sky::of(image),
@@ -276,13 +282,17 @@ impl Text {
     }
 }
 
-/// The textures of a track's or an empty screen's words.
+/// The artist and the album under the plane.
+struct Texts {
+    artist: Option<Text>,
+    album: Option<Text>,
+}
+
+/// The textures of a track's title or of an empty screen's words.
 pub(super) struct Words {
     pub(super) title: (Fitted, Vec<Option<Text>>),
     /// The title's cut-out and its place, from the title's left edge and the plane.
     pub(super) cut_out: Option<(Texture, f32, f32)>,
-    artist: Option<Text>,
-    album: Option<Text>,
     pub(super) hint: Vec<Option<Text>>,
     pub(super) identity: Option<Text>,
 }
@@ -303,6 +313,7 @@ enum Dots {
 #[derive(Default)]
 struct Parts {
     words: Option<Words>,
+    texts: Option<Texts>,
     front: Option<Stands>,
     dots: Option<Dots>,
 }
@@ -341,7 +352,7 @@ pub struct Stage {
     /// The track change, what is on the stage, and the newest pictures until their moment comes.
     change: Change,
     shown: Parts,
-    next: Option<(u64, Art, Parts)>,
+    next: Option<(u64, Option<Art>, Parts)>,
     /// The words of the empty screen.
     idle: Option<(Idle, Words)>,
     /// What the worker was last asked for, until its plan is taken.
@@ -428,15 +439,17 @@ impl Stage {
     }
 
     /// The content `view` needs pictures for, once: neither on the stage nor asked for already.
-    /// While the track's artwork is awaited nothing is made.
     pub fn wants(&mut self, view: &View) -> Option<Content> {
         let subject = Subject::of(view);
         let made = match (&subject, &self.next) {
             (Subject::Track(track, art), Some((t, a, _))) => (t, a) == (track, art),
             _ => false,
         };
-        let awaiting = matches!(subject, Subject::Track(..)) && view.awaiting;
-        if awaiting || made || self.ready(view) {
+        let stands = match subject {
+            Subject::Track(track, None) => self.change.has_texts(track),
+            _ => self.ready(view),
+        };
+        if made || stands {
             // A plan on its way is not wanted any more.
             self.wanted = None;
             return None;
@@ -470,8 +483,6 @@ impl Stage {
             cut_out: plan
                 .cut_out
                 .map(|cut| (renderer.upload(&cut.image), cut.left, cut.top)),
-            artist: Text::of(renderer, plan.artist),
-            album: Text::of(renderer, plan.album),
             hint: texts(plan.hint),
             identity: Text::of(renderer, plan.identity),
         };
@@ -489,8 +500,17 @@ impl Stage {
         match plan.subject {
             Subject::Empty(idle) => self.idle = Some((idle, words)),
             Subject::Track(track, art) => {
-                let words = Some(words);
-                self.next = Some((track, art, Parts { words, front, dots }));
+                let texts = Texts {
+                    artist: Text::of(renderer, plan.artist),
+                    album: Text::of(renderer, plan.album),
+                };
+                let parts = Parts {
+                    words: Some(words),
+                    texts: Some(texts),
+                    front,
+                    dots,
+                };
+                self.next = Some((track, art, parts));
             }
         }
     }
@@ -517,6 +537,10 @@ impl Stage {
         if let Some((_, _, next)) = &mut self.next {
             if swap.words {
                 self.shown.words = next.words.take();
+            }
+            if swap.texts {
+                self.shown.texts = next.texts.take();
+                self.knowledge.renew();
             }
             if swap.cover {
                 self.shown.front = next.front.take();
@@ -794,11 +818,11 @@ impl Stage {
                 (scenes, self.settled),
                 (places.time, texts::words_at(places.knowledge, mark)),
             );
-            if let Some(words) = &self.shown.words {
-                if let Some(artist) = &words.artist {
+            if let Some(texts) = &self.shown.texts {
+                if let Some(artist) = &texts.artist {
                     artist.draw(renderer, places.artist, scenes.ink(|s| s.artist));
                 }
-                if let Some(album) = &words.album {
+                if let Some(album) = &texts.album {
                     album.draw(renderer, places.album, scenes.ink(|s| s.album));
                 }
             }
@@ -1446,10 +1470,12 @@ mod tests {
             words: Some(Words {
                 title: (plan.title.0, Vec::new()),
                 cut_out: None,
-                artist: None,
-                album: None,
                 hint: Vec::new(),
                 identity: None,
+            }),
+            texts: Some(Texts {
+                artist: None,
+                album: None,
             }),
             front,
             dots,
@@ -1508,20 +1534,40 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_made_while_the_art_is_awaited() {
+    fn while_the_art_is_awaited_only_the_texts_are_made_and_shown() {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
-        let (mut stage, _) = standing(&v);
+        let (mut stage, now) = standing(&v);
         let mut next = next_track(&v);
         next.awaiting = true;
+        // Only the texts under the plane: neither the title's pictures nor the cover's.
+        let plan = plan_of(stage.wants(&next).unwrap());
+        assert!(plan.artist.is_some() && plan.album.is_some());
+        assert!(plan.front.is_none() && plan.title.1.is_empty());
         assert!(stage.wants(&next).is_none());
+        stage.wanted = None;
+        run(&mut stage, &next, now, 400);
+        let shown = |stage: &Stage| stage.change.texts() && !stage.change.outdated();
+        assert!(shown(&stage) && stage.wants(&next).is_none());
+        assert!(stage.title().is_none() && stage.moves().is_none());
         next.awaiting = false;
-        assert!(stage.wants(&next).is_some());
-        // An older plan on its way is dropped once the next title waits for its art.
-        let mut third = next_track(&next);
-        third.awaiting = true;
-        assert!(stage.wants(&third).is_none());
-        assert!(!stage.accepts(&plan_of(Content::of(&next))));
+        let plan = plan_of(stage.wants(&next).unwrap());
+        assert!(plan.front.is_some() && !plan.title.1.is_empty());
+    }
+
+    #[test]
+    fn the_knowledge_line_is_as_new_once_the_next_track_s_texts_show() {
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let (mut stage, now) = standing(&v);
+        let now = run(&mut stage, &v, now, 10_000);
+        assert_eq!(stage.settled, 1.0);
+        let mut next = next_track(&v);
+        next.awaiting = true;
+        let now = run(&mut stage, &next, now, 320);
+        assert_eq!(stage.settled, 1.0);
+        run(&mut stage, &next, now, 60);
+        assert_eq!(stage.settled, 0.0);
     }
 
     #[test]

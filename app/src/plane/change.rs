@@ -21,10 +21,9 @@ pub const CIRCLE: f32 = 0.5;
 pub const CIRCLE_REACH: f32 = 1180.0;
 /// How long before the new cover's rise the circle may start.
 pub const CIRCLE_AHEAD: f32 = 0.05;
-/// The texts under the plane leave this long after the new title and come this long after the rise
-/// began.
+/// The texts under the plane leave this long after the new title; the new ones stand there as soon
+/// as the old cover and title are down, whether the artwork has come or not.
 pub const TEXTS_LEAVE: f32 = 0.05;
-pub const TEXTS_COME: f32 = 0.3;
 
 /// What stands where the cover goes: a picture by its id, or the sleeve of a track.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +64,7 @@ impl Target {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Swap {
     pub words: bool,
+    pub texts: bool,
     pub cover: bool,
     pub dots: bool,
 }
@@ -133,14 +133,14 @@ enum Texts {
     Shown,
     Leaving(f32),
     Gone,
-    Coming(f32),
 }
 
 pub struct Change {
     /// The track of the last target; `None` while nothing stands on the stage.
     track: Option<u64>,
-    /// Whose words, cover and dots are on the stage.
+    /// Whose title, texts under the plane, cover and dots are on the stage.
     words: u64,
+    texts_of: u64,
     art: Option<Art>,
     dots_of: Option<Art>,
     cover: Stand,
@@ -159,6 +159,7 @@ impl Change {
         Self {
             track: None,
             words: 0,
+            texts_of: 0,
             art: None,
             dots_of: None,
             cover: Stand::Down,
@@ -171,10 +172,11 @@ impl Change {
     }
 
     /// On by `dt` seconds towards `target`; `made` is the track and the art of the pictures that
-    /// are ready.
-    pub fn step(&mut self, dt: f32, target: &Target, made: Option<(u64, Art)>) -> Swap {
+    /// are ready; without art they are only those of the texts under the plane.
+    pub fn step(&mut self, dt: f32, target: &Target, made: Option<(u64, Option<Art>)>) -> Swap {
         let made = made.filter(|(track, _)| *track == target.track);
-        let ready = made.map(|(_, art)| art).filter(|a| target.art == Some(*a));
+        let art = made.and_then(|(_, art)| art);
+        let ready = art.filter(|_| target.art == art);
         let Some(track) = self.track else {
             return self.begin(target, ready);
         };
@@ -185,17 +187,14 @@ impl Change {
             if self.art != target.art {
                 self.cover.sink(COVER_SINKS);
             }
-            self.texts = match self.texts {
-                Texts::Shown => Texts::Leaving(0.0),
-                Texts::Coming(_) => Texts::Gone,
-                other => other,
-            };
+            if self.texts == Texts::Shown {
+                self.texts = Texts::Leaving(0.0);
+            }
         }
         let mut swap = Swap::default();
         if let Some(art) = ready {
             if self.cover == Stand::Down {
                 self.cover = Stand::Rising { t: 0.0 };
-                self.texts = Texts::Coming(0.0);
                 swap.cover = true;
             } else if self.cover.stands() && self.art != ready {
                 // The sleeve's artwork, or a new cover without a new title: in place.
@@ -210,13 +209,17 @@ impl Change {
             Stand::Rising { t } => t >= TITLE_LATER,
             Stand::Sinking { .. } | Stand::Down => false,
         };
-        if self.title == Stand::Down && after_cover && made.is_some() {
+        let sinks = |stand| matches!(stand, Stand::Sinking { .. });
+        let down = !sinks(self.cover) && !sinks(self.title);
+        if self.texts == Texts::Gone && down && made.is_some() {
+            self.texts = Texts::Shown;
+            self.texts_of = target.track;
+            swap.texts = true;
+        }
+        if self.title == Stand::Down && after_cover && art.is_some() {
             self.title = Stand::Rising { t: 0.0 };
             self.words = target.track;
             swap.words = true;
-            if matches!(self.texts, Texts::Leaving(_) | Texts::Gone) {
-                self.texts = Texts::Coming(0.0);
-            }
         }
         if self.dots <= 0.0 && self.cover.stands() && self.dots_of != self.art {
             self.dots_of = self.art;
@@ -237,6 +240,7 @@ impl Change {
         *self = Self {
             track: Some(target.track),
             words: target.track,
+            texts_of: target.track,
             art: ready,
             dots_of: ready,
             cover: Stand::Up,
@@ -248,6 +252,7 @@ impl Change {
         };
         Swap {
             words: true,
+            texts: true,
             cover: true,
             dots: true,
         }
@@ -260,17 +265,11 @@ impl Change {
         let own = self.cover.stands() && self.dots_of == self.art;
         let by = if own { dt } else { -dt } / DOTS;
         self.dots = (self.dots + by).clamp(0.0, 1.0);
-        match &mut self.texts {
-            Texts::Leaving(t) | Texts::Coming(t) => *t += dt,
-            Texts::Shown | Texts::Gone => {}
-        }
-        match self.texts {
-            Texts::Leaving(t) if t >= TEXTS_LEAVE => self.texts = Texts::Gone,
-            // Not before the words under the plane are the new ones.
-            Texts::Coming(t) if t >= TEXTS_COME && self.track == Some(self.words) => {
-                self.texts = Texts::Shown;
+        if let Texts::Leaving(t) = &mut self.texts {
+            *t += dt;
+            if *t >= TEXTS_LEAVE {
+                self.texts = Texts::Gone;
             }
-            _ => {}
         }
         if let Some((scene, t)) = &mut self.coming {
             *t += dt;
@@ -312,7 +311,7 @@ impl Change {
 
     /// Whether the texts under the plane show.
     pub fn texts(&self) -> bool {
-        matches!(self.texts, Texts::Shown | Texts::Leaving(_))
+        self.texts != Texts::Gone
     }
 
     /// The colours outside and inside the circle; the same without one.
@@ -327,9 +326,14 @@ impl Change {
             .map_or(0.0, |(_, t)| CIRCLE_REACH * (t / CIRCLE).min(1.0))
     }
 
-    /// Whether the words on the stage are no longer the track's.
+    /// Whether the texts under the plane are no longer the track's.
     pub fn outdated(&self) -> bool {
-        self.track != Some(self.words)
+        self.track != Some(self.texts_of)
+    }
+
+    /// Whether the last texts put under the plane are those of `track`.
+    pub fn has_texts(&self, track: u64) -> bool {
+        self.track.is_some() && self.texts_of == track
     }
 
     /// Whether the words and the cover of `target` stand on the stage, or are on their way up.
@@ -400,8 +404,8 @@ mod tests {
         base: Instant,
         ms: u64,
         work: u64,
-        asked: Option<(u64, (u64, Art))>,
-        made: Option<(u64, Art)>,
+        asked: Option<(u64, (u64, Option<Art>))>,
+        made: Option<(u64, Option<Art>)>,
         log: Vec<(u64, Seen)>,
         /// Sink of cover and title (1 when not seen) and the dots, frame by frame.
         stood: Vec<[f32; 3]>,
@@ -482,13 +486,14 @@ mod tests {
         fn frame(&mut self, ms: u64) {
             self.ms += ms;
             let target = self.target();
-            if let Some(art) = target.art {
-                let wanted = (target.track, art);
-                let on_stage = self.change.art == Some(art) && self.change.words == target.track;
-                let asked = self.asked.map(|(_, wanted)| wanted);
-                if !on_stage && self.made != Some(wanted) && asked != Some(wanted) {
-                    self.asked = Some((self.ms + self.work, wanted));
-                }
+            let wanted = (target.track, target.art);
+            let on_stage = match target.art {
+                Some(_) => self.change.art == target.art && self.change.words == target.track,
+                None => self.change.has_texts(target.track),
+            };
+            let asked = self.asked.map(|(_, wanted)| wanted);
+            if !on_stage && self.made != Some(wanted) && asked != Some(wanted) {
+                self.asked = Some((self.ms + self.work, wanted));
             }
             if let Some((_, made)) = self.asked.take_if(|(due, _)| *due <= self.ms) {
                 self.made = Some(made);
@@ -823,7 +828,7 @@ mod tests {
     /// A stage that stands, in green.
     fn standing() -> Change {
         let mut change = Change::new();
-        change.step(0.0, &target(GREEN), Some((1, Art::Image(1))));
+        change.step(0.0, &target(GREEN), Some((1, Some(Art::Image(1)))));
         change
     }
 
@@ -876,16 +881,15 @@ mod tests {
         assert!(!change.texts(), "gone after 50 ms");
         change.step(COVER_SINKS / 2.0, &next, None);
         assert_eq!((change.cover(), change.title()), (None, None));
-        let made = Some((2, Art::Image(2)));
+        assert!(!change.texts(), "their pictures are not made");
+        let made = Some((2, Some(Art::Image(2))));
         assert!(change.step(0.2, &next, made).cover);
         assert_eq!(change.cover(), Some(1.0));
         assert_eq!(change.dots(), 0.0);
         change.step(RISES / 2.0, &next, made);
         assert!(near(change.cover(), 0.125), "fast at first");
         assert!((change.dots() - smooth(RISES / 2.0 / DOTS)).abs() < 1e-3);
-        assert!(!change.texts());
         change.step(0.06, &next, made);
-        assert!(change.texts(), "300 ms after the rise began");
         change.step(RISES / 2.0, &next, made);
         assert_eq!(change.cover(), Some(0.0));
         assert!(!change.settled(), "the title comes later");
@@ -894,26 +898,95 @@ mod tests {
     }
 
     #[test]
-    fn the_words_are_outdated_until_the_new_ones_rise() {
+    fn a_track_shows_once_its_title_and_cover_rise() {
         let mut change = standing();
         let old = target(GREEN);
-        assert!(!change.outdated() && change.shows(&old));
+        assert!(change.shows(&old));
         let new = Target {
             track: old.track + 1,
             ..old
         };
-        let made = new.art.map(|art| (new.track, art));
+        let made = Some((new.track, new.art));
         // The same cover: only the title goes down and comes back.
         change.step(0.0, &new, made);
-        assert!(change.outdated() && !change.shows(&new) && !change.shows(&old));
+        assert!(!change.shows(&new) && !change.shows(&old));
         change.step(TITLE_SINKS + 0.01, &new, made);
-        assert!(!change.outdated() && change.shows(&new));
+        assert!(change.shows(&new));
         let other = Target {
             art: Some(Art::Image(99)),
             ..new
         };
         let awaited = Target { art: None, ..new };
         assert!(!change.shows(&other) && !change.shows(&awaited));
+    }
+
+    #[test]
+    fn the_texts_come_when_the_old_ones_are_down_without_the_art() {
+        let mut change = standing();
+        let next = Target {
+            track: 2,
+            art: None,
+            ..target(GREEN)
+        };
+        let made = Some((2, None));
+        assert!(change.has_texts(1) && !change.outdated());
+        change.step(0.0, &next, made);
+        assert!(
+            change.texts() && change.outdated(),
+            "the old ones for a moment"
+        );
+        change.step(TEXTS_LEAVE - 0.01, &next, made);
+        assert!(change.texts());
+        change.step(0.011, &next, made);
+        assert!(!change.texts());
+        // The title is down first, the cover 20 ms later.
+        let swap = change.step(TITLE_SINKS - TEXTS_LEAVE, &next, made);
+        assert_eq!(change.title(), None);
+        assert!(change.cover().is_some() && !swap.texts && !change.texts());
+        let swap = change.step(COVER_SINKS - TITLE_SINKS + 0.001, &next, made);
+        assert!(swap.texts && change.texts() && change.has_texts(2));
+        assert!(!change.outdated() && !swap.words && !swap.cover);
+        assert_eq!((change.cover(), change.title()), (None, None));
+        // They stay as the art comes, and come once.
+        let next = Target {
+            art: Some(Art::Image(2)),
+            ..next
+        };
+        let swap = change.step(1.0, &next, Some((2, next.art)));
+        assert!(swap.cover && !swap.texts && change.texts());
+    }
+
+    #[test]
+    fn under_the_same_cover_the_texts_wait_for_the_old_title_only() {
+        let mut change = standing();
+        let next = Target {
+            track: 2,
+            ..target(GREEN)
+        };
+        let made = Some((2, next.art));
+        change.step(0.0, &next, made);
+        change.step(TITLE_SINKS - 0.01, &next, made);
+        assert!(!change.texts());
+        assert!(change.step(0.02, &next, made).texts && change.texts());
+    }
+
+    #[test]
+    fn texts_whose_title_is_gone_leave_again() {
+        let mut change = standing();
+        let next = |track| Target {
+            track,
+            art: None,
+            ..target(GREEN)
+        };
+        change.step(0.0, &next(2), Some((2, None)));
+        change.step(0.5, &next(2), Some((2, None)));
+        assert!(change.texts());
+        // Not made yet: the second title's are gone, the third's wait for their pictures.
+        change.step(0.0, &next(3), Some((2, None)));
+        assert!(change.texts() && change.outdated());
+        change.step(0.1, &next(3), Some((2, None)));
+        assert!(!change.texts());
+        assert!(change.step(0.1, &next(3), Some((3, None))).texts);
     }
 
     #[test]
@@ -933,11 +1006,11 @@ mod tests {
         assert_eq!(change.step(0.02, &target(GREEN), None), Swap::default());
         assert_eq!((change.cover(), change.title()), (None, None));
         assert_eq!(*change.scenes().0, scene(GREEN), "in its colours already");
-        let swap = change.step(0.02, &target(GREEN), Some((1, Art::Image(1))));
+        let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
         assert!(swap.words && swap.cover && swap.dots && change.settled());
         change.leave();
         assert_eq!((change.cover(), change.title()), (None, None));
-        let swap = change.step(0.02, &target(WINE), Some((1, Art::Image(1))));
+        let swap = change.step(0.02, &target(WINE), Some((1, Some(Art::Image(1)))));
         assert!(swap.cover && change.settled());
         assert_eq!(change.scenes(), (&scene(WINE), &scene(WINE)), "no circle");
     }
