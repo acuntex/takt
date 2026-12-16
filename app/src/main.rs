@@ -481,7 +481,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         settings.sync_delay(view.output_delay_ms, started);
         settings.sync_name(&view.player);
-        settings.sync_reaction(view.beat_reaction, started);
+        // A choice in Settings shows at once on the stage beside the sheet.
+        view.beat_reaction = settings.sync_reaction(view.beat_reaction, started);
         // The chip follows the daemon's reports; it needs a link that answers.
         volume.observe(
             (view.volume, view.muted),

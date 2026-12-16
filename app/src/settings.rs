@@ -309,14 +309,16 @@ impl Settings {
     }
 
     /// The daemon reported its beat reaction; it is shown unless a choice is still on its way.
-    pub fn sync_reaction(&mut self, reported: Intensity, now: Instant) {
+    /// Returns the one to show, which the screen takes at once.
+    pub fn sync_reaction(&mut self, reported: Intensity, now: Instant) -> Intensity {
         if let Some((chosen, at)) = self.reaction_sent {
             if reported != chosen && now < at + SENT_TIMEOUT {
-                return;
+                return chosen;
             }
             self.reaction_sent = None;
         }
         self.reaction = reported;
+        reported
     }
 
     /// One level left or right of the current one; the ends do not wrap.
@@ -1165,6 +1167,21 @@ mod tests {
         assert_eq!(s.reaction(), Intensity::Subtle);
         s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(12_000));
         assert_eq!(s.reaction(), Intensity::Off);
+    }
+
+    #[test]
+    fn a_chosen_reaction_is_the_one_to_show_until_the_daemon_gives_up() {
+        let t0 = Instant::now();
+        let mut s = Settings::default();
+        s.open(t0);
+        s.sync_reaction(Intensity::Subtle, t0);
+        for _ in 0..3 {
+            s.key_at(Key::Down, t0);
+        }
+        s.key_at(Key::Right, t0);
+        let old = Intensity::Subtle;
+        assert_eq!(s.sync_reaction(old, t0), Intensity::Lively, "at once");
+        assert_eq!(s.sync_reaction(old, t0 + SENT_TIMEOUT), old, "not taken");
     }
 
     #[test]
