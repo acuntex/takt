@@ -10,6 +10,7 @@ use crate::client::Event;
 use crate::music::{Facts, Music};
 use crate::palette::Palette;
 use crate::pixels::{self, Rgba};
+use crate::plane::colours::{derive, Scene};
 use crate::status::{Colors, State, Status};
 
 /// How long a lost link must last before the screen says so.
@@ -113,8 +114,10 @@ pub struct View {
     pub fill: f32,
     pub palette: Palette,
     /// The new screen's colours, held like `palette`.
-    pub scene: crate::plane::colours::Scene,
+    pub scene: Scene,
     pub cover: Cover,
+    /// The artwork of a new title has not come yet and may still: nothing stands for its cover.
+    pub awaiting: bool,
     /// Bumped when title, artist or album change: a new track.
     pub track: u64,
     /// Bumped when the shown cover changes.
@@ -143,12 +146,24 @@ pub struct View {
 /// about a second between two songs, and a song that really has no colors ends on the brand palette.
 const COLOUR_HOLD: Duration = Duration::from_millis(2000);
 
-/// A cover that came this shortly before a title change is taken for the new track's.
+/// How long a cover or a palette that comes under a title older than this waits for the next one,
+/// whose it is likely to be; without a new title it then counts for the current one.
 const EARLY_COVER: Duration = Duration::from_millis(1500);
 
 /// How long the previous track's cover stays while the new track's art is awaited; after it the
 /// sleeve shows until the art comes.
 pub const ART_HOLD: Duration = Duration::from_millis(1500);
+
+/// An image, or an artwork clear, that waits for its title.
+struct Early {
+    /// `None` for a clear.
+    bytes: Option<Vec<u8>>,
+    image: Option<Arc<Rgba>>,
+    revision: u64,
+    at: Instant,
+    /// It followed a clear: the daemon binds it at once, though it may be the next title's.
+    after_clear: bool,
+}
 
 pub struct Screen {
     online: bool,
@@ -163,19 +178,23 @@ pub struct Screen {
     status: Option<Status>,
     /// When `status` arrived, for the position between two statuses.
     at: Instant,
-    palette: Palette,
-    /// The last real colours as Music Assistant sent them, for the new screen; `None` for none.
+    /// The last real colours as Music Assistant sent them; `None` for none.
     colours: Option<Colors>,
+    /// Colours that came before their title and since when they wait for it.
+    early_colours: Option<(Option<Colors>, Instant)>,
     /// When the colour object last became all-empty; `None` while real colors (or none) show.
     empty_since: Option<Instant>,
+    /// That empty object came with or right after the current title: its colours are still to come.
+    colours_due: bool,
+    /// The title has the cover of the one before it: the colours stay as well.
+    same_cover: bool,
     /// The highest artwork revision seen so far, from a status or from bytes.
     latest: u64,
     /// An image counts for the current track only if its revision is above this.
     boundary: u64,
     bytes: Option<Vec<u8>>,
     image: Option<Arc<Rgba>>,
-    /// When the shown cover arrived, to tell a cover sent just before its track's title.
-    image_at: Option<Instant>,
+    early: Option<Early>,
     /// The revision of the image on the screen.
     image_rev: u64,
     /// When the current title began, to tell a track's own cover (right after its title) from one
@@ -186,6 +205,8 @@ pub struct Screen {
     /// The previous track's cover, kept for [`ART_HOLD`] from the new title while its art is
     /// awaited.
     held: Option<Arc<Rgba>>,
+    /// Since when a title has been waiting for its art; `None` once it came.
+    art_since: Option<Instant>,
     track: u64,
     /// The daemon reported `connecting` or `error` while a track was held.
     fault: bool,
@@ -214,19 +235,22 @@ impl Screen {
             status_seq: 0,
             status: None,
             at: now,
-            palette: Palette::resolve(None),
             colours: None,
+            early_colours: None,
             empty_since: None,
+            colours_due: false,
+            same_cover: false,
             latest: 0,
             boundary: 0,
             bytes: None,
             image: None,
-            image_at: None,
+            early: None,
             image_rev: 0,
             title_at: now,
             cover_id: 0,
             track: 0,
             held: None,
+            art_since: None,
             fault: false,
             lost_since: None,
             restart: false,
@@ -259,6 +283,7 @@ impl Screen {
     }
 
     pub fn apply(&mut self, event: Event, now: Instant) {
+        self.take_elapsed(now);
         match event {
             Event::Online => self.online = true,
             Event::Viz(batch) => {
@@ -277,6 +302,7 @@ impl Screen {
                 self.music.reset_calibration();
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
+                self.early = None;
             }
             Event::Status(status) => {
                 self.status_seq += 1;
@@ -357,34 +383,40 @@ impl Screen {
             self.track += 1;
             self.clear_music(now);
             self.bar.clear();
-            // Music Assistant may send the new cover just before the new title: a cover that came
-            // a moment ago is the new track's and stays. Otherwise whatever revision is known so
-            // far belongs to the previous track: its cover must not stay under the new title, and
-            // only a newer image counts.
+            // Music Assistant may send the new cover just before the new title: it has waited for it.
+            // Otherwise whatever revision is known so far belongs to the previous track: its cover
+            // must not stay under the new title, and only a newer image counts.
             // A daemon that says which revision belongs to the metadata settles it: the cover on
             // the screen stays exactly when it is that one.
-            let early = match status.artwork_bound_revision {
-                Some(bound) => self.image.is_some() && bound != 0 && self.image_rev == bound,
-                None => {
-                    self.image.is_some()
-                        && self.image_at.is_some_and(|at| {
-                            now.saturating_duration_since(at) < EARLY_COVER
-                                && at.saturating_duration_since(self.title_at) >= EARLY_COVER
-                        })
-                }
-            };
+            let bound = status.artwork_bound_revision;
+            let shown =
+                self.image.is_some() && bound.is_some_and(|b| b != 0 && self.image_rev == b);
             // The image of an album is sent once: a new track with the same artwork url as the old
             // one is the same image, and the cover on the screen is already the right one.
             let same_image = status.artwork_url.is_some()
                 && self.status.as_ref().and_then(|s| s.artwork_url.as_ref())
                     == status.artwork_url.as_ref();
+            let waits = self.early.as_ref().filter(|e| e.image.is_some());
+            let early = waits.is_some_and(|e| match bound {
+                Some(bound) => bound != 0 && e.revision >= bound,
+                None => !same_image,
+            });
+            let same_cover = same_image && !early && self.image.is_some();
+            if std::mem::replace(&mut self.same_cover, same_cover) {
+                // An empty object did not count under the last title: it counts from here.
+                self.empty_since = None;
+            }
             crate::log_line(&format!(
-                "title changed: early {early} same_image {same_image} cover {} latest {} boundary {}",
+                "title changed: early {early} shown {shown} same_image {same_image} cover {} latest {} boundary {}",
                 self.image.is_some(),
                 self.latest,
                 self.boundary
             ));
-            if !early && !same_image {
+            if early {
+                self.take_early();
+            } else if !shown && !same_image {
+                self.early = None;
+                self.art_since = Some(now);
                 // The bound image itself still counts when it comes (or comes again).
                 self.boundary = match status.artwork_bound_revision {
                     Some(bound) if bound > 0 => bound - 1,
@@ -404,16 +436,16 @@ impl Screen {
         if changed || self.status.is_none() {
             self.title_at = now;
         }
-        self.latest = self.latest.max(status.artwork_revision);
-        // An all-empty colour object keeps the palette of the last colours; its count starts when it
-        // first came and the repeated snapshot does not restart it.
-        if status.color.as_ref().is_some_and(Colors::is_empty) {
-            self.empty_since.get_or_insert(now);
-        } else {
-            self.empty_since = None;
-            self.palette = Palette::resolve(status.color.as_ref());
-            self.colours.clone_from(&status.color);
+        let binds = status.artwork_bound_revision;
+        if self
+            .early
+            .as_ref()
+            .is_some_and(|e| !e.after_clear && binds == Some(e.revision))
+        {
+            self.take_early();
         }
+        self.latest = self.latest.max(status.artwork_revision);
+        self.take_colours(status.color, changed, now);
         // The daemon resends the same snapshot every second, with the position of its last
         // metadata update: only a changed base (position, duration, speed, state, revision or
         // track) restarts the local count, or the play-head would fall back each time.
@@ -439,6 +471,63 @@ impl Screen {
         }
     }
 
+    /// The colours of a status; `changed` says that it brought a new title.
+    fn take_colours(&mut self, colours: Option<Colors>, changed: bool, now: Instant) {
+        // A title this young, or the first one, has its own colours still to come.
+        let own = changed || self.status.is_none() || self.title_is_young(now);
+        if changed {
+            if let Some((early, _)) = self.early_colours.take() {
+                self.colours = early;
+            }
+        }
+        if colours.as_ref().is_some_and(Colors::is_empty) {
+            // It keeps the last colours; its count starts when it first came and the repeated
+            // snapshot does not restart it.
+            self.empty_since.get_or_insert(now);
+            self.colours_due |= own;
+            return;
+        }
+        let due = own || self.colours_due || self.colours_at(now).is_none();
+        (self.empty_since, self.colours_due) = (None, false);
+        if colours == self.colours || (colours.is_none() && self.same_cover) {
+            self.early_colours = None;
+        } else if due {
+            (self.colours, self.early_colours) = (colours, None);
+        } else if self.early_colours.is_none_or(|(early, _)| early != colours) {
+            self.early_colours = Some((colours, now));
+        }
+    }
+
+    fn title_is_young(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.title_at) < EARLY_COVER
+    }
+
+    /// The image or clear that has waited for a title in vain by `now`.
+    fn elapsed(&self, now: Instant) -> Option<&Early> {
+        let waited = |e: &&Early| now.saturating_duration_since(e.at) >= EARLY_COVER;
+        self.early.as_ref().filter(waited)
+    }
+
+    /// What has waited for a title in vain counts for the current one.
+    fn take_elapsed(&mut self, now: Instant) {
+        if self.elapsed(now).is_some() {
+            self.take_early();
+        }
+        if let Some((colours, _)) = self
+            .early_colours
+            .filter(|(_, at)| now.saturating_duration_since(*at) >= EARLY_COVER)
+        {
+            (self.colours, self.early_colours) = (colours, None);
+        }
+    }
+
+    fn take_early(&mut self) {
+        if let Some(early) = self.early.take() {
+            self.image_rev = early.revision;
+            self.set_image(early.bytes, early.image);
+        }
+    }
+
     fn take_artwork(
         &mut self,
         revision: u64,
@@ -450,6 +539,7 @@ impl Screen {
             // The same image again (an album's cover under a new url): it is the one on the screen,
             // now as this revision.
             self.image_rev = revision;
+            self.early = None;
         }
         if revision <= self.boundary || bytes == self.bytes {
             crate::log_line(&format!(
@@ -471,7 +561,24 @@ impl Screen {
             bytes.as_ref().map_or(0, Vec::len),
             image.is_some()
         ));
-        self.image_at = image.as_ref().map(|_| now);
+        let clear = self
+            .early
+            .as_ref()
+            .filter(|e| e.after_clear || e.bytes.is_none());
+        let bound = self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.artwork_bound_revision == Some(revision));
+        if clear.is_some() || (self.image.is_some() && !bound && !self.title_is_young(now)) {
+            self.early = Some(Early {
+                at: clear.map_or(now, |e| e.at),
+                after_clear: clear.is_some(),
+                bytes,
+                image,
+                revision,
+            });
+            return;
+        }
         self.image_rev = revision;
         self.set_image(bytes, image);
     }
@@ -482,8 +589,9 @@ impl Screen {
             self.cover_id += 2;
         }
         if image.is_some() {
-            self.held = None;
+            (self.held, self.art_since) = (None, None);
         }
+        self.early = None;
         self.bytes = bytes;
         self.image = image;
     }
@@ -495,9 +603,17 @@ impl Screen {
             && now.saturating_duration_since(self.title_at) < ART_HOLD
     }
 
+    /// Whether a new title's art may still come in time.
+    fn awaiting(&self, now: Instant) -> bool {
+        self.art_since
+            .is_some_and(|since| now.saturating_duration_since(since) < ART_HOLD)
+    }
+
     /// The id of the cover shown: the held one keeps the old id, the sleeve after it has its own.
     fn shown_cover_id(&self, now: Instant) -> u64 {
-        if self.image.is_none() && self.held.is_some() && !self.hold_on(now) {
+        if self.elapsed(now).is_some() {
+            self.cover_id + 2
+        } else if self.image.is_none() && self.held.is_some() && !self.hold_on(now) {
             self.cover_id + 1
         } else {
             self.cover_id
@@ -554,24 +670,17 @@ impl Screen {
         (title, clean(&s.artist), album)
     }
 
-    /// The palette on the screen: the last real colors, until an all-empty colour object has
-    /// lasted [`COLOUR_HOLD`], then the brand palette.
-    fn palette_at(&self, now: Instant) -> Palette {
-        match self.empty_since {
-            Some(since) if now.saturating_duration_since(since) >= COLOUR_HOLD => {
-                Palette::resolve(None)
-            }
-            _ => self.palette,
+    /// The colours on the screen: the last real ones, until an all-empty colour object has lasted
+    /// [`COLOUR_HOLD`], then none. On the cover of the title before they stay.
+    fn colours_at(&self, now: Instant) -> Option<Colors> {
+        let since = |at: Instant| now.saturating_duration_since(at);
+        if !self.same_cover && self.empty_since.is_some_and(|at| since(at) >= COLOUR_HOLD) {
+            return None;
         }
-    }
-
-    /// The new screen's colours by the same hold as [`Self::palette_at`].
-    fn scene_at(&self, now: Instant) -> crate::plane::colours::Scene {
-        let held = match self.empty_since {
-            Some(since) if now.saturating_duration_since(since) >= COLOUR_HOLD => None,
-            _ => self.colours.as_ref(),
-        };
-        crate::plane::colours::derive(held)
+        match self.early_colours {
+            Some((early, at)) if since(at) >= EARLY_COVER => early,
+            _ => self.colours,
+        }
     }
 
     /// The position in milliseconds now: the last status plus the time since, while playing.
@@ -603,6 +712,11 @@ impl Screen {
     pub fn view(&self, now: Instant) -> View {
         let (title, artist, album) = self.texts();
         let (server, player) = self.identity();
+        let colours = self.colours_at(now);
+        let image = match self.elapsed(now) {
+            Some(early) => &early.image,
+            None => &self.image,
+        };
         View {
             server,
             player,
@@ -621,13 +735,14 @@ impl Screen {
             album,
             progress: self.progress(now),
             fill: 1.0,
-            palette: self.palette_at(now),
-            scene: self.scene_at(now),
-            cover: match (&self.image, &self.held) {
+            palette: Palette::resolve(colours.as_ref()),
+            scene: derive(colours.as_ref()),
+            cover: match (image, &self.held) {
                 (Some(image), _) => Cover::Image(Arc::clone(image)),
                 (None, Some(held)) if self.hold_on(now) => Cover::Image(Arc::clone(held)),
                 _ => Cover::Sleeve,
             },
+            awaiting: self.awaiting(now),
             track: self.track,
             cover_id: self.shown_cover_id(now),
             position_ms: self.position(now).filter(|_| self.duration().is_some()),
@@ -1737,6 +1852,321 @@ mod tests {
         assert_eq!(held.speed, 1.5);
         let sleeve = screen.view(change + ART_HOLD + Duration::from_millis(1));
         assert_eq!(sleeve.cover_id, held.cover_id + 1);
+    }
+
+    /// Milliseconds after the first title, long after it.
+    fn late(now: Instant, ms: u64) -> Instant {
+        now + Duration::from_secs(200) + Duration::from_millis(ms)
+    }
+
+    /// A screen with the title "One" and its cover, revision 7.
+    fn with_cover(now: Instant) -> Screen {
+        let mut screen = Screen::starting(now);
+        feed(&mut screen, status("One", 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        screen
+    }
+
+    const EARLY_MS: u64 = EARLY_COVER.as_millis() as u64;
+
+    #[test]
+    fn an_early_cover_waits_for_its_title() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        let old = screen.view(now).cover_id;
+        artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+        for ms in [0, 299, EARLY_MS - 1] {
+            assert_eq!(screen.view(late(now, ms)).cover_id, old, "{ms} ms");
+        }
+        screen.apply(Event::Status(Box::new(status("Two", 8))), late(now, 300));
+        let view = screen.view(late(now, 300));
+        assert!(view.cover_id > old && !view.awaiting);
+        assert!(matches!(view.cover, Cover::Image(_)));
+        // Once taken it does not come a second time.
+        let after = screen.view(late(now, 2 * EARLY_MS));
+        assert_eq!(after.cover_id, view.cover_id);
+    }
+
+    #[test]
+    fn an_early_cover_without_a_title_replaces_the_old_one() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        let old = screen.view(now);
+        artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+        let view = screen.view(late(now, EARLY_MS));
+        assert!(view.cover_id > old.cover_id);
+        assert!(matches!(view.cover, Cover::Image(image) if image.data[0] == 20));
+        assert_eq!(view.track, old.track);
+        // The next event takes it over under the same id.
+        screen.apply(
+            Event::Status(Box::new(status("One", 8))),
+            late(now, EARLY_MS + 10),
+        );
+        let after = screen.view(late(now, EARLY_MS + 10));
+        assert_eq!(after.cover_id, view.cover_id);
+        assert!(matches!(after.cover, Cover::Image(image) if image.data[0] == 20));
+    }
+
+    #[test]
+    fn an_early_clear_waits_too() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        let old = screen.view(now).cover_id;
+        artwork(&mut screen, 8, None, late(now, 0));
+        let view = screen.view(late(now, EARLY_MS - 1));
+        assert!(matches!(view.cover, Cover::Image(_)) && view.cover_id == old);
+        let view = screen.view(late(now, EARLY_MS));
+        assert!(matches!(view.cover, Cover::Sleeve) && view.cover_id != old);
+    }
+
+    #[test]
+    fn a_title_after_an_early_clear_awaits_its_art() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        artwork(&mut screen, 8, None, late(now, 0));
+        screen.apply(Event::Status(Box::new(status("Two", 8))), late(now, 100));
+        assert!(screen.view(late(now, 100)).awaiting);
+        assert!(screen.view(late(now, EARLY_MS + 50)).awaiting);
+    }
+
+    #[test]
+    fn an_image_after_an_early_clear_waits_with_it() {
+        // After a clear the daemon binds the next image at once, though it may be the next title's.
+        for binds in [false, true] {
+            let now = Instant::now();
+            let mut screen = with_cover(now);
+            let old = screen.view(now).cover_id;
+            artwork(&mut screen, 8, None, late(now, 0));
+            let next = match binds {
+                true => bound(status("One", 9), 9),
+                false => status("One", 9),
+            };
+            screen.apply(Event::Status(Box::new(next.clone())), late(now, 200));
+            artwork(&mut screen, 9, Some(png(20)), late(now, 200));
+            screen.apply(Event::Status(Box::new(next)), late(now, 300));
+            let view = screen.view(late(now, EARLY_MS - 1));
+            assert_eq!(view.cover_id, old, "binds {binds}");
+            // It waits with the clear's clock, not with its own.
+            let view = screen.view(late(now, EARLY_MS));
+            assert!(view.cover_id > old && matches!(view.cover, Cover::Image(_)));
+        }
+    }
+
+    #[test]
+    fn the_same_image_again_ends_an_early_clear() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        let old = screen.view(now).cover_id;
+        artwork(&mut screen, 8, None, late(now, 0));
+        artwork(&mut screen, 9, Some(png(10)), late(now, 200));
+        let view = screen.view(late(now, EARLY_MS));
+        assert!(view.cover_id == old && matches!(view.cover, Cover::Image(_)));
+    }
+
+    #[test]
+    fn the_bound_image_counts_at_once() {
+        for status_first in [true, false] {
+            let now = Instant::now();
+            let mut screen = with_cover(now);
+            let old = screen.view(now).cover_id;
+            let binds = Event::Status(Box::new(bound(status("One", 8), 8)));
+            if status_first {
+                screen.apply(binds, late(now, 0));
+                artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+            } else {
+                artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+                assert_eq!(screen.view(late(now, 0)).cover_id, old);
+                screen.apply(binds, late(now, 0));
+            }
+            assert!(screen.view(late(now, 0)).cover_id > old, "{status_first}");
+        }
+    }
+
+    #[test]
+    fn an_early_cover_older_than_the_bound_one_is_dropped() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        let old = screen.view(now).cover_id;
+        artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+        screen.apply(
+            Event::Status(Box::new(bound(status("Two", 8), 9))),
+            late(now, 100),
+        );
+        let view = screen.view(late(now, 100));
+        assert!(view.awaiting && view.cover_id == old);
+        let view = screen.view(late(now, 100) + ART_HOLD);
+        assert!(matches!(view.cover, Cover::Sleeve), "it does not come back");
+    }
+
+    #[test]
+    fn an_early_cover_waits_on_when_the_title_keeps_the_shown_one() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        feed(&mut screen, bound(status("One", 7), 7), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        let old = screen.view(now).cover_id;
+        screen.apply(
+            Event::Status(Box::new(bound(status("Two", 7), 7))),
+            late(now, 0),
+        );
+        let view = screen.view(late(now, 0));
+        assert!(view.cover_id == old && !view.awaiting);
+    }
+
+    #[test]
+    fn a_title_awaits_its_art_also_after_a_sleeve() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        feed(&mut screen, status("One", 7), now);
+        assert!(!screen.view(now).awaiting, "the first track");
+        for title in ["Two", "Three"] {
+            let at = late(now, if title == "Two" { 0 } else { 9_000 });
+            screen.apply(Event::Status(Box::new(status(title, 7))), at);
+            assert!(screen.view(at).awaiting);
+            assert!(
+                screen
+                    .view(at + ART_HOLD - Duration::from_millis(1))
+                    .awaiting
+            );
+            let after = screen.view(at + ART_HOLD);
+            assert!(!after.awaiting && matches!(after.cover, Cover::Sleeve));
+        }
+        let at = late(now, 20_000);
+        screen.apply(Event::Status(Box::new(status("Four", 8))), at);
+        artwork(&mut screen, 8, Some(png(20)), at);
+        assert!(!screen.view(at).awaiting, "it has come");
+    }
+
+    const GREEN: [u8; 3] = [10, 40, 20];
+    const WINE: [u8; 3] = [60, 20, 40];
+
+    fn scene_of(status: &Status) -> Scene {
+        crate::plane::colours::derive(status.color.as_ref())
+    }
+
+    /// `title` with an all-empty colour object, or with none at all.
+    fn no_colours(title: &str, object: bool) -> Status {
+        Status {
+            color: object.then(Colors::default),
+            ..status(title, 0)
+        }
+    }
+
+    #[test]
+    fn an_early_palette_waits_for_its_title() {
+        let (one, wine) = (colours("One", GREEN), colours("One", WINE));
+        for early in [wine, no_colours("One", false)] {
+            let now = Instant::now();
+            let mut screen = Screen::starting(now);
+            feed(&mut screen, one.clone(), now);
+            for ms in [0, 1_000] {
+                // The snapshot comes again and does not start the wait anew.
+                screen.apply(Event::Status(Box::new(early.clone())), late(now, ms));
+            }
+            let seen = |screen: &Screen, ms| screen.view(late(now, ms)).scene;
+            assert_eq!(seen(&screen, EARLY_MS - 1), scene_of(&one));
+            assert_eq!(seen(&screen, EARLY_MS), scene_of(&early), "no title came");
+            let two = Status {
+                title: Some("Two".to_owned()),
+                ..early.clone()
+            };
+            screen.apply(Event::Status(Box::new(two)), late(now, 1_200));
+            assert_eq!(seen(&screen, 1_200), scene_of(&early), "its title came");
+        }
+    }
+
+    #[test]
+    fn an_early_palette_is_its_title_s_also_when_that_says_empty() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        feed(&mut screen, colours("One", GREEN), now);
+        let early = colours("One", WINE);
+        screen.apply(Event::Status(Box::new(early.clone())), late(now, 0));
+        screen.apply(
+            Event::Status(Box::new(no_colours("Two", true))),
+            late(now, 100),
+        );
+        assert_eq!(screen.view(late(now, 100)).scene, scene_of(&early));
+    }
+
+    #[test]
+    fn a_late_palette_after_an_empty_object_counts_at_once() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        feed(&mut screen, colours("One", GREEN), now);
+        for ms in [0, 1_600] {
+            let gap = Event::Status(Box::new(no_colours("Two", true)));
+            screen.apply(gap, late(now, ms));
+        }
+        let two = colours("Two", WINE);
+        let at = late(now, 1_700);
+        screen.apply(Event::Status(Box::new(two.clone())), at);
+        assert_eq!(screen.view(at).scene, scene_of(&two));
+        // Over the fallback too.
+        let gap = Event::Status(Box::new(no_colours("Two", true)));
+        screen.apply(gap, late(now, 10_000));
+        let three = colours("Two", GREEN);
+        let at = late(now, 12_000);
+        screen.apply(Event::Status(Box::new(three.clone())), at);
+        assert_eq!(screen.view(at).scene, scene_of(&three));
+    }
+
+    #[test]
+    fn a_palette_after_a_gap_at_the_end_of_a_title_waits_for_the_next() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        let one = colours("One", GREEN);
+        feed(&mut screen, one.clone(), now);
+        let gap = Event::Status(Box::new(no_colours("One", true)));
+        screen.apply(gap, late(now, 0));
+        let early = Event::Status(Box::new(colours("One", WINE)));
+        screen.apply(early, late(now, 500));
+        assert_eq!(screen.view(late(now, 500)).scene, scene_of(&one));
+    }
+
+    #[test]
+    fn the_same_cover_keeps_its_colours_without_a_palette() {
+        for object in [true, false] {
+            let now = Instant::now();
+            let url = |mut s: Status, url: &str| {
+                s.artwork_url = Some(url.to_owned());
+                s.artwork_revision = 7;
+                Event::Status(Box::new(s))
+            };
+            let mut screen = Screen::starting(now);
+            let one = colours("One", GREEN);
+            screen.apply(Event::Online, now);
+            screen.apply(url(one.clone(), "a"), now);
+            artwork(&mut screen, 7, Some(png(10)), now);
+            let same = screen.view(now).cover_id;
+            screen.apply(url(no_colours("Two", object), "a"), late(now, 0));
+            let view = screen.view(late(now, 10_000));
+            assert_eq!((view.scene, view.cover_id), (scene_of(&one), same));
+            assert!(!view.awaiting);
+            // Another album: its own hold, from its own title.
+            let next = late(now, 10_000);
+            screen.apply(url(no_colours("Three", true), "b"), next);
+            let before = screen.view(next + COLOUR_HOLD - Duration::from_millis(1));
+            assert_eq!(before.scene, scene_of(&one));
+            let end = screen.view(next + COLOUR_HOLD);
+            assert_eq!(end.scene, scene_of(&no_colours("", false)));
+        }
+    }
+
+    #[test]
+    fn a_palette_that_differs_counts_at_once_on_the_same_cover() {
+        let now = Instant::now();
+        let mut screen = Screen::starting(now);
+        let with = |mut s: Status| {
+            s.artwork_url = Some("a".to_owned());
+            s
+        };
+        feed(&mut screen, with(colours("One", GREEN)), now);
+        artwork(&mut screen, 7, Some(png(10)), now);
+        feed(&mut screen, with(no_colours("Two", true)), late(now, 0));
+        let two = with(colours("Two", WINE));
+        feed(&mut screen, two.clone(), late(now, 400));
+        assert_eq!(screen.view(late(now, 400)).scene, scene_of(&two));
     }
 
     #[test]
