@@ -291,6 +291,17 @@ impl Idle {
             .step(dt.min(MAX_DT), crate::calib::energy(loudness), pitch);
     }
 
+    /// Once a frame, to what the screen makes of the music: without a dominant frequency the
+    /// pitch is neutral, not low.
+    pub fn dance_to(&mut self, now: Instant, reaction: &crate::react::Reaction) {
+        let pitch = if reaction.light_level > 0.0 {
+            reaction.light_pos
+        } else {
+            0.5
+        };
+        self.dance(now, reaction.loudness, pitch);
+    }
+
     /// The dim on screen `ms` into idle: the tween, deepened after 20 minutes without playback.
     /// The deepening counts from the later of that mark and `deep_from`, so a state change late
     /// in a long idle tweens instead of jumping.
@@ -1002,6 +1013,34 @@ mod tests {
             "the sway setting off: no lean"
         );
         assert_eq!(cover_sway(0.0, 1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_reaction_without_a_frequency_dances_at_neutral_pitch() {
+        let t0 = Instant::now();
+        // Ten seconds of frames, 20 ms apart, from the start of idle.
+        let danced = |step: &dyn Fn(&mut Idle, Instant)| {
+            let mut idle = Idle::new(t0);
+            idle.start(t0);
+            for k in 1..=500 {
+                step(&mut idle, s(t0, k as f32 * 0.02));
+            }
+            idle.look(s(t0, 10.0), Kind::Playing)
+        };
+        let reaction = |light_level| crate::react::Reaction {
+            loudness: 0.6,
+            light_pos: 1.0,
+            light_level,
+            ..crate::react::Reaction::REST
+        };
+        let neutral = danced(&|idle, at| idle.dance(at, 0.6, 0.5));
+        let high = danced(&|idle, at| idle.dance(at, 0.6, 1.0));
+        assert_ne!(neutral, high, "the pitch shows in the look");
+        assert_eq!(
+            danced(&|idle, at| idle.dance_to(at, &reaction(0.0))),
+            neutral
+        );
+        assert_eq!(danced(&|idle, at| idle.dance_to(at, &reaction(1.0))), high);
     }
 
     #[test]
