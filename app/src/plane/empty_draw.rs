@@ -6,7 +6,7 @@ use super::figure::Figure;
 use super::layout::Layout;
 use super::legend::{self, Cap};
 use super::sky::Sky;
-use super::stage::Shown;
+use super::stage::Words;
 use super::{cover, empty, floor, title};
 use crate::batch::Batch;
 use crate::colours::{BRAND_DUSK, CREAM, EMPTY_DOTS, NEON, SAND};
@@ -39,7 +39,7 @@ pub(super) struct Frame<'a> {
     /// Since the stage began: the ring and the running dot.
     pub seconds: f32,
     /// The words' pictures, once they are made.
-    pub shown: Option<&'a Shown>,
+    pub words: Option<&'a Words>,
     /// Whether the logo is drawn (not while the intro's figure flies to it).
     pub figure: bool,
     /// Whether the key hints show (not under the controls or Settings).
@@ -75,7 +75,7 @@ impl EmptyScreen {
                     .cut_out(&mut self.batch, layout.figure(), &colours);
             }
             renderer.batch(&self.batch);
-            if let Some((texture, left, top)) = frame.shown.and_then(|s| s.cut_out.as_ref()) {
+            if let Some((texture, left, top)) = frame.words.and_then(|w| w.cut_out.as_ref()) {
                 let rect = Rect {
                     x: layout.x(title::X) + left,
                     y: layout.plane() + top,
@@ -91,7 +91,7 @@ impl EmptyScreen {
             self.batch.rect(whole, 0.0, tint(colours.floor, 1.0));
             renderer.batch(&self.batch);
         }
-        if let Some(shown) = frame.shown {
+        if let Some(shown) = frame.words {
             self.words(renderer, frame, shown, words.dots);
         }
         if frame.hints {
@@ -105,14 +105,14 @@ impl EmptyScreen {
         Ok(())
     }
 
-    fn words(&mut self, renderer: &Renderer, frame: &Frame, shown: &Shown, dots: bool) {
+    fn words(&mut self, renderer: &Renderer, frame: &Frame, shown: &Words, dots: bool) {
         let layout = frame.layout;
         let (fitted, lines) = &shown.title;
         let x = layout.x(title::X);
         if renderer.layer(Layer::Title) {
             for (line, y) in lines.iter().zip(title::baselines(layout, fitted)) {
                 if let Some(line) = line {
-                    line.draw(renderer, (x, y), CREAM);
+                    line.draw(renderer, (x, y), tint(CREAM, 1.0));
                 }
             }
             if let (true, Some(Some(last))) = (dots, lines.last()) {
@@ -145,7 +145,7 @@ impl EmptyScreen {
         let first = layout.plane() + empty::HINT_BELOW;
         for (i, line) in shown.hint.iter().enumerate() {
             if let Some(line) = line {
-                line.draw(renderer, (left, first + i as f32 * pitch), SAND);
+                line.draw(renderer, (left, first + i as f32 * pitch), tint(SAND, 1.0));
             }
         }
         if let Some(identity) = &shown.identity {
@@ -163,7 +163,7 @@ impl EmptyScreen {
             identity.draw(
                 renderer,
                 (x + empty::IDENTITY_WORDS, y),
-                scale(SAND, IDENTITY_DIM),
+                tint(scale(SAND, IDENTITY_DIM), 1.0),
             );
         }
     }

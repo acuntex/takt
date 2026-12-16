@@ -42,15 +42,20 @@ pub struct Target {
     pub scene: Scene,
 }
 
+impl Art {
+    pub fn of(view: &View) -> Self {
+        match view.cover {
+            Cover::Image(_) => Self::Image(view.cover_id),
+            Cover::Sleeve => Self::Sleeve(view.track),
+        }
+    }
+}
+
 impl Target {
     pub fn of(view: &View) -> Self {
-        let art = match view.cover {
-            Cover::Image(_) => Art::Image(view.cover_id),
-            Cover::Sleeve => Art::Sleeve(view.track),
-        };
         Self {
             track: view.track,
-            art: (!view.awaiting).then_some(art),
+            art: (!view.awaiting).then(|| Art::of(view)),
             scene: view.scene,
         }
     }
@@ -320,6 +325,21 @@ impl Change {
     pub fn radius(&self) -> f32 {
         self.coming
             .map_or(0.0, |(_, t)| CIRCLE_REACH * (t / CIRCLE).min(1.0))
+    }
+
+    /// Whether the words on the stage are no longer the track's.
+    pub fn outdated(&self) -> bool {
+        self.track != Some(self.words)
+    }
+
+    /// Whether the words and the cover of `target` stand on the stage, or are on their way up.
+    pub fn shows(&self, target: &Target) -> bool {
+        self.track == Some(target.track)
+            && self.words == target.track
+            && self.title.stands()
+            && self.cover.stands()
+            && target.art.is_some()
+            && self.art == target.art
     }
 
     /// Whether the change has come to its end.
@@ -871,6 +891,29 @@ mod tests {
         assert!(!change.settled(), "the title comes later");
         change.step(RISES, &next, made);
         assert!(change.settled());
+    }
+
+    #[test]
+    fn the_words_are_outdated_until_the_new_ones_rise() {
+        let mut change = standing();
+        let old = target(GREEN);
+        assert!(!change.outdated() && change.shows(&old));
+        let new = Target {
+            track: old.track + 1,
+            ..old
+        };
+        let made = new.art.map(|art| (new.track, art));
+        // The same cover: only the title goes down and comes back.
+        change.step(0.0, &new, made);
+        assert!(change.outdated() && !change.shows(&new) && !change.shows(&old));
+        change.step(TITLE_SINKS + 0.01, &new, made);
+        assert!(!change.outdated() && change.shows(&new));
+        let other = Target {
+            art: Some(Art::Image(99)),
+            ..new
+        };
+        let awaited = Target { art: None, ..new };
+        assert!(!change.shows(&other) && !change.shows(&awaited));
     }
 
     #[test]

@@ -10,7 +10,6 @@ use super::hand::{neighbour, smooth, Hand, Landing, Point, AXIS, CROSSING, RADIU
 use crate::bar::Place;
 use crate::batch::{Batch, Ink};
 use crate::colours::{CREAM, NEON};
-use crate::draw::tint;
 use crate::music::Facts;
 use crate::palette::mix;
 use crate::viz::Band;
@@ -528,6 +527,7 @@ mod tests {
     use super::*;
     use crate::bar::Bar;
     use crate::batch::tests::{coverage, top};
+    use crate::draw::tint;
     use crate::music::{Beat, FPeak, Hit as Heard, Next, Source};
     use crate::plane::colours::derive;
     use crate::plane::hand::ICTUS;

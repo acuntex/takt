@@ -123,12 +123,13 @@ exclude_re = [
   # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
   # the hand would fly for ever (the run reports a timeout), so no test can pin it.
   '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
-  # The stage's drawing (`Stage::draw`, `draw_cover`, `draw_texts`, `draw_mark`, `put`, `Text`,
-  # `Stage::take`) uploads and draws through the GL renderer, which needs a window and a context; what
-  # it draws is decided by tested functions (`pick_cover`, `Stage::wants` and `accepts`,
+  # The stage's drawing (`Stage::draw`, `draw_track`, `draw_cover`, `write_texts`, `draw_texts`,
+  # `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
+  # window and a context; what it draws is decided by tested functions (`Change`, `Stage::wants` and
+  # `accepts`, `Stage::change`, `moves`, `title` and `circle`, `lay_sky`,
   # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.
@@ -141,9 +142,9 @@ exclude_re = [
   # `spread > FILLED_SPREAD * y` against `>=` in the sky's `radius`: of all colours of whole channels
   # none has exactly that spread (counted), so nothing tells them apart.
   '^src/plane/sky\.rs:\d+:39: replace > with >= in radius',
-  # `1.0 - v <= WEDGE * u` against `<` in `Sky::sleeve`: they differ only for a dot exactly on the
+  # `1.0 - v <= WEDGE * u` against `<` in `Zones::of`: they differ only for a dot exactly on the
   # wedge's edge, and none of the grid's 1120 lies there (counted).
-  '^src/plane/sky\.rs:\d+:\d+: replace <= with < in Sky::sleeve',
+  '^src/plane/sky\.rs:\d+:\d+: replace <= with < in Zones::of',
   # `i % w` against `i + w` in the cut-out's `around`: the letters then lie up to a whole picture to the
   # right, and the distances over that field take minutes (the run reports a timeout).
   '^src/plane/cutout\.rs:\d+:39: replace % with \+ in around',

@@ -30,7 +30,7 @@ pub enum Empty {
     Stalled,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
     Playing,
     Paused,
@@ -102,6 +102,7 @@ pub enum Cover {
     Sleeve,
 }
 
+#[derive(Clone)]
 pub struct View {
     pub mode: Mode,
     pub title: String,

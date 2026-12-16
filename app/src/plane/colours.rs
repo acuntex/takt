@@ -47,7 +47,7 @@ const RIDGE_Y: f32 = 64.0;
 const MARK_Y: f32 = 25.0;
 
 /// The texts in T's hue: brightness, and how far title and artist are dimmed from it.
-const TEXT_Y: f32 = 218.0;
+pub const TEXT_Y: f32 = 218.0;
 const TITLE_DIM: f32 = 0.84;
 const ARTIST_DIM: f32 = 0.94;
 const TICK_Y: f32 = 232.0;

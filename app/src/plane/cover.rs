@@ -1,5 +1,5 @@
 //! The cover: a square standing on the plane at the left. Without artwork a sleeve stands there:
-//! a flat field with a wedge rising to the right (the initials come with the track change).
+//! a flat field with a wedge rising to the right and the artist's initials.
 
 use super::layout::Layout;
 use crate::bar::Place;
@@ -17,6 +17,9 @@ pub const WEDGE: f32 = 0.65;
 /// The sleeve's field and wedge, as brightness Y.
 pub const SLEEVE_Y: f32 = 62.0;
 pub const WEDGE_Y: f32 = 90.0;
+/// The initials' size, and their left edge and baseline in the sleeve.
+pub const INITIALS_SIZE: i32 = 250;
+pub const INITIALS_AT: (f32, f32) = (40.0, 400.0);
 
 /// Where the cover stands.
 pub fn rect(layout: Layout) -> Rect {
@@ -152,6 +155,32 @@ pub fn sleeve(layout: Layout, moves: &Moves) -> (Outline<4>, Outline<3>) {
         corners(layout, moves),
         wedge.map(|p| turn(p, pivot, degrees)),
     )
+}
+
+/// The first letters or digits of the first two words of `artist`, in upper case; a sign such as
+/// "&" is no word.
+pub fn initials(artist: &str) -> String {
+    let first = |word: &str| word.chars().find(|c| c.is_alphanumeric());
+    artist
+        .split_whitespace()
+        .filter_map(first)
+        .take(2)
+        .filter_map(|c| c.to_uppercase().next())
+        .collect()
+}
+
+/// Where the initials' picture of `size`, whose baseline lies `ascent` below its top, stands on the
+/// moved sleeve; it turns with it about the corner of `placed`.
+pub fn letters(layout: Layout, moves: &Moves, size: (f32, f32), ascent: f32) -> Rect {
+    let (r, ..) = placed(layout, moves);
+    let scale = r.w / SIDE;
+    let (left, baseline) = INITIALS_AT;
+    Rect {
+        x: r.x + left * scale,
+        y: r.y + (baseline - ascent) * scale,
+        w: size.0 * scale,
+        h: size.1 * scale,
+    }
 }
 
 /// The sway: degrees at its widest, one side in two beats or one bar (design S 5.4).
@@ -415,6 +444,53 @@ mod tests {
         let near =
             |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3;
         assert!(near(a, c[3]) && near(b, c[2]), "{a:?} {b:?} {c:?}");
+    }
+
+    #[test]
+    fn the_initials_are_those_of_the_first_two_words() {
+        for (artist, expected) in [
+            ("Mara Vell", "MV"),
+            ("mono", "M"),
+            ("a b c", "AB"),
+            ("Okonkwo & The Tides", "OT"),
+            ("(The) 5th", "T5"),
+            ("!!!", ""),
+            ("  ", ""),
+            ("", ""),
+            ("\u{e9}lan vital", "\u{c9}V"),
+            ("\u{df}a", "S"),
+        ] {
+            assert_eq!(initials(artist), expected, "{artist:?}");
+        }
+    }
+
+    #[test]
+    fn the_initials_lie_in_the_sleeve_as_it_grows_and_sinks() {
+        let layout = Layout { dx: 5.0, dy: -3.0 };
+        let (size, ascent) = ((300.0, 280.0), 240.0);
+        let rest = letters(layout, &Moves::REST, size, ascent);
+        let r = rect(layout);
+        assert_eq!(
+            (rest.x, rest.w, rest.h),
+            (r.x + INITIALS_AT.0, 300.0, 280.0)
+        );
+        assert_eq!(rest.y + ascent, r.y + INITIALS_AT.1);
+        for moves in [
+            Moves::REST,
+            Moves {
+                sink: 300.0,
+                pop: POP,
+                ..Moves::REST
+            },
+        ] {
+            let (r, ..) = placed(layout, &moves);
+            let l = letters(layout, &moves, size, ascent);
+            assert!(l.x > r.x && l.y > r.y && l.x + l.w < r.x + r.w && l.y + l.h < r.y + r.h);
+            // At the same place and size in the sleeve's own shares.
+            let share = |v: f32, side: f32| v / side;
+            assert!((share(l.w, r.w) - 300.0 / SIDE).abs() < 1e-5);
+            assert!((share(l.y - r.y, r.h) - (INITIALS_AT.1 - ascent) / SIDE).abs() < 1e-5);
+        }
     }
 
     #[test]

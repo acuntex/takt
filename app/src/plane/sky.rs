@@ -7,7 +7,7 @@ use super::empty;
 use super::layout::{Layout, CENTRE, DRIFT, PLANE};
 use super::wave::{Swell, REACH};
 use crate::art;
-use crate::batch::Batch;
+use crate::batch::{Batch, Ink};
 use crate::draw::{tint, WIDTH};
 use crate::inks::{self, Inks};
 use crate::palette::{luma, set_luma, spread};
@@ -45,6 +45,65 @@ struct Dot {
     y: f32,
     radius: f32,
     tone: usize,
+}
+
+/// What of the sleeve a dot lies on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Zone {
+    Field,
+    Wedge,
+    Letter,
+}
+
+/// What each dot of the sleeve's sky lies on: worked out once, on the worker; its colours are the
+/// scene's and come later.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zones(Vec<Zone>);
+
+impl Zones {
+    /// For a sleeve with these initials: their picture and how far its baseline lies below its top.
+    pub fn of(initials: Option<(&Rgba, f32)>) -> Self {
+        let letter = |u: f32, v: f32| {
+            initials.is_some_and(|(image, ascent)| {
+                let (left, baseline) = cover::INITIALS_AT;
+                let x = (u * cover::SIDE - left).floor();
+                let y = (v * cover::SIDE - (baseline - ascent)).floor();
+                let (w, h) = (image.width as f32, image.height as f32);
+                let inside = x >= 0.0 && y >= 0.0 && x < w && y < h;
+                inside && image.data[(y as usize * image.width as usize + x as usize) * 4 + 3] > 127
+            })
+        };
+        let zones = grid().map(|(x, y)| {
+            let (u, v) = place(x, y);
+            if letter(u, v) {
+                Zone::Letter
+            } else if 1.0 - v <= cover::WEDGE * u {
+                Zone::Wedge
+            } else {
+                Zone::Field
+            }
+        });
+        Self(zones.collect())
+    }
+}
+
+/// On which side of the track change's circle dots show. The sleeve's dots have other sizes in
+/// other colours, so in a circle each side has dots of its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    Both,
+    Old,
+    New,
+}
+
+impl Side {
+    fn ink(self, colour: Rgb) -> Ink {
+        let (seen, clear) = (tint(colour, 1.0), tint(colour, 0.0));
+        Ink {
+            old: if self == Self::New { clear } else { seen },
+            new: if self == Self::Old { clear } else { seen },
+        }
+    }
 }
 
 /// The dots of one cover.
@@ -92,14 +151,17 @@ impl Sky {
         }
     }
 
-    /// The sky of the sleeve in its two colours.
-    pub fn sleeve(field: Rgb, wedge: Rgb) -> Self {
-        let dots = grid().map(|(x, y)| {
-            let (u, v) = place(x, y);
-            let (colour, light, tone) = if 1.0 - v <= cover::WEDGE * u {
-                (wedge, 1.0, 2)
-            } else {
-                (field, 0.0, 0)
+    /// The sky of the sleeve whose dots lie on `zones`, in the colours of its field, wedge and
+    /// letters.
+    pub fn sleeve(zones: &Zones, colours: [Rgb; 3]) -> Self {
+        let [field, wedge, letters] = colours;
+        // Without letters the wedge is the lightest part.
+        let lettered = zones.0.contains(&Zone::Letter);
+        let dots = grid().zip(&zones.0).map(|((x, y), zone)| {
+            let (colour, light, tone) = match zone {
+                Zone::Field => (field, 0.0, 0),
+                Zone::Wedge => (wedge, 1.0, if lettered { 1 } else { 2 }),
+                Zone::Letter => (letters, 1.0, 2),
             };
             Dot {
                 x,
@@ -110,11 +172,19 @@ impl Sky {
         });
         Self {
             dots: dots.collect(),
-            inks: [
-                inks::set(field, 0),
-                inks::set(field, 1),
-                inks::set(wedge, 2),
-            ],
+            inks: if lettered {
+                [
+                    inks::set(field, 0),
+                    inks::set(wedge, 1),
+                    inks::set(letters, 2),
+                ]
+            } else {
+                [
+                    inks::set(field, 0),
+                    inks::set(field, 1),
+                    inks::set(wedge, 2),
+                ]
+            },
         }
     }
 
@@ -144,9 +214,13 @@ impl Sky {
         }
     }
 
-    /// Puts the dots into `batch`, as the waves and the inhale of `swell` shape them.
-    pub fn draw(&self, batch: &mut Batch, layout: Layout, swell: &Swell) {
-        let inks = self.inks.map(|ink| tint(ink, 1.0));
+    /// Puts the dots into `batch`, as the waves and the inhale of `swell` shape them, at the share
+    /// `grow` of their radii, for one side of the circle or both.
+    pub fn draw(&self, batch: &mut Batch, layout: Layout, swell: &Swell, grow: f32, side: Side) {
+        if grow <= 0.0 {
+            return;
+        }
+        let inks = self.inks.map(|ink| side.ink(ink));
         let calm = swell.calm();
         for dot in &self.dots {
             let centre = (dot.x + layout.dx, dot.y + layout.dy);
@@ -157,11 +231,11 @@ impl Sky {
             };
             let ink = if lift > 0.0 {
                 let ink = self.inks[dot.tone];
-                tint(set_luma(ink, luma(ink) + lift), 1.0)
+                side.ink(set_luma(ink, luma(ink) + lift))
             } else {
                 inks[dot.tone]
             };
-            batch.disc(centre, radius, 0.0, ink);
+            batch.disc(centre, radius * grow, 0.0, ink);
         }
     }
 }
@@ -459,10 +533,99 @@ mod tests {
         }
     }
 
+    /// The sleeve's dots in `field` and `wedge`, without letters.
+    fn sleeve(field: Rgb, wedge: Rgb) -> Sky {
+        Sky::sleeve(&Zones::of(None), [field, wedge, [0; 3]])
+    }
+
+    /// Letters as one white block of 100 x 200 px, as high above the baseline as it is tall.
+    fn block() -> Rgba {
+        picture(100, 200, |_, _| [255; 3])
+    }
+
+    #[test]
+    fn the_dots_under_a_letter_take_the_letters_tone() {
+        let (field, wedge, letters) = ([62; 3], [90; 3], [218; 3]);
+        let sky = Sky::sleeve(&Zones::of(Some((&block(), 200.0))), [field, wedge, letters]);
+        // Where the block lies on the sky: the sleeve fills the width and lies centred on it.
+        let scale = WIDTH as f32 / cover::SIDE;
+        let (left, base) = cover::INITIALS_AT;
+        let on = |x: f32, y: f32| (x * scale, y * scale - (WIDTH as f32 - PLANE) / 2.0);
+        let (near, low) = (on(left, base - 200.0), on(left + 100.0, base));
+        let mut seen = 0;
+        for dot in &sky.dots {
+            let inside = dot.x > near.0 + PITCH
+                && dot.x < low.0 - PITCH
+                && dot.y > near.1 + PITCH
+                && dot.y < low.1 - PITCH;
+            let outside = dot.x < near.0 - PITCH || dot.x > low.0 + PITCH;
+            if inside {
+                seen += 1;
+                assert_eq!((dot.radius, dot.tone), (R_MAX, 2), "{dot:?}");
+            } else if outside {
+                assert_ne!(dot.tone, 2, "{dot:?}");
+            }
+        }
+        assert!(seen > 10, "{seen}");
+        assert_eq!(
+            sky.inks,
+            [
+                inks::set(field, 0),
+                inks::set(wedge, 1),
+                inks::set(letters, 2)
+            ]
+        );
+        // The wedge keeps its large dots.
+        let right = at(&sky, 1800.0, 560.0);
+        assert_eq!((right.radius, right.tone), (R_MAX, 1));
+    }
+
+    #[test]
+    fn a_letter_s_clear_pixels_leave_the_field() {
+        let mut clear = block();
+        clear
+            .data
+            .iter_mut()
+            .skip(3)
+            .step_by(4)
+            .for_each(|a| *a = 0);
+        assert!(Zones::of(Some((&clear, 200.0))) == Zones::of(None));
+    }
+
+    #[test]
+    fn the_dots_grow_with_their_share() {
+        let sky = red();
+        let widest = |grow| {
+            let mut batch = Batch::default();
+            sky.draw(&mut batch, REST, &Swell::new(), grow, Side::Both);
+            batch.vertices().iter().map(|v| v.shape[0]).reduce(f32::max)
+        };
+        assert_eq!(widest(0.0), None);
+        assert_eq!(widest(0.5), Some(R_FILLED / 2.0));
+        assert_eq!(widest(1.0), Some(R_FILLED));
+    }
+
+    #[test]
+    fn a_side_s_dots_are_clear_on_the_other_one() {
+        let sky = red();
+        let [r, g, b] = sky.inks[at(&sky, 300.0, 300.0).tone];
+        let (seen, clear) = ([r, g, b, 255], [r, g, b, 0]);
+        for (side, inks) in [
+            (Side::Both, (seen, seen)),
+            (Side::Old, (seen, clear)),
+            (Side::New, (clear, seen)),
+        ] {
+            let mut batch = Batch::default();
+            sky.draw(&mut batch, REST, &Swell::new(), 1.0, side);
+            assert!(!batch.vertices().is_empty());
+            assert!(batch.vertices().iter().all(|v| (v.old, v.new) == inks));
+        }
+    }
+
     #[test]
     fn the_sleeve_has_small_dots_and_a_wedge_of_large_ones() {
         let (field, wedge) = ([62; 3], [90; 3]);
-        let sky = Sky::sleeve(field, wedge);
+        let sky = sleeve(field, wedge);
         let (left, right) = (at(&sky, 200.0, 560.0), at(&sky, 1800.0, 560.0));
         assert_eq!((left.radius, left.tone), (R_MIN, 0));
         assert_eq!((right.radius, right.tone), (R_MAX, 2));
@@ -479,7 +642,7 @@ mod tests {
         assert_eq!((row(900.0), row(1850.0)), (0, 2));
         // A coloured field stays filled.
         assert_eq!(
-            at(&Sky::sleeve([120, 40, 40], wedge), 200.0, 560.0).radius,
+            at(&sleeve([120, 40, 40], wedge), 200.0, 560.0).radius,
             R_FILLED
         );
     }
@@ -495,7 +658,7 @@ mod tests {
                 field
             }
         }));
-        let sleeve = Sky::sleeve(field, wedge);
+        let sleeve = sleeve(field, wedge);
         let pairs = drawn.dots.iter().zip(&sleeve.dots);
         let other = pairs.filter(|(a, b)| a.radius != b.radius).count();
         // Only dots on the edge itself may fall to the other side by the width of a sample.
@@ -520,7 +683,7 @@ mod tests {
     fn edge(sky: &Sky, swell: &Swell, layout: Layout, dot: Dot, off: f32) -> Option<[u8; 4]> {
         use crate::batch::tests::top;
         let mut batch = Batch::default();
-        sky.draw(&mut batch, layout, swell);
+        sky.draw(&mut batch, layout, swell, 1.0, Side::Both);
         top(&batch, (dot.x + layout.dx + off, dot.y + layout.dy))
     }
 
@@ -600,7 +763,7 @@ mod tests {
         let dot = at(&sky, 900.0, 300.0);
         let mut batch = Batch::default();
         let layout = Layout { dx: 11.0, dy: -7.0 };
-        sky.draw(&mut batch, layout, &Swell::new());
+        sky.draw(&mut batch, layout, &Swell::new(), 1.0, Side::Both);
         let [r, g, b] = sky.inks[dot.tone];
         let there = (dot.x + layout.dx, dot.y + layout.dy);
         assert_eq!(top(&batch, there), Some([r, g, b, 255]));
@@ -612,7 +775,7 @@ mod tests {
         // One disc a dot.
         assert_eq!(batch.vertices().len(), sky.dots.len() * 6);
         let mut rest = Batch::default();
-        sky.draw(&mut rest, REST, &Swell::new());
+        sky.draw(&mut rest, REST, &Swell::new(), 1.0, Side::Both);
         assert_ne!(rest.vertices()[0].pos, batch.vertices()[0].pos);
     }
 }
