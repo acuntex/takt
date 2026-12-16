@@ -48,6 +48,7 @@ mod shadow;
 mod shapes;
 mod stage;
 mod status;
+mod still;
 mod tempo;
 mod text;
 mod tilt;
@@ -57,7 +58,6 @@ mod volume_draw;
 mod wrap;
 
 use std::ffi::{c_void, CStr};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,7 @@ use frame_draw::{draw_intro, Art, Moment, Opening};
 use scene::{Scene, Stage};
 use screen::{Mode, Screen};
 use settings::{Act, Settings};
+use still::Still;
 use text::Fonts;
 
 const DAEMON: &str = "127.0.0.1:3927";
@@ -82,8 +83,6 @@ const DOCK_OUT_MS: f32 = 315.0;
 /// The Settings panel's rise, and its leaving at 0.7 times that.
 const SETTINGS_IN_MS: f32 = 500.0;
 const SETTINGS_OUT_MS: f32 = 350.0;
-/// How long a screenshot waits for the daemon's artwork before it takes what it has.
-const SHOT_WAIT: Duration = Duration::from_secs(3);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 /// `SDL_GLattr` red, green, blue and alpha sizes.
@@ -242,26 +241,23 @@ fn run() -> Result<(), String> {
     result
 }
 
-/// Draws until a quit event, or once into `TAKT_SHOT` when that names a file.
+/// Draws until a quit event, or once into a still when the switches ask for one (see `still`).
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
-    let shot = std::env::var_os("TAKT_SHOT").map(PathBuf::from);
+    let still = Still::from_env();
     let renderer = Renderer::new(gl)?;
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
     draw_intro(&renderer, &figure, (0.0, 1.0, &[]));
-    if let Some(path) = &shot {
-        // TAKT_SHOT_INTRO_MS shows the intro at that time on a fixed clock, without waiting.
-        if let Some(ms) = std::env::var("TAKT_SHOT_INTRO_MS")
-            .ok()
-            .and_then(|v| v.parse::<f32>().ok())
-        {
+    if let Some(still) = &still {
+        // A still of the intro shows it at that time on a fixed clock, without waiting.
+        if let Some(ms) = still.intro_ms {
             draw_intro(
                 &renderer,
                 &figure,
                 (intro::phase(ms), intro::dot_pop(ms), &intro::trail(ms)),
             );
-            return pixels::save_png(&renderer.read_frame(), path);
+            return pixels::save_png(&renderer.read_frame(), &still.path);
         }
     }
     // SAFETY: the window and its context are alive.
@@ -283,13 +279,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
-    let mut dock_amount = 0.0_f32;
     let mut dock_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut last_track = 0;
     let mut stage = Stage::default();
     // The intro plays on the first frame's picture; real screens wait for it. A screenshot or the
     // test pattern shows its own picture at once.
-    let played = shot.is_none() && !gradient;
+    let played = still.is_none() && !gradient;
     if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
         return Ok(());
     }
@@ -306,15 +301,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut frames = frames::Frames::new(Instant::now());
     let mut first = true;
     let began = Instant::now();
-    let shot_at: Option<u64> = std::env::var("TAKT_SHOT_AT_MS")
-        .ok()
-        .and_then(|v| v.parse().ok());
-    // A change in the fake daemon's cycle comes after a few seconds.
-    let shot_wait = if shot_at.is_some() {
-        Duration::from_secs(15)
-    } else {
-        Duration::ZERO
-    };
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
@@ -346,10 +332,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             screen.apply(event, started);
         }
         hint.tick(started, screen.answered(), &mut luna);
-        // TAKT_SHOT_RESTART=ready|failed makes a screenshot show the restart hint at once.
-        let shot_restart = shot
-            .as_ref()
-            .and_then(|_| std::env::var("TAKT_SHOT_RESTART").ok());
+        // A still of the restart hint shows it at once.
+        let shot_restart = still.as_ref().and_then(Still::restart);
         screen.set_restart(hint.visible() || shot_restart.is_some());
         screen.set_not_now(hint.waiting_line_changed());
         screen.tick(started);
@@ -617,131 +601,16 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         };
         idle.dance(started, reaction.loudness, pitch);
 
-        if let Some(path) = &shot {
-            // A screenshot waits for what the daemon has to say, but not forever; with
-            // TAKT_SHOT_AT_MS it waits for a track change and shows the frame that long into it.
-            let waited = began.elapsed();
-            let shot_min = Duration::from_millis(
-                std::env::var("TAKT_SHOT_MIN_MS")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
-            );
-            let at = match shot_at {
-                Some(ms) => stage
-                    .started()
-                    .filter(|_| stage.in_transition())
-                    // TAKT_SHOT_MIN_MS skips the changes before it (the first screen's own).
-                    .filter(|since| since.saturating_duration_since(began) >= shot_min)
-                    .map(|since| since + Duration::from_millis(ms)),
-                // TAKT_SHOT_MIN_MS keeps the shot back, e.g. until a lost link shows as offline.
-                None => (heard && !stage.in_transition() && waited >= shot_min).then_some(started),
-            };
-            let Some(at) = at
-                .or_else(|| (waited >= SHOT_WAIT.max(shot_wait).max(shot_min)).then_some(started))
-            else {
+        if let Some(still) = &still {
+            let change = stage.started().filter(|_| stage.in_transition());
+            let Some(at) = still.due(started, began, heard, change) else {
                 std::thread::sleep(FRAME);
                 continue;
             };
-            if let Ok(focus) = std::env::var("TAKT_DOCK") {
-                show_dock_for_shot(&mut dock, &focus, &playing, started);
-                dock_amount = 1.0;
-            }
-            // TAKT_POINTER=x,y puts the pointer there, as a hover would.
-            if let Some((x, y)) = std::env::var("TAKT_POINTER")
-                .ok()
-                .and_then(|v| v.split_once(',').map(|(x, y)| (x.to_owned(), y.to_owned())))
-                .and_then(|(x, y)| {
-                    Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
-                })
-                .filter(|_| track)
-            {
-                dock.pointer_moved(dock_draw::hit(x, y), &playing, started);
-                dock_amount = 1.0;
-            }
-            // TAKT_SHOT_AFTER_MS shows the animations that far in (the empty screens fade in).
-            let after = std::env::var("TAKT_SHOT_AFTER_MS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(0);
-            let at = at + Duration::from_millis(after);
-            // TAKT_SHOT_IDLE_S=n shows the screen n seconds without input (idle after 30 or 15).
-            if let Some(secs) = std::env::var("TAKT_SHOT_IDLE_S")
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok())
-            {
-                let began = at - Duration::from_secs_f32(secs);
-                idle = idle::Idle::new(began);
-                idle.update(at, idle::Kind::of(&view));
-                // A still frame has no history: the block drifts for those seconds in 20 ms steps.
-                let mut ms = 0.0;
-                while ms + 20.0 < secs * 1000.0 {
-                    ms += 20.0;
-                    idle.dance(began + Duration::from_secs_f32(ms / 1000.0), 0.0, 0.5);
-                }
-                idle.dance(at, 0.0, 0.5);
-            }
-            // TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done shows the panel with the PIN revealed or the
-            // focus on the delay stepper, the beat reaction or Done.
-            if let Ok(what) = std::env::var("TAKT_SETTINGS") {
-                settings.open(if what == "dim" {
-                    at - Duration::from_secs(70)
-                } else {
-                    at
-                });
-                if what == "dim" {
-                    settings.update(at - Duration::from_secs(2));
-                }
-                let mut press = |key| settings.key_at(key, at);
-                match what.as_str() {
-                    "reveal" => {
-                        press(event::Key::Ok);
-                    }
-                    "delay" => {
-                        press(event::Key::Down);
-                    }
-                    "name" => {
-                        press(event::Key::Down);
-                        press(event::Key::Ok);
-                        settings.type_text("s");
-                    }
-                    "longname" => {
-                        press(event::Key::Down);
-                        press(event::Key::Ok);
-                        settings.type_text(&"W".repeat(40));
-                    }
-                    "reaction" => {
-                        for _ in 0..3 {
-                            press(event::Key::Down);
-                        }
-                    }
-                    "about" => {
-                        for _ in 0..4 {
-                            press(event::Key::Down);
-                        }
-                        // The card has been up for a second.
-                        settings.key_at(event::Key::Ok, at - Duration::from_secs(1));
-                    }
-                    "done" => {
-                        for _ in 0..5 {
-                            press(event::Key::Down);
-                        }
-                    }
-                    _ => {}
-                }
-                if what == "reveal" {
-                    settings.pin_read("4821".to_owned());
-                }
-                dock.close();
-                dock_amount = 0.0;
-            }
-            let behind = if settings.is_open() { 1.0 } else { 0.0 };
-            // TAKT_SHOT_FLIGHT_MS=<ms> shows the intro's flight that long after the landing.
-            let flight_shot = std::env::var("TAKT_SHOT_FLIGHT_MS")
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok());
-            stage.hold_figure(flight_shot.is_some_and(|ms| ms < intro::FLIGHT_MS));
-            if let Some(ms) = flight_shot {
+            let (dock_amount, behind) =
+                still.pose(at, &view, &playing, &mut dock, &mut settings, &mut idle);
+            stage.hold_figure(still.flight_ms.is_some_and(|ms| ms < intro::FLIGHT_MS));
+            if let Some(ms) = still.flight_ms {
                 stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
             }
             let moment = Moment {
@@ -751,27 +620,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 stage: &stage,
                 idle: &idle,
                 reaction: &react::Reaction::REST,
-                opening: flight_shot.map_or(Opening::Done, |ms| Opening::Flight { ms, at: 0.0 }),
+                opening: still
+                    .flight_ms
+                    .map_or(Opening::Done, |ms| Opening::Flight { ms, at: 0.0 }),
                 beats_heard: false,
                 dock: (&dock, dock_amount),
                 settings: (&settings, behind),
-                hint: shot_restart.as_ref().map(|what| {
-                    let view = restart::View {
-                        focus: restart::Button::Reboot,
-                        held: None,
-                        pending: false,
-                        failed: what == "failed",
-                    };
-                    (view, 1.0)
-                }),
-                // TAKT_VOLUME=<0-100>|muted shows the chip.
-                volume: std::env::var("TAKT_VOLUME").ok().map(|what| {
-                    let shown = match what.parse::<u8>() {
-                        Ok(level) => (level.min(100), false),
-                        Err(_) => (30, what == "muted"),
-                    };
-                    (shown, 1.0)
-                }),
+                hint: shot_restart.map(|view| (view, 1.0)),
+                volume: still.volume().map(|shown| (shown, 1.0)),
             };
             // A still frame has no history: draw the hint, the dock and Settings once earlier, so
             // their focus and press tweens have run their course by the frame that is saved (the
@@ -796,7 +652,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 },
             )?;
             art.draw(&renderer, &fonts, &moment)?;
-            return pixels::save_png(&renderer.read_frame(), path);
+            return pixels::save_png(&renderer.read_frame(), &still.path);
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
         // reverses it from where it is.
@@ -805,7 +661,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         } else {
             dock_tween.set(started, 0.0, DOCK_OUT_MS, anim::Curve::CoverOut);
         }
-        dock_amount = dock_tween.value(started);
+        let dock_amount = dock_tween.value(started);
         if settings.is_open() {
             settings_tween.set(started, 1.0, SETTINGS_IN_MS, anim::Curve::Out);
         } else {
@@ -1021,24 +877,6 @@ fn act_on(act: Do, control: &mut Control, dock: &mut Dock, now: Instant) -> bool
         Do::OpenSettings => {}
     }
     false
-}
-
-/// Opens the dock with the focus on `focus` for a screenshot.
-fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Instant) {
-    // A stray pointer event at start may have raised it already: start from a hidden dock.
-    dock.close();
-    use event::Key;
-    dock.key(Key::Down, playing, now);
-    match focus {
-        "prev" => dock.key(Key::Left, playing, now),
-        "next" => dock.key(Key::Right, playing, now),
-        "settings" => {
-            dock.key(Key::Right, playing, now);
-            dock.key(Key::Right, playing, now)
-        }
-        "seek" => dock.key(Key::Up, playing, now),
-        _ => Do::Nothing,
-    };
 }
 
 #[cfg(test)]
