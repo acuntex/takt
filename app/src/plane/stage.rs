@@ -23,7 +23,7 @@ use super::{cover, floor, ridge, texts};
 use crate::art;
 use crate::bar::Place;
 use crate::batch::Batch;
-use crate::colours::{CREAM, DANGER};
+use crate::colours::DANGER;
 use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::layers::Layer;
@@ -35,9 +35,6 @@ use crate::scene::FigureTarget;
 use crate::screen::{Cover, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
-
-/// The brightness of the offline words' cream.
-const OFFLINE_WORDS: f32 = 0.8;
 
 /// What the worker makes pictures of: a track's words and its cover.
 #[derive(Clone)]
@@ -524,7 +521,7 @@ impl Stage {
         if renderer.layer(Layer::Texts) {
             let mark = texts::mark(view.mode);
             let at = texts::places(layout).knowledge;
-            let colour = line_colour(scene, self.settled, mark);
+            let colour = line_colour(scene, self.settled);
             draw_mark(&mut self.back, renderer, (at, colour, light.text), mark);
             let line = (self.knowledge.text(), self.settled, mark);
             draw_texts(
@@ -709,7 +706,7 @@ fn draw_texts(
         texts::KNOWLEDGE_SIZE,
         texts::tracking(),
         line,
-        line_colour(scene, settled, mark),
+        line_colour(scene, settled),
     )?;
     put(
         renderer,
@@ -792,13 +789,10 @@ fn sleeve_colours(scene: &Scene) -> [[u8; 3]; 2] {
     [cover::SLEEVE_Y, cover::WEDGE_Y].map(|y| set_luma(scene.floor_played, y))
 }
 
-/// The knowledge line's colour, `settled` of the way from fresh to rest; a lost link speaks in
-/// the brand's cream, as the reference draws it.
-fn line_colour(scene: &Scene, settled: f32, mark: Option<Mark>) -> [u8; 3] {
-    match mark {
-        Some(Mark::Offline) => scale(CREAM, OFFLINE_WORDS),
-        Some(Mark::Pause) | None => mix(scene.knowledge, scene.knowledge_rest, settled),
-    }
+/// The knowledge line's colour, `settled` of the way from fresh to rest, also for `PAUSED` and
+/// `OFFLINE`: the track's colours whenever there are some (the maintainer, 2026-12-16).
+fn line_colour(scene: &Scene, settled: f32) -> [u8; 3] {
+    mix(scene.knowledge, scene.knowledge_rest, settled)
 }
 
 /// Draws `label` with its baseline at `at`; where it ends on the right.
@@ -1138,24 +1132,8 @@ mod tests {
     #[test]
     fn the_knowledge_line_goes_from_fresh_to_rest() {
         let scene = crate::plane::colours::derive(None);
-        assert_eq!(line_colour(&scene, 0.0, None), scene.knowledge);
-        assert_eq!(line_colour(&scene, 1.0, None), scene.knowledge_rest);
-        let pause = Some(Mark::Pause);
-        assert_eq!(line_colour(&scene, 1.0, pause), scene.knowledge_rest);
-    }
-
-    #[test]
-    fn a_lost_link_speaks_in_the_brand_s_cream() {
-        let scene = crate::plane::colours::derive(None);
-        let offline = Some(Mark::Offline);
-        assert_eq!(
-            line_colour(&scene, 0.0, offline),
-            scale(CREAM, OFFLINE_WORDS)
-        );
-        assert_eq!(
-            line_colour(&scene, 1.0, offline),
-            scale(CREAM, OFFLINE_WORDS)
-        );
+        assert_eq!(line_colour(&scene, 0.0), scene.knowledge);
+        assert_eq!(line_colour(&scene, 1.0), scene.knowledge_rest);
     }
 
     /// A cover with a bright and a dark half, in colour.
