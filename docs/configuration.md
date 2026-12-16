@@ -62,6 +62,11 @@ daemon-side groundwork.
 | `POST /api/transport`     | `play`, `pause`, `next`, `prev`, `seek` (`position_ms`), `seek_relative` (`offset_ms`); PIN required                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `POST /api/config`        | `server`, `player_name`, `output_delay_ms`, `beat_reaction` (`off`, `subtle`, `lively`; others get 400, applied live); PIN required                                                                                                                                                                                                                                                                                                                                                                                     |
 
+Each onset in `viz` has a `band`. `low` onsets come from a detector on the low band alone (below 150
+Hz), `mid` and `high` ones from the flux of all bands. Each kind comes at most four times a second,
+so up to eight onsets a second in all, and a `low` onset can share its time with a `mid` or `high`
+one.
+
 `GET /api/artwork` derives `Content-Type` from the image it holds (`image/jpeg` for the advertised
 channel, `image/png` if a future configuration asks for it) and answers with
 `Cache-Control: no-store` and `ETag: "<artwork_revision>"`.
