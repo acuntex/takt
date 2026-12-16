@@ -1,7 +1,9 @@
 //! Live onsets from the PCM the daemon already decodes: positive spectral flux over a 1024-point
 //! FFT (hop 512, 48 kHz mono), an adaptive threshold (median of the last 0.5 s times 1.5 plus a
-//! floor), peak picking and a refractory period, so at most four a second. Pure: it takes samples
-//! and reports where in the stream each onset is; the caller dates it.
+//! floor), peak picking and a refractory period. Mid and high onsets come from the flux of all bands,
+//! low onsets from the low band's own flux with a threshold of its own; each kind is held to four a
+//! second, so at most eight in all. Pure: it takes samples and reports where in the stream each onset
+//! is; the caller dates it.
 
 // The tempo of the music, from the flux this detector computes: a module of its own file, declared
 // here so that every crate that includes this file gets it too.
@@ -24,8 +26,14 @@ const RATIO: f32 = 1.5;
 /// Keeps a silent or steady stream from firing on rounding noise (magnitudes of a Hann-windowed
 /// FFT of samples in -1..1).
 const FLOOR: f32 = 2.0;
-/// No second onset within this many samples (250 ms): at most four a second.
+/// No second onset of the same picker within this many samples (250 ms): at most four a second.
 const REFRACTORY: u64 = 12_000;
+/// The low band's own picker: its threshold is this many times the median of its flux plus
+/// `LOW_FLOOR`. Its 3 bins below `LOW_HZ` make a flux about a tenth of the mid band's, so it needs a
+/// scale of its own; both values were chosen on recordings against kicks from a low-pass of the
+/// audio (issue #342).
+const LOW_RATIO: f32 = 8.0;
+const LOW_FLOOR: f32 = 16.0;
 /// The band edges.
 const LOW_HZ: f32 = 150.0;
 const HIGH_HZ: f32 = 4_000.0;
@@ -38,7 +46,8 @@ pub enum Band {
 }
 
 /// One onset: where it is in the stream (the sample at the centre of the window that peaked),
-/// how strong (0 to 1) and in which band most of the flux was.
+/// how strong (0 to 1) and its band: low from the low band's own picker, else mid or high, whichever
+/// had more of the flux. A low and a mid or high onset can stand at the same sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Onset {
     pub at: u64,
@@ -54,6 +63,7 @@ pub struct Detector {
     /// The last flux values, newest last: `(centre sample, total, [low, mid, high])`.
     fluxes: Vec<(u64, f32, [f32; 3])>,
     last_fired: Option<u64>,
+    last_low: Option<u64>,
     refractory: u64,
     /// The flux of the hops the last `push` completed: `(centre sample, sum over the bands)`.
     pub last_flux: Vec<(u64, f32, f32)>,
@@ -86,6 +96,7 @@ impl Detector {
             previous: None,
             fluxes: Vec::new(),
             last_fired: None,
+            last_low: None,
             refractory: REFRACTORY,
             last_flux: Vec::new(),
             window: (0..WINDOW)
@@ -123,9 +134,8 @@ impl Detector {
             if self.fluxes.len() > HISTORY + 3 {
                 self.fluxes.remove(0);
             }
-            if let Some(onset) = self.pick() {
-                found.push(onset);
-            }
+            found.extend(self.pick_low());
+            found.extend(self.pick());
             self.pending.drain(..HOP);
             self.base += HOP as u64;
         }
@@ -184,8 +194,42 @@ impl Detector {
         out
     }
 
-    /// Looks at the window before the newest: an onset if it is a peak above the threshold and
-    /// the refractory period has passed.
+    /// The low band's own onset, in the window before the newest: a peak of the low band's flux
+    /// above its own threshold, with its own refractory period. The kick has too few bins below
+    /// `LOW_HZ` to stand out in the total flux.
+    fn pick_low(&mut self) -> Option<Onset> {
+        let n = self.fluxes.len();
+        if n < MIN_HISTORY {
+            return None;
+        }
+        let (centre, _, bands) = self.fluxes[n - 2];
+        let low = bands[0];
+        if low <= self.fluxes[n - 3].2[0] || low <= self.fluxes[n - 1].2[0] {
+            return None;
+        }
+        let mut history: Vec<f32> = self.fluxes[..n - 2].iter().map(|f| f.2[0]).collect();
+        history.sort_by(|a, b| a.total_cmp(b));
+        let median = history.get(history.len() / 2).copied().unwrap_or(0.0);
+        let threshold = median * LOW_RATIO + LOW_FLOOR;
+        if low <= threshold {
+            return None;
+        }
+        if self
+            .last_low
+            .is_some_and(|last| centre < last + self.refractory)
+        {
+            return None;
+        }
+        self.last_low = Some(centre);
+        Some(Onset {
+            at: centre,
+            strength: ((low - threshold) / threshold).clamp(0.0, 1.0),
+            band: Band::Low,
+        })
+    }
+
+    /// Looks at the window before the newest: a mid or high onset if the total flux peaks above
+    /// the threshold, the refractory period has passed and the low band does not carry most of it.
     fn pick(&mut self) -> Option<Onset> {
         let n = self.fluxes.len();
         // Until the history holds some real flux the threshold means nothing: a stream or seek
@@ -210,10 +254,12 @@ impl Detector {
         {
             return None;
         }
+        // Mostly low: the low band's own picker speaks for it, and it holds nothing back.
+        if bands[0] >= bands[1] && bands[0] >= bands[2] {
+            return None;
+        }
         self.last_fired = Some(centre);
-        let band = if bands[0] >= bands[1] && bands[0] >= bands[2] {
-            Band::Low
-        } else if bands[1] >= bands[2] {
+        let band = if bands[1] >= bands[2] {
             Band::Mid
         } else {
             Band::High
@@ -507,11 +553,13 @@ mod tests {
 
     #[test]
     fn a_steady_sine_gives_none_after_its_start() {
-        let sine: Vec<f32> = (0..RATE * 4)
-            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / RATE as f32).sin())
-            .collect();
-        let late: Vec<_> = run(&sine).into_iter().filter(|o| o.at > 4_000).collect();
-        assert!(late.is_empty(), "{late:?}");
+        for hz in [440.0, 60.0] {
+            let sine: Vec<f32> = (0..RATE * 4)
+                .map(|i| 0.5 * (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin())
+                .collect();
+            let late: Vec<_> = run(&sine).into_iter().filter(|o| o.at > 4_000).collect();
+            assert!(late.is_empty(), "{hz} Hz: {late:?}");
+        }
     }
 
     #[test]
@@ -542,28 +590,103 @@ mod tests {
         assert!(!found.is_empty());
     }
 
+    /// A tone of amplitude 0.8 falling linearly to 0 over `len` samples.
+    fn decaying(hz: f32, len: usize) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                let env = 1.0 - i as f32 / len as f32;
+                0.8 * env * (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin()
+            })
+            .collect()
+    }
+
+    /// Adds `sound` into `out` from sample `at` on.
+    fn mix(out: &mut [f32], at: usize, sound: &[f32]) {
+        for (i, v) in sound.iter().enumerate() {
+            out[at + i] += v;
+        }
+    }
+
+    fn kick() -> Vec<f32> {
+        decaying(60.0, 4_000)
+    }
+
+    fn hat() -> Vec<f32> {
+        decaying(8_000.0, 1_500)
+    }
+
+    /// The onsets of `band` within one hop (plus a click's length) of sample `at`.
+    fn near(found: &[Onset], band: Band, at: usize) -> usize {
+        found
+            .iter()
+            .filter(|o| o.band == band && (o.at as i64 - at as i64).abs() <= HOP as i64 + 64)
+            .count()
+    }
+
     #[test]
-    fn a_kick_is_low_and_a_hat_is_high() {
-        let tone = |hz: f32, len: usize| -> Vec<f32> {
-            (0..len)
-                .map(|i| {
-                    let env = 1.0 - i as f32 / len as f32;
-                    0.8 * env * (2.0 * std::f32::consts::PI * hz * i as f32 / RATE as f32).sin()
-                })
-                .collect()
-        };
-        let mut kick = vec![0.0f32; RATE * 2];
-        for (i, v) in tone(60.0, 4_000).into_iter().enumerate() {
-            kick[RATE / 2 + i] = v;
-        }
-        let found = run(&kick);
-        assert_eq!(found.first().map(|o| o.band), Some(Band::Low), "{found:?}");
-        let mut hat = vec![0.0f32; RATE * 2];
-        for (i, v) in tone(8_000.0, 1_500).into_iter().enumerate() {
-            hat[RATE / 2 + i] = v;
-        }
-        let found = run(&hat);
+    fn a_kick_alone_is_one_low_onset() {
+        let mut audio = vec![0.0f32; RATE * 2];
+        mix(&mut audio, RATE / 2, &kick());
+        let found = run(&audio);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].band, Band::Low);
+    }
+
+    #[test]
+    fn a_kick_under_a_hat_is_still_low() {
+        let mut audio = vec![0.0f32; RATE * 2];
+        mix(&mut audio, RATE / 2, &kick());
+        mix(&mut audio, RATE / 2, &hat());
+        let found = run(&audio);
+        assert_eq!(near(&found, Band::Low, RATE / 2), 1, "{found:?}");
+        assert_eq!(near(&found, Band::High, RATE / 2), 1, "{found:?}");
+    }
+
+    #[test]
+    fn a_hat_100_ms_after_a_kick_is_still_reported() {
+        let mut audio = vec![0.0f32; RATE * 2];
+        mix(&mut audio, RATE / 2, &kick());
+        mix(&mut audio, RATE / 2 + 4_800, &hat());
+        let found = run(&audio);
+        assert_eq!(near(&found, Band::High, RATE / 2 + 4_800), 1, "{found:?}");
+    }
+
+    #[test]
+    fn a_hat_or_a_click_alone_gives_no_low_onset() {
+        let mut audio = vec![0.0f32; RATE * 2];
+        mix(&mut audio, RATE / 2, &hat());
+        let found = run(&audio);
         assert_eq!(found.first().map(|o| o.band), Some(Band::High), "{found:?}");
+        let at: Vec<usize> = (0..8).map(|k| RATE / 2 + k * RATE / 2).collect();
+        let found = run(&clicks(RATE * 6, &at, 0.8));
+        assert!(found.iter().all(|o| o.band != Band::Low), "{found:?}");
+    }
+
+    #[test]
+    fn low_onsets_and_the_others_each_keep_250_ms_apart() {
+        // A kick and a hat every 50 ms for 3 s.
+        let mut audio = vec![0.0f32; RATE * 4];
+        for k in 0..60 {
+            mix(&mut audio, RATE / 2 + k * 2_400, &decaying(60.0, 2_000));
+            mix(&mut audio, RATE / 2 + k * 2_400, &decaying(8_000.0, 500));
+        }
+        let found = run(&audio);
+        let low: Vec<u64> = found
+            .iter()
+            .filter(|o| o.band == Band::Low)
+            .map(|o| o.at)
+            .collect();
+        let rest: Vec<u64> = found
+            .iter()
+            .filter(|o| o.band != Band::Low)
+            .map(|o| o.at)
+            .collect();
+        assert!(!low.is_empty() && !rest.is_empty(), "{found:?}");
+        for list in [low, rest] {
+            for pair in list.windows(2) {
+                assert!(pair[1] - pair[0] >= REFRACTORY, "{pair:?}");
+            }
+        }
     }
 
     #[test]
@@ -709,17 +832,84 @@ mod tests {
     }
 
     #[test]
-    fn the_band_is_the_one_with_most_of_the_flux() {
+    fn the_total_picker_reports_mid_or_high_and_leaves_low_to_its_own() {
         let at = |bands: [f32; 3]| {
             let mut detector = with_fluxes(&after_quiet(10, &[100.0, 1.0]));
             detector.fluxes[10].2 = bands;
-            detector.pick().unwrap().band
+            detector.pick().map(|o| o.band)
         };
-        assert_eq!(at([10.0, 5.0, 1.0]), Band::Low);
-        assert_eq!(at([5.0, 10.0, 1.0]), Band::Mid);
-        assert_eq!(at([1.0, 5.0, 10.0]), Band::High);
-        assert_eq!(at([5.0, 1.0, 10.0]), Band::High);
-        assert_eq!(at([5.0, 5.0, 5.0]), Band::Low, "a tie goes to the lowest");
+        assert_eq!(at([10.0, 5.0, 1.0]), None);
+        assert_eq!(at([5.0, 5.0, 5.0]), None, "a tie goes to the low picker");
+        assert_eq!(at([5.0, 10.0, 1.0]), Some(Band::Mid));
+        assert_eq!(at([1.0, 5.0, 10.0]), Some(Band::High));
+        assert_eq!(at([5.0, 1.0, 10.0]), Some(Band::High));
+        assert_eq!(
+            at([1.0, 5.0, 5.0]),
+            Some(Band::Mid),
+            "a tie goes to the lower"
+        );
+    }
+
+    #[test]
+    fn a_dropped_low_onset_does_not_hold_back_the_next() {
+        let mut detector = with_fluxes(&after_quiet(10, &[100.0, 1.0]));
+        detector.fluxes[10].2 = [100.0, 0.0, 0.0];
+        assert!(detector.pick().is_none());
+        assert_eq!(detector.last_fired, None);
+    }
+
+    /// A detector whose last windows have `lows` in the low band and nothing elsewhere.
+    fn with_lows(lows: &[f32]) -> Detector {
+        let mut detector = Detector::new();
+        detector.fluxes = lows
+            .iter()
+            .enumerate()
+            .map(|(i, low)| (100_000 + 512 * i as u64, *low, [*low, 0.0, 0.0]))
+            .collect();
+        detector
+    }
+
+    #[test]
+    fn the_low_threshold_is_its_own_median_times_8_plus_16() {
+        // Ten windows of 1.0: the threshold is 24.
+        let strength = |peak: f32| with_lows(&after_quiet(10, &[peak, 1.0])).pick_low();
+        assert!(strength(24.0).is_none());
+        let onset = strength(36.0).expect("36 is over 24");
+        assert_eq!((onset.at, onset.band), (100_000 + 512 * 10, Band::Low));
+        assert!((onset.strength - 0.5).abs() < 1e-4, "{}", onset.strength);
+        assert_eq!(strength(48.0).unwrap().strength, 1.0);
+    }
+
+    #[test]
+    fn the_low_picker_needs_some_history_and_a_peak() {
+        let low = |lows: &[f32]| with_lows(lows).pick_low().is_some();
+        assert!(!low(&after_quiet(6, &[1.0, 100.0, 1.0])));
+        assert!(low(&after_quiet(7, &[1.0, 100.0, 1.0])));
+        assert!(
+            !low(&after_quiet(7, &[1.0, 100.0, 100.0])),
+            "not above the next"
+        );
+        assert!(
+            !low(&after_quiet(7, &[100.0, 100.0, 1.0])),
+            "not above the one before"
+        );
+    }
+
+    #[test]
+    fn the_low_refractory_period_is_its_own() {
+        let centre = 100_000 + 512 * 10;
+        let mut detector = with_lows(&after_quiet(10, &[100.0, 1.0]));
+        detector.last_fired = Some(centre - 1);
+        assert!(
+            detector.pick_low().is_some(),
+            "the other picker's period does not count"
+        );
+        let mut inside = with_lows(&after_quiet(10, &[100.0, 1.0]));
+        inside.last_low = Some(centre - REFRACTORY + 1);
+        assert!(inside.pick_low().is_none());
+        let mut over = with_lows(&after_quiet(10, &[100.0, 1.0]));
+        over.last_low = Some(centre - REFRACTORY);
+        assert!(over.pick_low().is_some());
     }
 
     #[test]
