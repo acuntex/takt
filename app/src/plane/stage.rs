@@ -1600,6 +1600,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_swapped_in_place_brings_its_own_dots() {
+        let mut v = view(Mode::Playing);
+        v.cover = Cover::Sleeve;
+        let (mut stage, now) = standing(&v);
+        let now = run(&mut stage, &v, now, 2_000);
+        assert!(matches!(stage.shown.dots, Some(Dots::Sleeve(..))));
+        // The late artwork, in the same colours: no circle runs that keeps the change going.
+        v.cover = cover_image();
+        v.cover_id += 2;
+        let now = run(&mut stage, &v, now, 40);
+        assert!(stage.change.shows(&Target::of(&v)), "the cover is swapped");
+        assert!(matches!(stage.shown.dots, Some(Dots::Sleeve(..))));
+        run(&mut stage, &v, now, 3_000);
+        assert!(matches!(stage.shown.dots, Some(Dots::Cover(_))));
+        assert!(stage.next.is_none() && stage.wants(&v).is_none());
+    }
+
+    #[test]
     fn the_cover_and_the_title_sink_below_the_floor_and_come_back() {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();

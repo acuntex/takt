@@ -354,6 +354,7 @@ impl Change {
         self.cover == Stand::Up
             && self.title == Stand::Up
             && self.dots >= 1.0
+            && self.dots_of == self.art
             && self.texts == Texts::Shown
             && self.coming.is_none()
     }
