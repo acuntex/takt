@@ -318,6 +318,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_smaller_share_makes_a_shallower_trough() {
+        let (age, s) = (0.5, 0.8);
+        let half = Wave {
+            share: 0.5,
+            ..wave(age, s)
+        };
+        let life = 1.0 - (age / LIFE).powi(2);
+        let trough = at(&half, SPEED * age - RING - 1.0);
+        assert!((trough.scale - (1.0 - TROUGH * s * life * 0.5)).abs() < 1e-4);
+    }
+
+    #[test]
     fn a_wave_fades_over_its_life() {
         let grow = |age: f32| at(&wave(age, 1.0), SPEED * age - 1.0).grow;
         assert!(grow(0.1) > grow(0.5) && grow(0.5) > grow(0.9) && grow(0.9) > 0.0);
@@ -364,6 +376,10 @@ pub(crate) mod tests {
         // The same onset in the next frame is no new one.
         swell.step(0.3, Some(&low(Source::Onsets, 0.3, 1.0)), None, 1.0);
         assert_eq!(swell.waves.len(), 1);
+        // A softer onset sends a weaker wave.
+        let mut soft = Swell::new();
+        soft.step(0.0, Some(&low(Source::Onsets, 0.0, 0.5)), None, 1.0);
+        assert_eq!(soft.waves[0].strength, ONSET_SHARE * 0.5);
     }
 
     #[test]
@@ -490,6 +506,15 @@ pub(crate) mod tests {
             1.0,
         );
         assert!((swell.inhale() - INHALE * 0.5).abs() < 1e-5);
+        // Subtle draws in half as far.
+        let mut subtle = Swell::new();
+        subtle.step(
+            0.0,
+            Some(&beat(1, interval, 0.4, Some((0.0, 1.0)))),
+            None,
+            0.5,
+        );
+        assert!((subtle.inhale() - INHALE * 0.5).abs() < 1e-5);
         // Every dot is smaller by it.
         let (r, _) = swell.dot((100.0, 100.0), 10.0);
         assert!((r - 10.0 * (1.0 - swell.inhale())).abs() < 1e-5);

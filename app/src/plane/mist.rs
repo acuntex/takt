@@ -179,12 +179,27 @@ mod tests {
         assert!(height(top) > height(top - 0.03) && height(top) > height(top + 0.03));
         // x keeps its side and grows evenly.
         let x = |age| place(puff, age).0;
-        assert!(x(0.1) > 0.0 && (x(0.2) - 2.0 * x(0.1)).abs() < 1e-3);
+        assert!((x(0.1) - 0.5_f32.sin() * 300.0 * 0.1).abs() < 1e-3);
+        assert!((x(0.2) - 2.0 * x(0.1)).abs() < 1e-3);
         let left = Puff {
             angle: -0.5,
             ..puff
         };
         assert!(place(left, 0.1).0 < 0.0);
+    }
+
+    #[test]
+    fn the_numbers_are_marsaglia_s_xorshift64() {
+        // Marsaglia's xorshift64 with the shifts 13, 7, 17 from the seed of his paper.
+        let mut seeded = Seeded(88_172_645_463_325_292);
+        for state in [
+            0x7969_097f_ef8b_1f98_u64,
+            0xaa39_5ba6_4e2e_efa7,
+            0x92c1_a0bc_238d_bbb8,
+        ] {
+            seeded.between(0.0, 1.0);
+            assert_eq!(seeded.0, state);
+        }
     }
 
     #[test]
@@ -270,6 +285,19 @@ mod tests {
         let early = mist(burst(1, 1.0, false), 0.05, 1.0).discs(REST).count();
         let late = mist(burst(1, 1.0, false), 0.33, 1.0).discs(REST).count();
         assert!(late < early);
+    }
+
+    #[test]
+    fn each_disc_sits_where_its_puff_flew() {
+        let (b, age) = (burst(3, 1.0, false), 0.1);
+        let discs: Vec<_> = mist(b, age, 1.0).discs(REST).map(|d| d.0).collect();
+        let flown: Vec<_> = puffs(&b)
+            .map(|puff| place(puff, age))
+            .filter(|&(_, height)| height > LOW)
+            .map(|(dx, height)| (REST.x(b.x) + dx, REST.plane() - height))
+            .collect();
+        assert!(flown.iter().any(|c| c.0 != REST.x(b.x)), "{flown:?}");
+        assert_eq!(discs, flown);
     }
 
     #[test]
