@@ -40,25 +40,6 @@ const GL_LINK_STATUS: u32 = 0x8B82;
 
 const VERTEX: &CStr = c"attribute vec2 position; attribute vec2 uv; varying vec2 v;
 void main() { v = uv; gl_Position = vec4(position, 0.0, 1.0); }";
-/// The room's vertex shader: the spectrum's weights depend on the row only, and are linear between
-/// the bands' rows, so they are worked out at the strips' corners and interpolated.
-const ROOM_VERTEX: &CStr =
-    c"attribute vec2 position; attribute vec2 uv; varying vec2 v; varying vec2 bw; varying float vig;
-uniform float bands[16];
-void main() {
-  v = uv;
-  vec2 d = vec2((uv.x - 0.4) / 0.8, (uv.y - 0.45) / 0.75);
-  vig = 0.7 * exp2(1.8 * log2(max(length(d), 0.0001)));
-  float row = clamp((1.0 - uv.y) * 16.0 - 0.5, 0.0, 15.0);
-  vec2 acc = vec2(0.0);
-  for (int i = 0; i < 16; i++) {
-    float w = max(0.0, 1.0 - abs(row - float(i))) * bands[i];
-    float along = float(i) / 15.0;
-    acc += vec2(w * (1.0 - along), w * along);
-  }
-  bw = acc;
-  gl_Position = vec4(position, 0.0, 1.0);
-}";
 /// The share of the new colour at this pixel, by the track change's circle (`batch::Circle`): the
 /// head of every program that takes a scene colour, so that all of them cut at the same pixel.
 /// `circle` is its centre in screen pixels from the top left and its radius; radius 0 is no
@@ -114,43 +95,28 @@ void main() {
 }\0"
 ));
 
-/// The room's field in one pass at a fraction of the frame (`field::Size`): the picture, the tint,
-/// the vignette and the dim, then the floor under the darkest colour (`dither::floor`, gone as the
-/// dim reaches black), then a fixed noise of `dither` levels from the noise texture (triangular,
-/// from two of its independent channels, so that its power does not pulse with the level), one
-/// texel of noise to one texel of the field, so that no gradient steps in whole levels. The noise
-/// is a function of the texel only: it never moves, so nothing shimmers. `shade` is the vignette
-/// strength, the dim and the alpha of the pass. The vignette is `art::vignette_alpha`.
+/// The room's field in one pass at a fraction of the frame (`field::Size`): the picture and the
+/// dim, then the floor under the darkest colour (`dither::floor`, gone as the dim reaches black),
+/// then a fixed noise of `dither` levels from the noise texture (triangular, from two of its
+/// independent channels, so that its power does not pulse with the level), one texel of noise to
+/// one texel of the field, so that no gradient steps in whole levels. The noise is a function of
+/// the texel only: it never moves, so nothing shimmers.
 const ROOM: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-varying vec2 v; varying vec2 bw; varying float vig;
-uniform sampler2D image; uniform sampler2D noise; uniform vec4 mixc; uniform vec3 shade;
-uniform vec4 box; uniform float depth;
-uniform vec4 glow; uniform vec3 glow_c; uniform vec4 light; uniform vec3 light_c; uniform float lift;
-uniform vec3 band_hi; uniform float band_k; uniform float dither;
+varying vec2 v;
+uniform sampler2D image; uniform sampler2D noise; uniform float dim; uniform float dither;
 void main() {
-  vec3 c = mix(texture2D(image, v).rgb, mixc.rgb, mixc.a);
-  c *= (1.0 - vig * shade.x) * (1.0 - shade.y);
-  vec2 px = v * vec2(1920.0, 1080.0);
-  if (glow.w + light.w > 0.0) {
-    float g = glow.w * clamp(1.0 - length(px - glow.xy) / max(glow.z, 1.0), 0.0, 1.0);
-    float l = light.w * clamp(1.0 - length(px - light.xy) / max(light.z, 1.0), 0.0, 1.0);
-    c = 1.0 - (1.0 - c) * (1.0 - glow_c * g) * (1.0 - light_c * l);
-  }
-  c *= 1.0 + lift;
-  c = c * (1.0 - (bw.x + bw.y) * band_k) + (glow_c * bw.x + band_hi * bw.y) * band_k;
-  vec2 s = (v - box.xy) / box.zw;
-  vec2 e = smoothstep(0.0, 0.25, min(s, 1.0 - s));
-  c *= 1.0 - depth * e.x * e.y;
+  vec3 c = texture2D(image, v).rgb;
+  c *= 1.0 - dim;
   float m = max(c.r, max(c.g, c.b)) * 255.0;
   float g = m <= 12.0 ? 16.0 : (m < 20.0 ? m + (20.0 - m) * (20.0 - m) / 16.0 : m);
   vec3 lifted = m > 0.001 ? c * (g / m) : vec3(16.0 / 255.0);
-  c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, shade.y));
+  c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, dim));
   vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
-  gl_FragColor = vec4(c + (n.r + n.g - 1.0) * dither / 255.0, shade.z);
+  gl_FragColor = vec4(c + (n.r + n.g - 1.0) * dither / 255.0, 1.0);
 }";
 
 /// Flat shapes of a `Batch` (see `batch`), in screen pixels: moved by the block (`move` is its
@@ -246,30 +212,6 @@ pub fn vertices(r: Rect) -> [f32; 16] {
     corners
 }
 
-/// The room is drawn as this many rows of strips: the bands' rows lie on every second edge.
-const ROWS: usize = 32;
-/// ... each cut into this many columns.
-const COLUMNS: usize = 24;
-/// The corners of one row's strip: a pair (this edge, the next) per column edge.
-const ROW_VERTICES: usize = (COLUMNS + 1) * 2;
-
-/// `vertices` as a mesh of `ROWS` triangle strips of `ROW_VERTICES` corners each, one after the
-/// other. The spectrum and the vignette are worked out at the corners and interpolated.
-fn mesh(r: Rect) -> Vec<f32> {
-    let [x0, y0, _, _, x1, _, _, _, _, y1, _, _, _, _, _, _] = vertices(r);
-    let mut out = Vec::with_capacity(ROWS * ROW_VERTICES * 4);
-    for row in 0..ROWS {
-        for column in 0..=COLUMNS {
-            let u = column as f32 / COLUMNS as f32;
-            for edge in [row, row + 1] {
-                let v = edge as f32 / ROWS as f32;
-                out.extend_from_slice(&[x0 + (x1 - x0) * u, y0 + (y1 - y0) * v, u, v]);
-            }
-        }
-    }
-    out
-}
-
 static TEXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A texture on the GPU, deleted when dropped. It must not outlive the GL context.
@@ -320,21 +262,10 @@ fn between_pixels(rect: Rect) -> bool {
 /// How the room is composed; see [`ROOM`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RoomLook {
-    /// This colour is mixed over the picture by `tint_amount`.
-    pub tint: [f32; 3],
-    pub tint_amount: f32,
-    /// 0 or 1: whether the vignette darkens.
-    pub vignette: f32,
     /// A black dim over the whole room, 0 to 1.
     pub dim: f32,
     /// The alpha of the whole pass.
     pub alpha: f32,
-    /// How much of the cover's shadow lies on the room, 0 to 1 (see `shadow`).
-    pub shadow: f32,
-    /// Where the shadow's box lies in uv (left, top, width, height), see `shadow::placed`.
-    pub shadow_box: [f32; 4],
-    /// The glow, the light and the lift of the music (see `stage`).
-    pub lights: crate::stage::Lights,
 }
 
 pub struct Renderer {
@@ -383,21 +314,10 @@ impl Renderer {
                 fade: (gl.glGetUniformLocation)(shape_program, c"fade".as_ptr()),
                 circle: (gl.glGetUniformLocation)(shape_program, c"circle".as_ptr()),
             };
-            let room_program = link_with(&gl, ROOM_VERTEX, ROOM, &ATTRIBUTES)?;
+            let room_program = link(&gl, ROOM)?;
             let room = RoomProgram {
                 id: room_program,
-                mixc: (gl.glGetUniformLocation)(room_program, c"mixc".as_ptr()),
-                shade: (gl.glGetUniformLocation)(room_program, c"shade".as_ptr()),
-                shadow_box: (gl.glGetUniformLocation)(room_program, c"box".as_ptr()),
-                depth: (gl.glGetUniformLocation)(room_program, c"depth".as_ptr()),
-                glow: (gl.glGetUniformLocation)(room_program, c"glow".as_ptr()),
-                glow_colour: (gl.glGetUniformLocation)(room_program, c"glow_c".as_ptr()),
-                light: (gl.glGetUniformLocation)(room_program, c"light".as_ptr()),
-                light_colour: (gl.glGetUniformLocation)(room_program, c"light_c".as_ptr()),
-                lift: (gl.glGetUniformLocation)(room_program, c"lift".as_ptr()),
-                bands: (gl.glGetUniformLocation)(room_program, c"bands".as_ptr()),
-                band_high: (gl.glGetUniformLocation)(room_program, c"band_hi".as_ptr()),
-                band_alpha: (gl.glGetUniformLocation)(room_program, c"band_k".as_ptr()),
+                dim: (gl.glGetUniformLocation)(room_program, c"dim".as_ptr()),
                 dither: (gl.glGetUniformLocation)(room_program, c"dither".as_ptr()),
             };
             let compose_program = link(&gl, COMPOSE)?;
@@ -710,14 +630,13 @@ impl Renderer {
     /// Draws the room's field into its texture: `look` is the key's, whole and opaque, with the
     /// veil in its dim already.
     fn work_out_field(&self, texture: &Texture, look: RoomLook) {
-        let corners = mesh(Rect {
+        let corners = vertices(Rect {
             x: 0.0,
             y: 0.0,
             w: WIDTH as f32,
             h: HEIGHT as f32,
         });
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
-        let [r, g, b] = look.tint;
         // SAFETY: `corners` lives until glDrawArrays has read it; the frame buffer, the viewport
         // and the other program are put back.
         unsafe {
@@ -730,41 +649,13 @@ impl Renderer {
             );
             (self.gl.glUseProgram)(self.room.id);
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
-            (self.gl.glUniform4f)(self.room.mixc, r, g, b, look.tint_amount);
-            (self.gl.glUniform3f)(self.room.shade, look.vignette, look.dim, look.alpha);
-            let [bx, by, bw, bh] = look.shadow_box;
-            (self.gl.glUniform4f)(self.room.shadow_box, bx, by, bw, bh);
-            (self.gl.glUniform1f)(self.room.depth, crate::shadow::DEPTH * look.shadow);
-            let lights = look.lights;
-            let [gx, gy, gz, gw] = lights.glow;
-            (self.gl.glUniform4f)(self.room.glow, gx, gy, gz, gw);
-            let [r, g, b] = lights.glow_colour;
-            (self.gl.glUniform3f)(self.room.glow_colour, r, g, b);
-            let [lx, ly, lz, lw] = lights.light;
-            (self.gl.glUniform4f)(self.room.light, lx, ly, lz, lw);
-            let [r, g, b] = lights.light_colour;
-            (self.gl.glUniform3f)(self.room.light_colour, r, g, b);
-            (self.gl.glUniform1f)(self.room.lift, lights.lift);
-            (self.gl.glUniform1fv)(
-                self.room.bands,
-                lights.bands.len() as c_int,
-                lights.bands.as_ptr(),
-            );
-            let [r, g, b] = lights.bands_high;
-            (self.gl.glUniform3f)(self.room.band_high, r, g, b);
-            (self.gl.glUniform1f)(self.room.band_alpha, lights.bands_alpha);
+            (self.gl.glUniform1f)(self.room.dim, look.dim);
             (self.gl.glUniform1f)(self.room.dither, self.dither.field_levels());
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
             (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
-            for row in 0..ROWS {
-                (self.gl.glDrawArrays)(
-                    GL_TRIANGLE_STRIP,
-                    (row * ROW_VERTICES) as c_int,
-                    ROW_VERTICES as c_int,
-                );
-            }
+            (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
             (self.gl.glBindFramebuffer)(GL_FRAMEBUFFER, 0);
             (self.gl.glViewport)(0, 0, WIDTH as c_int, HEIGHT as c_int);
             (self.gl.glUseProgram)(self.program);
@@ -884,7 +775,6 @@ impl RoomKey {
             look: RoomLook {
                 alpha: 1.0,
                 dim: combined_dim(look.dim, veil),
-                ..look
             },
         }
     }
@@ -946,18 +836,7 @@ impl Drop for Field {
 
 struct RoomProgram {
     id: u32,
-    mixc: c_int,
-    shade: c_int,
-    shadow_box: c_int,
-    depth: c_int,
-    glow: c_int,
-    glow_colour: c_int,
-    light: c_int,
-    light_colour: c_int,
-    lift: c_int,
-    bands: c_int,
-    band_high: c_int,
-    band_alpha: c_int,
+    dim: c_int,
     dither: c_int,
 }
 
@@ -1084,44 +963,12 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_room_mesh_covers_the_rect_with_a_row_edge_on_every_band_row() {
-        let rect = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 1920.0,
-            h: 1080.0,
-        };
-        let mesh = mesh(rect);
-        assert_eq!(mesh.len(), ROWS * ROW_VERTICES * 4);
-        // First row, first column: the top left corner, then the edge below it.
-        assert_eq!(
-            &mesh[..8],
-            &[-1.0, 1.0, 0.0, 0.0, -1.0, 1.0 - 2.0 / 32.0, 0.0, 1.0 / 32.0]
-        );
-        // The last row's last corner is the bottom right.
-        assert_eq!(&mesh[mesh.len() - 4..], &[1.0, -1.0, 1.0, 1.0]);
-        // The rows are evenly spaced, so every odd edge is a band's row (v = (15.5 - k) / 16).
-        let v_of_edge = |edge: usize| {
-            mesh[(edge.min(ROWS - 1) * ROW_VERTICES + usize::from(edge == ROWS)) * 4 + 3]
-        };
-        assert!((v_of_edge(1) - 0.5 / 16.0).abs() < 1e-6);
-        assert!((v_of_edge(31) - 15.5 / 16.0).abs() < 1e-6);
-        assert!((v_of_edge(16) - 0.5).abs() < 1e-6);
-    }
-
     use super::*;
 
     fn look() -> RoomLook {
         RoomLook {
-            tint: [0.2, 0.3, 0.4],
-            tint_amount: 0.5,
-            vignette: 1.0,
             dim: 0.25,
             alpha: 1.0,
-            shadow: 0.5,
-            shadow_box: [0.3, 0.3, 0.4, 0.4],
-            lights: crate::stage::Lights::OFF,
         }
     }
 
@@ -1141,38 +988,6 @@ mod tests {
         // Everything else does.
         assert_ne!(base, key(8, look(), 0.0), "another picture");
         assert_ne!(base, key(7, look(), 0.1), "a veil");
-        assert_ne!(
-            base,
-            key(
-                7,
-                RoomLook {
-                    vignette: 0.0,
-                    ..look()
-                },
-                0.0
-            )
-        );
-        assert_ne!(
-            base,
-            key(
-                7,
-                RoomLook {
-                    shadow: 0.6,
-                    ..look()
-                },
-                0.0
-            )
-        );
-        let mut lights = crate::stage::Lights::OFF;
-        lights.bands[3] = 0.1;
-        assert_ne!(base, key(7, RoomLook { lights, ..look() }, 0.0), "a band");
-        let mut lights = crate::stage::Lights::OFF;
-        lights.light[0] = 1.0;
-        assert_ne!(
-            base,
-            key(7, RoomLook { lights, ..look() }, 0.0),
-            "the light"
-        );
     }
 
     #[test]

@@ -12,7 +12,6 @@ use crate::draw::{tint, Block, Rect, Renderer, RoomLook, Texture};
 use crate::layers::Layer;
 use crate::motion::{self, Kind};
 use crate::screen::{Empty, Mode, View};
-use crate::stage::Lights;
 use crate::text::{Face, Fonts};
 use crate::wrap;
 use crate::{empty, shapes};
@@ -225,30 +224,20 @@ impl Scene {
         }
     }
 
-    /// The room at `alpha` (`base`: the opaque first layer, over the clear colour).
-    fn room(&self, renderer: &Renderer, alpha: f32, base: bool, block: Option<Block>) {
+    /// The room, opaque over the clear colour.
+    fn room(&self, renderer: &Renderer) {
+        renderer.clear(NIGHT);
         if !renderer.layer(Layer::Room) {
-            if base {
-                renderer.clear(NIGHT);
-            }
             return;
         }
-        let (shadow_box, _) = crate::shadow::placed(block);
-        let look = RoomLook {
-            tint: NIGHT.map(|c| f32::from(c) / 255.0),
-            tint_amount: 0.0,
-            vignette: 0.0,
-            dim: 0.0,
-            alpha: if base { 1.0 } else { alpha },
-            shadow: 0.0,
-            shadow_box,
-            lights: Lights::OFF,
-        };
-        if base {
-            renderer.clear(NIGHT);
-        }
         if let Some(room) = &self.room {
-            renderer.room(room, look);
+            renderer.room(
+                room,
+                RoomLook {
+                    dim: 0.0,
+                    alpha: 1.0,
+                },
+            );
         }
     }
 }
@@ -531,7 +520,7 @@ impl Stage {
             self.draw_hand_over(renderer, scene, h);
             return;
         }
-        scene.room(renderer, 1.0, true, block);
+        scene.room(renderer);
         renderer.set_block(block);
         for old in &self.leaving {
             let born = now.saturating_duration_since(old.born).as_secs_f32() * 1000.0;
@@ -559,7 +548,7 @@ impl Stage {
             dy: 0.0,
             alpha: 1.0,
         }));
-        scene.room(renderer, 1.0, true, None);
+        scene.room(renderer);
         renderer.set_block(None);
         art.veil(renderer, h);
         let (radius, alpha) = crate::handover::dot_light(h);

@@ -3,50 +3,35 @@
 //! or on the TV (where an app gets no environment) the content of `/tmp/takt-layers`, lists the
 //! layers to leave out, separated by spaces or commas; names it does not know are ignored.
 
-/// A layer of the playing screen.
+/// A layer of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
-    /// The room's whole pass: the picture, the tint and the noise (a flat clear colour instead).
+    /// An empty screen's room: the picture and the noise (a flat clear colour instead).
     Room,
-    /// The room's glow, light, bands and lift (the music's light on the room).
-    Lights,
-    /// The room's vignette.
-    Vignette,
-    /// The room's shadow under the cover.
-    Shadow,
-    Cover,
-    /// The cover's ring and its sheen.
-    Ring,
-    Sheen,
-    Texts,
-    /// The small figure beside the status line and the idle dancer.
-    Figure,
-    Caption,
-    Progress,
+    /// An empty screen's centre column.
     Brand,
-    /// The new stage's floor and its played part.
-    Floor,
-    /// The new stage's title.
+    /// The stage's cover.
+    Cover,
+    /// The stage's title.
     Title,
-    /// The new stage's dots in the sky, with the cut-outs around what stands in front.
+    /// The stage's floor and its played part.
+    Floor,
+    /// The stage's time, artist, album and knowledge line.
+    Texts,
+    /// The stage's figure.
+    Figure,
+    /// The stage's dots in the sky, with the cut-outs around what stands in front.
     Sky,
 }
 
-const ALL: [(Layer, &str); 15] = [
+const ALL: [(Layer, &str); 8] = [
     (Layer::Room, "room"),
-    (Layer::Lights, "lights"),
-    (Layer::Vignette, "vignette"),
-    (Layer::Shadow, "shadow"),
+    (Layer::Brand, "brand"),
     (Layer::Cover, "cover"),
-    (Layer::Ring, "ring"),
-    (Layer::Sheen, "sheen"),
+    (Layer::Title, "title"),
+    (Layer::Floor, "floor"),
     (Layer::Texts, "texts"),
     (Layer::Figure, "figure"),
-    (Layer::Caption, "caption"),
-    (Layer::Progress, "progress"),
-    (Layer::Brand, "brand"),
-    (Layer::Floor, "floor"),
-    (Layer::Title, "title"),
     (Layer::Sky, "sky"),
 ];
 
@@ -96,9 +81,9 @@ mod tests {
 
     #[test]
     fn the_named_layers_are_left_out_and_only_those() {
-        let layers = Layers::parse("room, ring\nfigure");
+        let layers = Layers::parse("room, title\nfigure");
         for (layer, name) in ALL {
-            let left_out = matches!(name, "room" | "ring" | "figure");
+            let left_out = matches!(name, "room" | "title" | "figure");
             assert_eq!(layers.on(layer), !left_out, "{name}");
         }
     }
@@ -132,10 +117,10 @@ mod tests {
 
     #[test]
     fn the_variable_names_the_layers_to_leave_out() {
-        std::env::set_var("TAKT_LAYERS", "ring");
+        std::env::set_var("TAKT_LAYERS", "title");
         let layers = Layers::read();
         std::env::remove_var("TAKT_LAYERS");
-        assert_eq!(layers, Layers::parse("ring"));
+        assert_eq!(layers, Layers::parse("title"));
         assert_ne!(layers, Layers::default());
     }
 }

@@ -7,7 +7,7 @@ use crate::about_draw::AboutArt;
 use crate::colours::{CREAM, NEON, SPLASH};
 use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
-use crate::draw::{self, Renderer, Texture};
+use crate::draw::{self, Renderer};
 use crate::figure_draw::{self, FigureArt};
 use crate::plane::stage::Stage as Plane;
 use crate::restart_draw::HintArt;
@@ -17,9 +17,9 @@ use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
 use crate::volume_draw::VolumeArt;
-use crate::{anim, figure, handover, idle, intro, plane, react, restart, stage};
+use crate::{anim, figure, handover, idle, intro, plane, react, restart};
 
-/// What is built when it is first shown. Owns the intro's figure and the test gradient too.
+/// What is built when it is first shown. Owns the intro's figure too.
 pub struct Art {
     figure: FigureArt,
     dock: Option<DockArt>,
@@ -27,7 +27,6 @@ pub struct Art {
     layer: (Option<SettingsArt>, Option<AboutArt>),
     hint: Option<HintArt>,
     volume: Option<VolumeArt>,
-    gradient: Option<Texture>,
 }
 
 /// Where the start stands in this frame.
@@ -68,19 +67,18 @@ pub struct Moment<'a> {
 }
 
 impl Art {
-    pub fn new(figure: FigureArt, gradient: Option<Texture>) -> Self {
+    pub fn new(figure: FigureArt) -> Self {
         Self {
             figure,
             dock: None,
             layer: (None, None),
             hint: None,
             volume: None,
-            gradient,
         }
     }
 
     /// The frame: the scene (or the waiting figure), the flight, the dock, Settings with About, the
-    /// restart hint, the volume chip, the layer's dimmer and the test gradient, in that order. A
+    /// restart hint, the volume chip and the layer's dimmer, in that order. A
     /// screen with a track is `plane`'s stage; the empty screens are the old scene's.
     pub fn draw(
         &mut self,
@@ -137,9 +135,6 @@ impl Art {
             art.draw(renderer, fonts, shown, amount, &view.palette)?;
         }
         draw_layer_dimmer(renderer, idle, view, settings.dim(now), now);
-        if let Some(strip) = &self.gradient {
-            draw_gradient_test(renderer, strip);
-        }
         Ok(())
     }
 
@@ -428,32 +423,4 @@ fn draw_dock(
             palette: &view.palette,
         },
     )
-}
-
-/// The test pattern: the same dark gradient (#0b0d12 to #17161c) over the top half through the
-/// room's dithered pass and over the bottom half plainly, so the two show what the dither does.
-fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
-    renderer.room(
-        strip,
-        draw::RoomLook {
-            tint: [0.0; 3],
-            tint_amount: 0.0,
-            vignette: 0.0,
-            dim: 0.0,
-            alpha: 1.0,
-            shadow: 0.0,
-            shadow_box: [0.0, 0.0, 1.0, 1.0],
-            lights: stage::Lights::OFF,
-        },
-    );
-    renderer.draw(
-        strip,
-        draw::Rect {
-            x: 0.0,
-            y: draw::HEIGHT as f32 / 2.0,
-            w: draw::WIDTH as f32,
-            h: draw::HEIGHT as f32 / 2.0,
-        },
-        [1.0; 4],
-    );
 }

@@ -1,6 +1,6 @@
 //! Picture maths for the screen, all on RGBA pixels so it runs (and is tested) without a GPU.
 
-use crate::colours::{GRADIENT_FROM, GRADIENT_TO, ROOM_INDIGO, ROOM_NIGHT, ROOM_VIOLET};
+use crate::colours::{ROOM_INDIGO, ROOM_NIGHT, ROOM_VIOLET};
 use crate::pixels::Rgba;
 
 /// The centre square of `image`, averaged down to `side` x `side`. Never larger than the source.
@@ -74,18 +74,6 @@ pub fn brand_room(width: u32, height: u32) -> Rgba {
     }
 }
 
-/// The alpha of the black vignette at a point of the screen (`u`, `v` from 0 to 1, from the top
-/// left): 0.7 times the distance from the centre of the ellipse to the power 1.8. The mockup's
-/// curve was two straight pieces with a bend at 55 % and a hard stop at the rim, and each bend
-/// shows as a ring; this one has none. The room shader computes the same per pixel
-/// (`draw::ROOM`); this is the reference the tests read.
-#[cfg(test)]
-fn vignette_alpha(u: f32, v: f32) -> f32 {
-    let dx = (u - 0.4) / 0.8;
-    let dy = (v - 0.45) / 0.75;
-    0.7 * (dx * dx + dy * dy).sqrt().max(0.0001).powf(1.8)
-}
-
 /// A fixed noise from -0.5 to 0.5 for the pixel (x, y): added before a value is rounded to 8 bits,
 /// it turns a slow gradient's wide flat steps into a fine mix of the two neighbouring levels.
 /// The room shader adds the same kind of noise after sampling; both are needed, since a picture
@@ -93,24 +81,6 @@ fn vignette_alpha(u: f32, v: f32) -> f32 {
 fn dither(x: u32, y: u32) -> f32 {
     let t = (x as f32 * 0.067_110_56 + y as f32 * 0.005_837_15).fract();
     (52.982_92 * t).fract() - 0.5
-}
-
-/// One row of `steps` texels from #0b0d12 to #17161c, the test gradient of the TV check; the GPU
-/// stretches it across the screen.
-pub fn gradient_strip(steps: u32) -> Rgba {
-    let mut data = Vec::new();
-    for k in 0..steps {
-        let t = k as f32 / (steps - 1) as f32;
-        for c in 0..3 {
-            data.push((GRADIENT_FROM[c] + (GRADIENT_TO[c] - GRADIENT_FROM[c]) * t).round() as u8);
-        }
-        data.push(255);
-    }
-    Rgba {
-        width: steps,
-        height: 1,
-        data,
-    }
 }
 
 #[cfg(test)]
@@ -151,33 +121,6 @@ mod tests {
         assert_eq!(downscale(&wide, 2).width, 2);
         let tiny = solid(1, 1, [9, 9, 9, 255]);
         assert_eq!(downscale(&tiny, 24).width, 1);
-    }
-
-    #[test]
-    fn the_vignette_is_clear_inside_and_dark_at_the_corner() {
-        assert!(vignette_alpha(0.4, 0.45) < 0.01);
-        assert!(vignette_alpha(1.0, 1.0) > 0.6);
-        assert!(vignette_alpha(0.9, 0.5) > vignette_alpha(0.7, 0.5));
-    }
-
-    #[test]
-    fn the_vignette_has_no_bend_along_a_ray() {
-        // The slope may change only slowly: no ring at any radius.
-        let at = |r: f32| vignette_alpha(0.4 + 0.8 * r, 0.45);
-        let h = 0.01;
-        for k in 2..100 {
-            let r = k as f32 * h;
-            let bend = (at(r + h) - 2.0 * at(r) + at(r - h)).abs();
-            assert!(bend < 0.0007, "r {r}: {bend}");
-        }
-    }
-
-    #[test]
-    fn the_gradient_strip_runs_from_the_dark_start_to_the_dark_end() {
-        let g = gradient_strip(12);
-        assert_eq!((g.width, g.height), (12, 1));
-        assert_eq!(pixel(&g, 0, 0), [11, 13, 18, 255]);
-        assert_eq!(pixel(&g, 11, 0), [23, 22, 28, 255]);
     }
 
     #[test]
