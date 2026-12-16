@@ -178,7 +178,7 @@ impl Change {
         let art = made.and_then(|(_, art)| art);
         let ready = art.filter(|_| target.art == art);
         let Some(track) = self.track else {
-            return self.begin(target, ready);
+            return self.begin(target, made.is_some(), ready);
         };
         self.advance(dt);
         if track != target.track {
@@ -231,30 +231,33 @@ impl Change {
         swap
     }
 
-    /// The first pictures on an empty stage stand at once.
-    fn begin(&mut self, target: &Target, ready: Option<Art>) -> Swap {
+    /// The first pictures on an empty stage stand at once. While the art is awaited these are the
+    /// texts under the plane; cover and title then rise.
+    fn begin(&mut self, target: &Target, made: bool, ready: Option<Art>) -> Swap {
         self.scene = target.scene;
-        if ready.is_none() {
+        if !made {
             return Swap::default();
         }
+        let all = ready.is_some();
+        let stand = if all { Stand::Up } else { Stand::Down };
         *self = Self {
             track: Some(target.track),
-            words: target.track,
+            words: if all { target.track } else { 0 },
             texts_of: target.track,
             art: ready,
             dots_of: ready,
-            cover: Stand::Up,
-            title: Stand::Up,
-            dots: 1.0,
+            cover: stand,
+            title: stand,
+            dots: if all { 1.0 } else { 0.0 },
             texts: Texts::Shown,
             scene: target.scene,
             coming: None,
         };
         Swap {
-            words: true,
+            words: all,
             texts: true,
-            cover: true,
-            dots: true,
+            cover: all,
+            dots: all,
         }
     }
 
@@ -1013,6 +1016,28 @@ mod tests {
         let swap = change.step(0.02, &target(WINE), Some((1, Some(Art::Image(1)))));
         assert!(swap.cover && change.settled());
         assert_eq!(change.scenes(), (&scene(WINE), &scene(WINE)), "no circle");
+    }
+
+    #[test]
+    fn on_an_empty_stage_the_texts_do_not_wait_for_the_art() {
+        let mut change = Change::new();
+        let awaited = Target {
+            art: None,
+            ..target(GREEN)
+        };
+        let swap = change.step(0.02, &awaited, Some((1, None)));
+        assert!(swap.texts && !swap.words && !swap.cover && !swap.dots);
+        assert!(change.texts() && !change.outdated());
+        assert_eq!((change.cover(), change.title()), (None, None));
+        // The cover and the title rise as after any other title.
+        let swap = change.step(0.02, &target(WINE), Some((1, Some(Art::Image(1)))));
+        assert!(swap.cover && !swap.texts);
+        assert_eq!(change.cover(), Some(1.0));
+        assert_eq!(change.scenes(), (&scene(GREEN), &scene(WINE)));
+        for _ in 0..100 {
+            change.step(0.02, &target(WINE), Some((1, Some(Art::Image(1)))));
+        }
+        assert!(change.settled());
     }
 
     #[test]
