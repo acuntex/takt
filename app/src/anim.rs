@@ -92,6 +92,39 @@ impl Tween {
     }
 }
 
+/// How far a layer is open, 0 closed to 1 open: one way in and one way out, each with its own time
+/// and curve; a change half-way goes on from where it is.
+#[derive(Debug, Clone, Copy)]
+pub struct Presence {
+    tween: Tween,
+    into: (f32, Curve),
+    out: (f32, Curve),
+}
+
+impl Presence {
+    /// `into` and `out` are (ms, curve) of opening and closing. Starts closed.
+    pub fn new(into: (f32, Curve), out: (f32, Curve), now: Instant) -> Self {
+        Self {
+            tween: Tween::new(0.0, 1.0, now),
+            into,
+            out,
+        }
+    }
+
+    pub fn set(&mut self, open: bool, now: Instant) {
+        let ((ms, curve), to) = if open {
+            (self.into, 1.0)
+        } else {
+            (self.out, 0.0)
+        };
+        self.tween.set(now, to, ms, curve);
+    }
+
+    pub fn value(&self, now: Instant) -> f32 {
+        self.tween.value(now)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +243,62 @@ mod tests {
         let at_start = tween.value(ms(t0, 225));
         assert!((at_start - 115.0).abs() < 0.5);
         assert_eq!(tween.value(ms(t0, 225 + 225)), 0.0);
+    }
+
+    /// Opens in 400 ms, closes in 250 ms: different times, so a swap of the two shows.
+    fn presence(now: Instant) -> Presence {
+        Presence::new((400.0, Curve::Out), (250.0, Curve::CoverOut), now)
+    }
+
+    #[test]
+    fn a_presence_starts_closed() {
+        let t0 = Instant::now();
+        let p = presence(t0);
+        assert_eq!(p.value(t0), 0.0);
+        assert_eq!(p.value(ms(t0, 5_000)), 0.0);
+    }
+
+    #[test]
+    fn it_opens_along_its_in_time_and_closes_along_its_out_time() {
+        let t0 = Instant::now();
+        let mut p = presence(t0);
+        p.set(true, t0);
+        let opening = p.value(ms(t0, 399));
+        assert!(opening > 0.9 && opening < 1.0, "{opening}");
+        assert_eq!(p.value(ms(t0, 400)), 1.0);
+        p.set(false, ms(t0, 1000));
+        let closing = p.value(ms(t0, 1000 + 249));
+        assert!(closing > 0.0 && closing < 0.1, "{closing}");
+        assert_eq!(p.value(ms(t0, 1000 + 250)), 0.0);
+        // The curves: Out is fast first, CoverOut slow first.
+        p.set(true, ms(t0, 2000));
+        assert!(p.value(ms(t0, 2000 + 80)) > 0.2, "opening along Out");
+        p.set(false, ms(t0, 3000));
+        assert!(p.value(ms(t0, 3000 + 50)) > 0.9, "closing along CoverOut");
+    }
+
+    #[test]
+    fn the_same_state_again_changes_nothing() {
+        let t0 = Instant::now();
+        let mut p = presence(t0);
+        p.set(true, t0);
+        p.set(true, ms(t0, 200));
+        assert_eq!(p.value(ms(t0, 400)), 1.0, "not restarted at 200 ms");
+        p.set(false, ms(t0, 1000));
+        p.set(false, ms(t0, 1100));
+        assert_eq!(p.value(ms(t0, 1250)), 0.0, "not restarted at 1100 ms");
+    }
+
+    #[test]
+    fn closing_half_way_starts_from_where_it_is() {
+        let t0 = Instant::now();
+        let mut p = presence(t0);
+        p.set(true, t0);
+        let there = p.value(ms(t0, 100));
+        assert!(there > 0.0 && there < 1.0, "{there}");
+        p.set(false, ms(t0, 100));
+        assert_eq!(p.value(ms(t0, 100)), there, "no jump");
+        assert!(p.value(ms(t0, 150)) < there, "on its way out");
+        assert_eq!(p.value(ms(t0, 100 + 250)), 0.0);
     }
 }

@@ -136,6 +136,7 @@ impl Control {
     }
 
     /// Sends the key's command if it is a media key and not a repeat; never blocks.
+    #[cfg(test)]
     pub fn press(&mut self, key: Key, now: Instant) {
         if let Some(transport) = media(key) {
             self.transport(transport, now);

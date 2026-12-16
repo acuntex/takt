@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::anim::{Curve, Tween};
+use crate::anim::{Curve, Presence, Tween};
 use crate::event::Key;
 use crate::react::Intensity;
 
@@ -112,7 +112,7 @@ pub struct Settings {
     sent: Option<(u16, Instant)>,
     /// Whether the About card is up, and how far it has come (0 gone, 1 there).
     about: bool,
-    about_tween: Option<Tween>,
+    about_presence: Option<Presence>,
     /// The beat reaction shown: the daemon's value, or the one just chosen.
     reaction: Intensity,
     /// The value last chosen and when, until the daemon reports it.
@@ -177,8 +177,11 @@ impl Settings {
             self.open
                 && if self.about {
                     *r == Row::Close
+                } else if editing {
+                    matches!(r, Row::Name | Row::Cancel)
                 } else {
-                    !editing || matches!(r, Row::Name | Row::Cancel)
+                    // Cancel shows only during an edit (the focus already passes it by).
+                    *r != Row::Cancel
                 }
         });
     }
@@ -297,16 +300,15 @@ impl Settings {
 
     /// How far the About card has come, 0 to 1; it also covers the way out after the layer closed.
     pub fn about_amount(&self, now: Instant) -> f32 {
-        self.about_tween.as_ref().map_or(0.0, |t| t.value(now))
+        self.about_presence.as_ref().map_or(0.0, |p| p.value(now))
     }
 
     fn show_about(&mut self, up: bool, now: Instant) {
         self.about = up;
-        let tween = self
-            .about_tween
-            .get_or_insert_with(|| Tween::new(0.0, 1.0, now));
-        let ms = if up { ABOUT_IN_MS } else { ABOUT_OUT_MS };
-        tween.set(now, f32::from(u8::from(up)), ms, Curve::Out);
+        let presence = self.about_presence.get_or_insert_with(|| {
+            Presence::new((ABOUT_IN_MS, Curve::Out), (ABOUT_OUT_MS, Curve::Out), now)
+        });
+        presence.set(up, now);
     }
 
     /// The beat reaction to show.
@@ -1297,6 +1299,50 @@ mod tests {
         s.pointer_moved(Some(Row::Cancel));
         s.pointer_moved(Some(Row::Done));
         assert_eq!(s.focus(), Row::Cancel, "nothing else takes the pointer");
+    }
+
+    #[test]
+    fn while_editing_only_save_and_cancel_take_the_pointer() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        for row in [
+            Row::Pin,
+            Row::Delay,
+            Row::Less,
+            Row::More,
+            Row::Reaction,
+            Row::ReactLess,
+            Row::ReactMore,
+            Row::About,
+            Row::Close,
+            Row::Done,
+        ] {
+            s.pointer_pressed(Some(row));
+            assert_eq!(s.pressed(), None, "{row:?}");
+            assert_eq!(s.focus(), Row::Name, "{row:?}");
+        }
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), Some(Row::Cancel));
+        s.pointer_pressed(Some(Row::Name));
+        assert_eq!(s.pressed(), Some(Row::Name));
+    }
+
+    #[test]
+    fn cancel_takes_the_pointer_only_while_editing() {
+        let t0 = Instant::now();
+        let mut s = named("Kitchen");
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Name, "no focus outside an edit");
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), None, "no press outside an edit");
+        assert_eq!(s.pointer_released_at(Some(Row::Cancel), t0), Act::Nothing);
+        assert_eq!(s.draft(), None);
+        s.key(Key::Ok);
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Cancel);
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), Some(Row::Cancel));
+        assert_eq!(s.pointer_released_at(Some(Row::Cancel), t0), Act::StopText);
     }
 
     #[test]

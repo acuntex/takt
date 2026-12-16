@@ -169,21 +169,13 @@ fn row_focus_rect(row: usize) -> Rect {
     }
 }
 
-/// The control under a point: only the buttons and arrows take the pointer.
-pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
-    if editing {
-        // While the name is edited only Save and Cancel take the pointer.
-        return if name_button().contains(x, y) {
-            Some(Row::Name)
-        } else if cancel_button().contains(x, y) {
-            Some(Row::Cancel)
-        } else {
-            None
-        };
-    }
+/// The control under a point: only the buttons and arrows take the pointer. Every control is named
+/// by its place, Cancel too; which of them take the pointer now is the model's to say.
+pub fn hit(x: f32, y: f32) -> Option<Row> {
     [
         (pin_button(), Row::Pin),
         (name_button(), Row::Name),
+        (cancel_button(), Row::Cancel),
         (arrow_less(3), Row::Less),
         (arrow_more(3), Row::More),
         (arrow_less(4), Row::ReactLess),
@@ -814,7 +806,7 @@ mod tests {
     fn the_pointer_finds_the_buttons_and_nothing_else() {
         let at = |r: Rect| {
             let (x, y) = centre(r);
-            hit(x, y, false)
+            hit(x, y)
         };
         assert_eq!(at(pin_button()), Some(Row::Pin));
         assert_eq!(at(arrow_less(3)), Some(Row::Less));
@@ -824,24 +816,10 @@ mod tests {
         assert_eq!(at(about_button()), Some(Row::About));
         assert_eq!(at(DONE), Some(Row::Done));
         assert_eq!(at(name_button()), Some(Row::Name));
-        assert_eq!(hit(value_mid(), centre(arrow_less(3)).1, false), None);
-        assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0, false), None);
-        assert_eq!(hit(5.0, 5.0, false), None);
-    }
-
-    #[test]
-    fn while_editing_only_save_and_cancel_take_the_pointer() {
-        let (sx, sy) = centre(name_button());
-        let (cx, cy) = centre(cancel_button());
-        assert_eq!(hit(sx, sy, true), Some(Row::Name));
-        assert_eq!(hit(cx, cy, true), Some(Row::Cancel));
-        let (px, py) = centre(pin_button());
-        assert_eq!(hit(px, py, true), None);
-        assert_eq!(hit(cx, cy, false), None, "no Cancel button outside an edit");
-        let (done_x, done_y) = centre(DONE);
-        assert_eq!(hit(done_x, done_y, true), None);
-        let (ax, ay) = centre(arrow_less(4));
-        assert_eq!(hit(ax, ay, true), None);
+        assert_eq!(at(cancel_button()), Some(Row::Cancel), "by its place");
+        assert_eq!(hit(value_mid(), centre(arrow_less(3)).1), None);
+        assert_eq!(hit(PANEL.x + 5.0, PANEL.y + 5.0), None);
+        assert_eq!(hit(5.0, 5.0), None);
     }
 
     #[test]
