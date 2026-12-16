@@ -3,8 +3,8 @@
 //! The screen knows where playback is as the last status plus the time since (`target`). The
 //! smoother follows it frame by frame: it advances by rate x dt, never by frame count; a small
 //! error closes by changing the rate (a lagging server slows the line down, it never moves it
-//! back); a jump or a seek glides; a pause freezes; a change of track fades the fill out, resets it
-//! while it is invisible and fades it in.
+//! back); a jump or a seek glides; a pause freezes. On a change of track the time is the new track's at
+//! once, and the edge runs home to its place.
 
 use crate::anim::Curve;
 use std::time::Instant;
@@ -20,8 +20,8 @@ pub const RATE_MAX: f64 = 1.5;
 pub const GLIDE_MS: f64 = 300.0;
 /// The line starts or stops running over this long.
 const RUN_MS: f64 = 200.0;
-/// The fill fades out and, after the reset, in, this long each.
-pub const FADE_MS: f64 = 250.0;
+/// After a change of track the edge runs from the old place to the new track's this long.
+pub const HOME_MS: f64 = 500.0;
 
 /// What the screen says about playback for one frame.
 #[derive(Clone, Copy)]
@@ -39,10 +39,6 @@ pub struct Input {
 pub struct Output {
     /// Where the line is drawn, in milliseconds.
     pub position_ms: f64,
-    /// How visible the fill is: 1 except while a change of track fades it.
-    pub alpha: f32,
-    /// The fill is fading out after a change of track: it still shows the old track's place.
-    pub out: bool,
 }
 
 #[derive(Default)]
@@ -54,8 +50,6 @@ pub struct Smoother {
     run: f64,
     /// A glide: the error it began with (shown - target) and how long it has run.
     glide: Option<(f64, f64)>,
-    /// A change of track: how long the fade has run.
-    fade: Option<f64>,
 }
 
 impl Smoother {
@@ -79,22 +73,14 @@ impl Smoother {
         if self.shown.is_none() {
             self.run = f64::from(u8::from(input.playing));
         }
-        // A new track: the fill fades out, resets while it is invisible and fades back in.
-        if self.track.is_some_and(|t| t != input.track) {
-            self.fade = Some(0.0);
-        }
-        self.track = Some(input.track);
-        if let Some(t) = self.fade {
-            let next = t + dt;
-            if t < FADE_MS && next >= FADE_MS {
-                shown = target;
-                self.glide = None;
-            }
-            self.fade = if next >= 2.0 * FADE_MS {
-                None
-            } else {
-                Some(next)
-            };
+        if self
+            .track
+            .replace(input.track)
+            .is_some_and(|t| t != input.track)
+        {
+            self.glide = None;
+            self.shown = Some(target);
+            return self.output();
         }
         let step = dt / RUN_MS;
         self.run = if input.playing {
@@ -103,12 +89,6 @@ impl Smoother {
             (self.run - step).max(0.0)
         };
         let error = target - shown;
-        // While the fill fades out it only runs on: the reset waits until it is invisible.
-        if self.fade.is_some_and(|t| t < FADE_MS) {
-            shown += self.run * input.speed * dt;
-            self.shown = Some(shown);
-            return self.output();
-        }
         if self.glide.is_none() && error.abs() > DRIFT_MS {
             self.glide = Some((shown - target, 0.0));
         }
@@ -136,29 +116,26 @@ impl Smoother {
     }
 
     fn output(&self) -> Output {
-        let alpha = match self.fade {
-            None => 1.0,
-            Some(t) if t >= FADE_MS => Curve::InOut.at(((t - FADE_MS) / FADE_MS) as f32),
-            Some(t) => 1.0 - Curve::InOut.at((t / FADE_MS) as f32),
-        };
         Output {
             position_ms: self.shown.unwrap_or(0.0),
-            alpha,
-            out: self.fade.is_some_and(|t| t < FADE_MS),
         }
     }
 }
 
-/// The smoother and the last fraction shown, as the loop keeps them between frames.
+/// The smoother and where the edge stands, as the loop keeps them between frames.
 #[derive(Default)]
 pub struct Line {
     smoother: Smoother,
-    last_fraction: f32,
+    track: u64,
+    /// The share of the width shown last; `None` while no place is known.
+    shown: Option<f32>,
+    /// The edge's way home after a change of track: where it began and when.
+    home: Option<(f32, Instant)>,
 }
 
 impl Line {
     /// The line between updates: by time, with drift and jumps reconciled. Sets the view's
-    /// progress, position and fill.
+    /// progress and position.
     pub fn apply(&mut self, view: &mut crate::screen::View, now: Instant) {
         let line = self.smoother.frame(
             now,
@@ -169,17 +146,24 @@ impl Line {
                 track: view.track,
             },
         );
-        match (view.position_ms, view.duration_ms) {
-            // While the old track's fill fades out, the new track's length does not apply to it.
-            _ if line.out => view.progress = self.last_fraction,
-            (Some(_), Some(duration)) => {
-                view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
-                self.last_fraction = view.progress;
-                view.position_ms = Some(line.position_ms.max(0.0) as u64);
-            }
-            _ => {}
+        let place = view.position_ms.zip(view.duration_ms);
+        if let Some((_, duration)) = place {
+            view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
+            view.position_ms = Some(line.position_ms.max(0.0) as u64);
         }
-        view.fill = line.alpha;
+        if std::mem::replace(&mut self.track, view.track) != view.track {
+            self.home = self.shown.map(|from| (from, now));
+        }
+        if let Some((from, began)) = self.home {
+            let run = now.saturating_duration_since(began).as_secs_f64() * 1000.0;
+            if run < HOME_MS {
+                let left = (1.0 - run / HOME_MS).powi(3) as f32;
+                view.progress += (from - view.progress) * left;
+            } else {
+                self.home = None;
+            }
+        }
+        self.shown = (place.is_some() || self.home.is_some()).then_some(view.progress);
     }
 }
 
@@ -375,40 +359,27 @@ mod tests {
     }
 
     #[test]
-    fn a_new_track_fades_the_fill_out_resets_it_unseen_and_fades_it_in() {
+    fn a_new_track_counts_from_its_own_place_at_once() {
         let (mut s, mut c) = (Smoother::default(), Clock::new());
         s.frame(c.now(), playing(200_000.0, 1));
         run(&mut s, &mut c, 200, |t| playing(200_000.0 + t as f64, 1));
-        // Track 2 begins at 0 s.
-        let at = c.ms;
-        let out = run(&mut s, &mut c, 700, |t| playing((t - at) as f64, 2));
-        assert!(
-            out[0].alpha < 1.0 && out[0].alpha > 0.0,
-            "fading out at once"
-        );
-        let hidden = out.iter().position(|o| o.alpha <= 0.01);
-        assert!(hidden.is_some(), "it is invisible at some frame");
-        // The jump to 0 happens only while invisible: before it the line has not moved back.
-        let reset = out
-            .windows(2)
-            .position(|p| p[1].position_ms < p[0].position_ms)
-            .unwrap();
-        assert!(
-            out[reset + 1].alpha <= 0.05,
-            "reset at alpha {}",
-            out[reset + 1].alpha
-        );
-        assert_eq!(out.last().unwrap().alpha, 1.0);
-        assert!(out.last().unwrap().position_ms < 1_000.0);
+        // A seek is under way when track 2 begins at 4 s.
+        run(&mut s, &mut c, 100, |_| playing(100_000.0, 1));
+        assert!(s.gliding());
+        c.tick();
+        assert_eq!(s.frame(c.now(), playing(4_000.0, 2)).position_ms, 4_000.0);
+        assert!(!s.gliding());
     }
 
     /// A 3 minute track on the 1392 px dock bar, updates at about 1 Hz with +-150 ms jitter, a
     /// pause, a resume, a seek forward, a seek back and a track change: the line moves at most one
-    /// pixel per frame except in a glide, and goes back only in a seek back or while invisible.
+    /// pixel per frame except in a glide, and goes back only in a seek back or with a new track.
     #[test]
     fn replaying_a_session_moves_smoothly() {
         const DURATION: f64 = 180_000.0;
         const PX: f64 = 1392.0;
+        /// When the second track begins.
+        const NEXT: u64 = 80_000;
         let (mut s, mut c) = (Smoother::default(), Clock::new());
         // The server: position at update time (it does not account for its own delay, so a
         // jittered arrival shows as an error), the paused flag, and the base of the extrapolation.
@@ -455,7 +426,7 @@ mod tests {
                 glide_until = t + 400;
                 seeked_back_until = t + 400;
             }
-            if t == 80_000 {
+            if t == NEXT {
                 truth = 0.0;
                 track = 2;
                 event = true;
@@ -483,12 +454,12 @@ mod tests {
             if let Some(last) = last_out {
                 let px = (out.position_ms - last.position_ms) / DURATION * PX;
                 let gliding = t <= glide_until + 400 && t >= glide_until.saturating_sub(400);
-                if !gliding && out.alpha >= 1.0 && last.alpha >= 1.0 {
+                if !gliding && t != NEXT {
                     worst = worst.max(px.abs());
                     assert!(px <= 1.0, "{px} px at {t} ms (step {step})");
                     assert!(px >= 0.0, "backward {px} px at {t} ms");
                 }
-                if px < 0.0 && t > seeked_back_until && out.alpha > 0.1 && last.alpha > 0.1 {
+                if px < 0.0 && t > seeked_back_until && t != NEXT {
                     assert!(
                         t <= glide_until + 400 && t >= glide_until.saturating_sub(400),
                         "backward at {t} ms"
@@ -519,32 +490,12 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_track_fades_out_running_resets_at_the_bottom_and_fades_in() {
+    fn the_line_runs_on_from_a_new_track_s_place() {
         let (mut s, mut c) = started(1.0);
-        for n in 1..=4 {
-            let o = after(&mut s, &mut c, 50, playing(70_000.0, 2));
-            assert_eq!(o.position_ms, 10_000.0 + 50.0 * f64::from(n));
-            assert!(o.out);
-            let alpha = 1.0 - Curve::InOut.at(n as f32 / 5.0);
-            assert!((o.alpha - alpha).abs() < 1e-6, "{n}: {}", o.alpha);
-        }
-        // Exactly at the bottom: on the new track's position, and no longer fading out.
-        let o = after(&mut s, &mut c, 50, playing(70_000.0, 2));
-        assert_eq!((o.position_ms, o.out, o.alpha), (70_045.0, false, 0.0));
-        // The next frame runs on: it does not jump to the target a second time.
+        after(&mut s, &mut c, 50, playing(70_000.0, 2));
+        // It does not jump to the target a second time: a drift closes by the rate.
         let o = after(&mut s, &mut c, 50, playing(70_100.0, 2));
-        assert!((o.position_ms - 70_095.5).abs() < 1e-6, "{}", o.position_ms);
-        assert!((o.alpha - Curve::InOut.at(0.2)).abs() < 1e-6, "{}", o.alpha);
-    }
-
-    #[test]
-    fn the_fading_line_runs_on_at_the_speed_of_playback() {
-        let (mut s, mut c) = started(2.0);
-        let next = Input {
-            speed: 2.0,
-            ..playing(70_000.0, 2)
-        };
-        assert_eq!(after(&mut s, &mut c, 50, next).position_ms, 10_100.0);
+        assert!((o.position_ms - 70_055.0).abs() < 1e-6, "{}", o.position_ms);
     }
 
     #[test]
@@ -592,36 +543,102 @@ mod tests {
         view
     }
 
+    /// What the line makes of `view`: progress and position.
+    fn applied(line: &mut Line, c: &Clock, mut view: crate::screen::View) -> (f32, Option<u64>) {
+        line.apply(&mut view, c.now());
+        (view.progress, view.position_ms)
+    }
+
     #[test]
-    fn the_line_keeps_the_old_fraction_while_the_fill_fades_out() {
+    fn a_seek_glides_the_edge_and_its_position() {
         let mut c = Clock::new();
         let mut line = Line::default();
-        let mut last = view(c.now(), 1, 50_000, Some(100_000));
-        line.apply(&mut last, c.now());
-        assert_eq!(last.progress, 0.5);
-        assert_eq!(last.fill, 1.0);
-        for _ in 0..10 {
-            c.tick();
-            last = view(c.now(), 1, 50_000 + c.ms, Some(100_000));
-            line.apply(&mut last, c.now());
-        }
-        assert!((last.progress - 0.502).abs() < 1e-4, "{}", last.progress);
-        // A seek glides: the line and its position are not yet where the status says.
+        let first = applied(&mut line, &c, view(c.now(), 1, 50_000, Some(100_000)));
+        assert_eq!(first.0, 0.5);
         c.tick();
-        let mut seek = view(c.now(), 1, 80_000, Some(100_000));
-        line.apply(&mut seek, c.now());
-        let shown = seek.position_ms.expect("a position");
-        assert!(shown > 50_200 && shown < 80_000, "{shown}");
-        assert!((seek.progress - shown as f32 / 100_000.0).abs() < 1e-4);
-        let kept = seek.progress;
-        // A new track: for 100 ms the fill fades out over the old track's place.
-        for _ in 0..5 {
+        let (progress, position) = applied(&mut line, &c, view(c.now(), 1, 80_000, Some(100_000)));
+        let shown = position.expect("a position");
+        assert!(shown > 50_000 && shown < 80_000, "{shown}");
+        assert!((progress - shown as f32 / 100_000.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_new_track_runs_the_edge_home() {
+        let mut c = Clock::new();
+        let mut line = Line::default();
+        applied(&mut line, &c, view(c.now(), 1, 50_000, Some(100_000)));
+        c.tick();
+        let begins = c.ms;
+        // The track runs on from 2 s of 200 s.
+        let place = |c: &Clock| 2_000 + c.ms - begins;
+        let mut last = 0.5;
+        for frame in 0..=HOME_MS as u64 / FRAME_MS {
+            let at = place(&c);
+            let (progress, position) = applied(&mut line, &c, view(c.now(), 2, at, Some(200_000)));
+            assert_eq!(position, Some(at), "the time is the new track's");
+            match frame {
+                0 => assert_eq!(progress, 0.5, "it starts where it stood"),
+                // At the end the new track's own pace is all that is left.
+                _ => assert!(
+                    progress < last + FRAME_MS as f32 / 200_000.0,
+                    "{frame}: {progress} after {last}"
+                ),
+            }
+            if frame * FRAME_MS == 260 {
+                assert!(progress < 0.08, "fast at first: {progress}");
+            }
+            last = progress;
             c.tick();
-            let mut next = view(c.now(), 2, 10_000, Some(200_000));
-            line.apply(&mut next, c.now());
-            assert_eq!(next.progress, kept);
-            assert!(next.fill < 1.0, "{}", next.fill);
         }
+        assert_eq!(last, (place(&c) - FRAME_MS) as f32 / 200_000.0);
+    }
+
+    #[test]
+    fn a_second_new_track_runs_on_from_where_the_edge_is() {
+        let mut c = Clock::new();
+        let mut line = Line::default();
+        applied(&mut line, &c, view(c.now(), 1, 90_000, Some(100_000)));
+        let mut last = 0.9;
+        for _ in 0..6 {
+            c.tick();
+            last = applied(&mut line, &c, view(c.now(), 2, 0, Some(100_000))).0;
+        }
+        c.tick();
+        let next = applied(&mut line, &c, view(c.now(), 3, 0, Some(100_000))).0;
+        assert_eq!(next, last);
+    }
+
+    #[test]
+    fn the_edge_runs_home_to_a_track_without_a_length() {
+        let mut c = Clock::new();
+        let mut line = Line::default();
+        applied(&mut line, &c, view(c.now(), 1, 50_000, Some(100_000)));
+        let bare = |c: &Clock| {
+            let mut bare = view(c.now(), 2, 0, None);
+            bare.position_ms = None;
+            bare
+        };
+        c.tick();
+        assert_eq!(applied(&mut line, &c, bare(&c)).0, 0.5);
+        c.ms += HOME_MS as u64 / 2;
+        let half = applied(&mut line, &c, bare(&c)).0;
+        assert!(half > 0.0 && half < 0.1, "{half}");
+        c.ms += HOME_MS as u64 / 2;
+        assert_eq!(applied(&mut line, &c, bare(&c)).0, 0.0);
+    }
+
+    #[test]
+    fn a_track_after_nothing_starts_at_its_place() {
+        let mut c = Clock::new();
+        let mut line = Line::default();
+        applied(&mut line, &c, view(c.now(), 1, 50_000, Some(100_000)));
+        let mut none = view(c.now(), 1, 0, None);
+        none.position_ms = None;
+        c.tick();
+        applied(&mut line, &c, none);
+        c.tick();
+        let first = applied(&mut line, &c, view(c.now(), 2, 1_000, Some(100_000)));
+        assert_eq!(first.0, 0.01);
     }
 
     #[test]
@@ -630,10 +647,8 @@ mod tests {
         let mut line = Line::default();
         let mut bare = view(c.now(), 1, 5_000, None);
         bare.progress = 0.25;
-        bare.fill = 0.5;
         line.apply(&mut bare, c.now());
         assert_eq!(bare.progress, 0.25);
         assert_eq!(bare.position_ms, Some(5_000));
-        assert_eq!(bare.fill, 1.0, "the line sets the fill");
     }
 }

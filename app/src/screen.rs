@@ -110,8 +110,6 @@ pub struct View {
     pub album: String,
     /// 0 to 1.
     pub progress: f32,
-    /// How visible the progress fill is: a change of track fades it out and in.
-    pub fill: f32,
     pub palette: Palette,
     /// The new screen's colours, held like `palette`.
     pub scene: Scene,
@@ -734,7 +732,6 @@ impl Screen {
             artist,
             album,
             progress: self.progress(now),
-            fill: 1.0,
             palette: Palette::resolve(colours.as_ref()),
             scene: derive(colours.as_ref()),
             cover: match (image, &self.held) {
