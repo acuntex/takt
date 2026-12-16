@@ -98,4 +98,7 @@ exclude_re = [
   # loop never ends (the run reports a timeout).
   '^src/batch\.rs:\d+:\d+: replace (< with <=|&& with \|\|) in drop_flat',
   '^src/batch\.rs:\d+:39: replace \+ with \* in drop_flat',
+  # `beat.at > now` against `>=` in the `held.retain` of `Music::step`: a held beat dated exactly `now`
+  # has just sounded or was passed over, and `server_beat` passes over it again in the next step.
+  '^src/music\.rs:\d+:41: replace > with >= in Music::step',
 ]

@@ -1059,13 +1059,37 @@ mod tests {
 
     #[test]
     fn the_pulse_does_not_fill_slow_server_beats() {
+        for offset in OFFSETS {
+            let mut rig = Rig::new();
+            rig.pulse = Some((500, 500, true));
+            rig.run_to(2_000);
+            rig.beats(&every(1_000, 4_500 + offset, 12_000), 0);
+            rig.run_to(11_000);
+            let gaps = rig.gaps(4_490.0 + offset as f32);
+            let even = gaps.iter().all(|gap| near(*gap / 1_000.0, 1.0));
+            assert!(gaps.len() > 4 && even, "{offset}: {gaps:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_pulse_the_source_ends_soon_after_the_servers_last_beat() {
         let mut rig = Rig::new();
-        rig.pulse = Some((500, 500, true));
-        rig.run_to(2_000);
-        rig.beats(&every(1_000, 4_500, 12_000), 0);
-        rig.run_to(11_000);
-        let late: Vec<f32> = rig.gaps(4_400.0);
-        assert!(late.iter().all(|gap| near(*gap / 1_000.0, 1.0)), "{late:?}");
+        rig.beats(&every(500, 1_000, 3_001), 0);
+        assert_eq!(rig.run_to(3_350).source, Source::Server);
+        assert_eq!(rig.run_to(3_400).source, Source::Onsets);
+    }
+
+    #[test]
+    fn fast_server_beats_all_sound_whatever_the_pulse() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((600, 600, true));
+        rig.beats(&every(270, 1_200, 4_000), 0);
+        rig.run_to(3_000);
+        let gaps = rig.gaps(1_190.0);
+        assert!(
+            gaps.len() > 4 && gaps.iter().all(|gap| near(*gap / 1_000.0, 0.27)),
+            "{gaps:?}"
+        );
     }
 
     #[test]
