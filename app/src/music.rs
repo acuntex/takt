@@ -226,6 +226,21 @@ impl Music {
         }
     }
 
+    /// A track change, or a clear of everything from the server: only the count of the beats and
+    /// the stream's range go on.
+    pub fn clear(&mut self) {
+        *self = Self {
+            next_id: self.next_id,
+            calibration: std::mem::take(&mut self.calibration),
+            ..Self::new(self.last)
+        };
+    }
+
+    /// A new connection to the daemon: its stream's range is learnt anew.
+    pub fn reset_calibration(&mut self) {
+        self.calibration = Calibration::default();
+    }
+
     /// New frames from the queue, taken [`crate::react::LEAD`] early.
     pub fn push(&mut self, frames: Vec<Frame>) {
         for frame in frames {
@@ -248,10 +263,14 @@ impl Music {
         }
     }
 
-    /// The facts at `now`; `queue` is looked at for what is further ahead.
-    pub fn step(&mut self, now: Instant, _playing: bool, queue: &Queue) -> Facts {
+    /// The facts at `now`; `queue` is looked at for what is further ahead. While nothing plays
+    /// there are none, and nothing is kept.
+    pub fn step(&mut self, now: Instant, playing: bool, queue: &Queue) -> Facts {
         let dt = secs(self.last, now).min(STEP_MAX);
         self.last = now;
+        if !playing {
+            self.clear();
+        }
         self.hear(now);
         if self.loudness.at.is_some() {
             let range = self.calibration.range.bounds();
@@ -267,6 +286,9 @@ impl Music {
         self.tempo.step(now, 0.0);
         let regular = self.regular.step(now);
         let (source, next) = loop {
+            if !playing {
+                break (Source::Onsets, None);
+            }
             let (source, next) = self.coming(now, queue);
             match next {
                 Some(beat) if beat.at <= now => {
@@ -541,6 +563,7 @@ mod tests {
         pulse: Option<(u64, u64, bool)>,
         /// When `next` said the next beat would be, step by step: (ms of the step, ms of the beat).
         said: Vec<(f32, f32)>,
+        playing: bool,
     }
 
     impl Rig {
@@ -558,6 +581,7 @@ mod tests {
                 heard: Vec::new(),
                 pulse: None,
                 said: Vec::new(),
+                playing: true,
             }
         }
 
@@ -607,7 +631,7 @@ mod tests {
             self.ms = ms;
             let now = self.base + Duration::from_millis(ms);
             self.music.push(self.queue.take_due(now + LEAD));
-            self.facts = self.music.step(now, true, &self.queue);
+            self.facts = self.music.step(now, self.playing, &self.queue);
             if let Some(next) = self.facts.next {
                 self.said.push((ms as f32, ms as f32 + next.ahead * 1000.0));
             }
@@ -1199,5 +1223,177 @@ mod tests {
         rig.send(&loud(1.0));
         let after = rig.jump(34_400).energy;
         assert!(after - before < 0.1, "{before} {after}");
+    }
+
+    /// A rig in the middle of a song with everything in it, at 5 s.
+    fn in_full_swing() -> Rig {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        rig.send(
+            r#"{"stream":{"beat":true,"downbeats":true,"loudness":true,"f_peak":true,"peak":false,"spectrum":16}}"#,
+        );
+        rig.beats(&every(500, 1_000, 8_000), 4);
+        while rig.ms < 5_000 {
+            rig.send(&loud(0.7));
+            rig.send(
+                r#"{"spectrum":[{"in_ms":0,"bins":[40000]}],"f_peak":[{"in_ms":0,"hz":440,"amp":40000}],
+                    "onsets":[{"in_ms":100,"strength":0.9,"band":"low"}]}"#,
+            );
+            rig.run_to(rig.ms + 40);
+        }
+        let f = rig.facts;
+        assert!(f.beats[2].is_some() && f.next.is_some() && f.onsets[0].is_some());
+        assert!(f.loudness > 0.0 && f.energy > 0.3 && f.levels[0] > 0.0);
+        assert!(f.f_peak.amplitude > 0.0);
+        rig
+    }
+
+    /// Nothing is known but what the stream says of itself.
+    fn assert_forgotten(facts: Facts) {
+        assert_eq!((facts.source, facts.confidence), (Source::Onsets, 0.0));
+        assert_eq!((facts.beats, facts.next), ([None; 3], None));
+        assert_eq!((facts.onsets, facts.levels), ([None; 3], [0.0; BANDS]));
+        assert_eq!((facts.loudness, facts.energy), (0.0, 0.0));
+        assert_eq!(facts.f_peak.amplitude, 0.0);
+        assert!(facts.gate && facts.downbeats);
+    }
+
+    #[test]
+    fn a_pause_forgets_everything_but_the_ids() {
+        let mut rig = in_full_swing();
+        let id = rig.facts.beats[0].unwrap().id;
+        // The queue still holds beats: none sounds while nothing plays.
+        rig.playing = false;
+        rig.pulse = None;
+        assert_forgotten(rig.run_to(5_016));
+        assert_forgotten(rig.run_to(6_100));
+        rig.playing = true;
+        let beat = rig.run_to(6_600).beats[0].expect("the beat of 6.5 s");
+        assert_eq!(beat.id, id + 1, "ids go on");
+        assert!(near(beat.age, 0.1));
+        assert_eq!(rig.facts.beats[1], None);
+    }
+
+    #[test]
+    fn a_clear_forgets_everything_but_the_ids_and_the_range() {
+        let mut rig = in_full_swing();
+        let id = rig.facts.beats[0].unwrap().id;
+        let range = rig.music.calibration.range;
+        assert_ne!(range, calib::Loudness::new());
+        rig.pulse = None;
+        rig.send(r#"{"clear":"all"}"#);
+        rig.music.clear();
+        assert_forgotten(rig.jump(5_056));
+        assert_eq!(rig.music.calibration.range, range);
+        rig.beats(&[5_600, 6_100], 0);
+        let facts = rig.run_to(5_700);
+        assert_eq!(facts.beats[0].unwrap().id, id + 1);
+        assert_eq!(facts.beats[1], None);
+    }
+
+    #[test]
+    fn a_new_connection_learns_the_range_anew() {
+        let mut rig = in_full_swing();
+        assert_ne!(rig.music.calibration.bands, calib::Bands::new());
+        rig.music.reset_calibration();
+        assert_eq!(rig.music.calibration.range, calib::Loudness::new());
+        assert_eq!(rig.music.calibration.bands, calib::Bands::new());
+    }
+
+    #[test]
+    fn the_quiet_before_a_clear_says_nothing_about_what_follows() {
+        let mut rig = Rig::new();
+        assert!(!stream(&mut rig, &loud(0.1), 2_000).gate);
+        rig.music.clear();
+        assert!(rig.run_to(rig.ms + 16).gate);
+    }
+
+    /// The made-up recording through the queue, with the clears of the screen; the facts every
+    /// 4 ms, with their time.
+    fn session() -> Vec<(u64, Facts)> {
+        let text = include_str!("../fixtures/session/events.jsonl");
+        let mut rig = Rig::new();
+        let (mut out, mut title) = (Vec::new(), None);
+        let mut lines = crate::session::lines(text).into_iter().peekable();
+        while lines.peek().is_some() {
+            while let Some(line) = lines.next_if(|line| line.t_ms <= rig.ms as f64) {
+                if line.name == "status" {
+                    let new = line.data["title"].as_str().map(str::to_owned);
+                    if title.replace(new.clone()).is_some_and(|old| old != new) {
+                        rig.music.clear();
+                    }
+                } else {
+                    if line.data["clear"] == "all" {
+                        rig.music.clear();
+                    }
+                    rig.send(&line.data.to_string());
+                }
+            }
+            out.push((rig.ms, rig.jump(rig.ms + 4)));
+        }
+        out.iter().map(|(ms, facts)| (ms + 4, *facts)).collect()
+    }
+
+    #[test]
+    fn the_made_up_session_gives_the_expected_facts() {
+        let session = session();
+        let at = |ms: u64| session.iter().find(|(at, _)| *at == ms).expect("a step").1;
+
+        // A first play before the lock.
+        let facts = at(3_000);
+        assert_eq!(facts.source, Source::Onsets);
+        assert_eq!((facts.beats, facts.next), ([None; 3], None));
+        assert_eq!(facts.onsets[0].expect("a kick").strength, 0.8);
+        assert!(facts.gate && !facts.downbeats && facts.levels[0] > facts.levels[15]);
+
+        // The pulse has locked: 112 BPM from 0.4 s on, so 9.5071 s was beat 17.
+        let facts = at(10_000);
+        assert_eq!((facts.source, facts.confidence), (Source::Pulse, 0.85));
+        let beats = facts.beats.map(|b| b.expect("three beats"));
+        assert!((beats[0].age - 0.493).abs() < 0.01, "{beats:?}");
+        assert!((beats[2].age - beats[0].age - 2.0 * 0.5357).abs() < 0.01);
+        assert!(beats.iter().all(|b| b.strength == 0.8 && !b.downbeat));
+        assert!((facts.next.unwrap().ahead - 0.043).abs() < 0.01);
+
+        // The second track: nothing of the first one is left before its first beat.
+        let facts = at(14_100);
+        assert_eq!((facts.source, facts.beats), (Source::Server, [None; 3]));
+        assert!(facts.downbeats && facts.next.unwrap().downbeat);
+
+        // Its beats are known: every 0.6 s from 14.2 s on, every fourth a one.
+        let facts = at(20_000);
+        assert_eq!((facts.source, facts.confidence), (Source::Server, 1.0));
+        let beats = facts.beats.map(|b| b.expect("three beats"));
+        assert!(near(beats[0].age, 0.4) && near(beats[1].age, 1.0));
+        assert_eq!(beats.map(|b| b.downbeat), [false, true, false]);
+        let next = facts.next.expect("a beat ahead");
+        assert!(near(next.ahead, 0.2) && !next.downbeat);
+        assert_eq!((beats[0].strength, next.strength), (0.8, 0.8));
+        assert!(facts.energy > 0.2 && facts.f_peak.hz > 70.0);
+    }
+
+    #[test]
+    fn the_made_up_session_sounds_every_beat_once() {
+        let mut heard: Vec<(u64, f32)> = Vec::new();
+        for (ms, facts) in session() {
+            for beat in facts.beats.iter().rev().flatten() {
+                if heard.last().is_none_or(|(id, _)| beat.id > *id) {
+                    heard.push((beat.id, ms as f32 - beat.age * 1_000.0));
+                }
+            }
+        }
+        let ids: Vec<u64> = heard.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, (0..heard.len() as u64).collect::<Vec<_>>());
+        for (track, period) in [(0.0..14_000.0, 535.7), (14_000.0..30_000.0, 600.0)] {
+            let at: Vec<f32> = heard
+                .iter()
+                .map(|(_, ms)| *ms)
+                .filter(|ms| track.contains(ms))
+                .collect();
+            assert!(at.len() > 13, "{at:?}");
+            for pair in at.windows(2) {
+                assert!((pair[1] - pair[0] - period).abs() < 12.0, "{pair:?}");
+            }
+        }
     }
 }
