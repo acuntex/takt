@@ -9,8 +9,9 @@
 
 use std::time::{Duration, Instant};
 
+use crate::onsets::MIN_STRENGTH;
 use crate::react::{BANDS, BEAT_LEAD_MS};
-use crate::viz::{Data, Frame, Queue};
+use crate::viz::{Band, Data, Frame, Queue};
 
 /// Where the beats come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,11 @@ pub struct Facts {
 /// Two beats of the server closer than this are one.
 const BEAT_APART: Duration = Duration::from_millis(250);
 
+/// A peak or an onset this close to a beat is its hit.
+const HIT_NEAR: Duration = Duration::from_millis(60);
+/// The strength of a beat nobody heard a hit at.
+const NO_STRENGTH: f32 = 0.5;
+
 /// A beat still to come.
 #[derive(Debug, Clone, Copy)]
 struct Coming {
@@ -109,6 +115,9 @@ pub struct Music {
     /// The last three beats, the newest first.
     beats: [Option<Sounded>; 3],
     next_id: u64,
+    /// The server's peaks and the onsets that count, taken from the queue: what tells a beat's
+    /// strength.
+    hits: Vec<Frame>,
 }
 
 impl Music {
@@ -117,6 +126,7 @@ impl Music {
             held: Vec::new(),
             beats: [None; 3],
             next_id: 0,
+            hits: Vec::new(),
         }
     }
 
@@ -124,6 +134,9 @@ impl Music {
     pub fn push(&mut self, frames: Vec<Frame>) {
         for frame in frames {
             self.held.extend(server_beat(&frame));
+            if hit(&frame).is_some() {
+                self.hits.push(frame);
+            }
         }
     }
 
@@ -132,11 +145,16 @@ impl Music {
         let (source, next) = loop {
             let (source, next) = self.coming(queue);
             match next {
-                Some(beat) if beat.at <= now => self.sound(beat),
+                Some(beat) if beat.at <= now => {
+                    let strength = self.strength(beat.at, queue);
+                    self.sound(beat, strength);
+                }
                 _ => break (source, next),
             }
         };
         self.held.retain(|beat| beat.at > now);
+        // Every beat up to now has sounded.
+        self.hits.retain(|frame| frame.at + HIT_NEAR >= now);
         Facts {
             source,
             confidence: match source {
@@ -154,7 +172,7 @@ impl Music {
             }),
             next: next.map(|beat| Next {
                 ahead: secs(now, beat.at),
-                strength: 0.5,
+                strength: self.strength(beat.at, queue),
                 downbeat: beat.downbeat,
             }),
             onsets: [None; 3],
@@ -187,11 +205,27 @@ impl Music {
         (source, server)
     }
 
-    fn sound(&mut self, beat: Coming) {
+    /// How hard the beat at `at` is hit: the server's peak there, else the low onset, else half.
+    fn strength(&self, at: Instant, queue: &Queue) -> f32 {
+        let (mut peak, mut low) = (None, None);
+        for frame in self.hits.iter().chain(queue.ahead()) {
+            if frame.at.max(at) - frame.at.min(at) > HIT_NEAR {
+                continue;
+            }
+            match hit(frame) {
+                Some(Struck::Peak(s)) => peak = Some(s.max(peak.unwrap_or(0.0))),
+                Some(Struck::Onset(s, Band::Low)) => low = Some(s.max(low.unwrap_or(0.0))),
+                _ => {}
+            }
+        }
+        peak.or(low).unwrap_or(NO_STRENGTH)
+    }
+
+    fn sound(&mut self, beat: Coming, strength: f32) {
         let sounded = Sounded {
             id: self.next_id,
             at: beat.at,
-            strength: 0.5,
+            strength,
             downbeat: beat.downbeat,
         };
         self.next_id += 1;
@@ -209,6 +243,25 @@ fn server_beat(frame: &Frame) -> Option<Coming> {
                 .unwrap_or(frame.at),
             downbeat,
         }),
+        _ => None,
+    }
+}
+
+/// Something struck, and how hard (0 to 1).
+enum Struck {
+    Peak(f32),
+    Onset(f32, Band),
+}
+
+/// The hit in a frame: one of the server's peaks, or an onset strong enough to count.
+fn hit(frame: &Frame) -> Option<Struck> {
+    match frame.data {
+        // The server's peaks are small numbers: half of those on a beat are below a fifth of the
+        // range. The root spreads them out.
+        Data::Peak(strength) => Some(Struck::Peak((f32::from(strength) / 255.0).sqrt())),
+        Data::Onset { strength, band } if strength >= MIN_STRENGTH => {
+            Some(Struck::Onset(strength, band))
+        }
         _ => None,
     }
 }
@@ -420,5 +473,103 @@ mod tests {
         assert!(!rig.run_to(100).downbeats);
         rig.send(&layout(true));
         assert!(rig.run_to(150).downbeats);
+    }
+
+    /// One beat at 1 s with `extra` frames, sent 900 ms ahead: its strength as `next` (300 ms
+    /// before) and as it sounded.
+    fn strength(extra: &str) -> (f32, f32) {
+        let mut rig = Rig::new();
+        rig.run_to(100);
+        rig.beats(&[1_000], 0);
+        rig.send(extra);
+        let next = rig.run_to(700).next.expect("a beat ahead").strength;
+        let sounded = rig.run_to(1_010).beats[0].expect("a beat").strength;
+        (next, sounded)
+    }
+
+    #[test]
+    fn the_peak_near_a_beat_is_its_strength() {
+        assert_eq!(
+            strength(r#"{"peaks":[{"in_ms":960,"strength":255}]}"#),
+            (1.0, 1.0)
+        );
+        let (_, got) = strength(
+            r#"{"peaks":[{"in_ms":850,"strength":64},{"in_ms":910,"strength":9}],
+                "onsets":[{"in_ms":900,"strength":0.9,"band":"low"}]}"#,
+        );
+        let want = (64.0_f32 / 255.0).sqrt();
+        assert!((got - want).abs() < 1e-6, "the stronger peak wins: {got}");
+        // 61 ms off on either side is another hit.
+        for in_ms in [839, 961] {
+            let peak = format!(r#"{{"peaks":[{{"in_ms":{in_ms},"strength":255}}]}}"#);
+            assert_eq!(strength(&peak).1, NO_STRENGTH, "{in_ms}");
+        }
+    }
+
+    #[test]
+    fn without_a_peak_the_low_onset_counts() {
+        let onset = |in_ms: u32, strength: f32, band: &str| {
+            format!(r#"{{"onsets":[{{"in_ms":{in_ms},"strength":{strength},"band":"{band}"}}]}}"#)
+        };
+        for in_ms in [840, 900, 960] {
+            assert_eq!(strength(&onset(in_ms, 0.75, "low")), (0.75, 0.75));
+        }
+        for in_ms in [839, 961] {
+            assert_eq!(strength(&onset(in_ms, 0.75, "low")).1, NO_STRENGTH);
+        }
+        assert_eq!(strength(&onset(900, 0.75, "mid")).1, NO_STRENGTH);
+        assert_eq!(strength(&onset(900, 0.75, "high")).1, NO_STRENGTH);
+        assert_eq!(strength(&onset(900, 0.2, "low")).1, NO_STRENGTH, "too weak");
+        assert_eq!(strength(&onset(900, 0.3, "low")).1, 0.3);
+    }
+
+    #[test]
+    fn without_both_it_is_half() {
+        assert_eq!(strength("{}"), (NO_STRENGTH, NO_STRENGTH));
+        assert_eq!(NO_STRENGTH, 0.5);
+    }
+
+    #[test]
+    fn the_next_beats_strength_is_read_ahead() {
+        let mut rig = Rig::new();
+        rig.beats(&[2_000], 0);
+        assert_eq!(rig.run_to(1_000).next.unwrap().strength, NO_STRENGTH);
+        rig.run_to(1_600);
+        rig.send(r#"{"onsets":[{"in_ms":390,"strength":0.8,"band":"low"}]}"#);
+        assert_eq!(rig.run_to(1_616).next.unwrap().strength, 0.8, "queued");
+        // The onset (1990 ms) has left the queue, then it has been heard, the beat has not.
+        assert_eq!(rig.run_to(1_900).next.unwrap().strength, 0.8, "taken");
+        assert_eq!(rig.run_to(1_995).next.unwrap().strength, 0.8, "heard");
+        assert_eq!(rig.run_to(2_000).beats[0].unwrap().strength, 0.8);
+    }
+
+    #[test]
+    fn a_sounded_strength_never_changes() {
+        let mut rig = Rig::new();
+        rig.beats(&[1_000], 0);
+        assert_eq!(rig.run_to(1_010).beats[0].unwrap().strength, NO_STRENGTH);
+        rig.send(r#"{"peaks":[{"in_ms":20,"strength":255}]}"#);
+        assert_eq!(rig.run_to(1_100).beats[0].unwrap().strength, NO_STRENGTH);
+    }
+
+    #[test]
+    fn a_beat_that_sounds_late_finds_its_peak() {
+        let mut rig = Rig::new();
+        rig.beats(&[1_000, 1_500], 0);
+        rig.send(r#"{"peaks":[{"in_ms":1000,"strength":255}]}"#);
+        rig.run_to(500);
+        let beats = rig.jump(3_000).beats;
+        assert_eq!(beats[1].unwrap().strength, 1.0);
+        assert_eq!(beats[0].unwrap().strength, NO_STRENGTH);
+    }
+
+    #[test]
+    fn hits_are_not_kept_for_long() {
+        let mut rig = Rig::new();
+        for _ in 0..40 {
+            rig.send(r#"{"peaks":[{"in_ms":200,"strength":9}]}"#);
+            rig.run_to(rig.ms + 250);
+        }
+        assert!(rig.music.hits.len() <= 6, "{}", rig.music.hits.len());
     }
 }
