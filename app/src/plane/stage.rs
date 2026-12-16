@@ -14,6 +14,7 @@ use super::knowledge::Knowledge;
 use super::layout::{Layout, PLANE};
 use super::sky::Sky;
 use super::title::{self, Fitted};
+use super::wave::Swell;
 use super::{cover, floor, ridge, texts};
 use crate::art;
 use crate::bar::Place;
@@ -246,6 +247,8 @@ pub struct Stage {
     moves: Moves,
     tick: f32,
     gain: f32,
+    /// The sky's waves and inhale.
+    swell: Swell,
     knowledge: Knowledge,
     /// How far the knowledge line has settled.
     settled: f32,
@@ -276,6 +279,7 @@ impl Stage {
             moves: Moves::REST,
             tick: 0.0,
             gain: 0.0,
+            swell: Swell::new(),
             knowledge: Knowledge::new(),
             settled: 0.0,
             last: None,
@@ -501,7 +505,7 @@ impl Stage {
             Pick::Nothing => {}
             Pick::Shown => {
                 if let Some(sky) = self.shown.as_ref().and_then(|s| s.sky.as_ref()) {
-                    sky.draw(&mut self.sky, self.layout);
+                    sky.draw(&mut self.sky, self.layout, &self.swell);
                 }
             }
             Pick::Sleeve => {
@@ -515,7 +519,7 @@ impl Stage {
                     self.sleeve = Some((colours, Sky::sleeve(field, wedge)));
                 }
                 if let Some((_, sky)) = &self.sleeve {
-                    sky.draw(&mut self.sky, self.layout);
+                    sky.draw(&mut self.sky, self.layout, &self.swell);
                 }
             }
         }
@@ -1069,7 +1073,7 @@ mod tests {
         put_on(&mut stage, &v);
         let dots = |sky: &Sky| {
             let mut batch = Batch::default();
-            sky.draw(&mut batch, Layout::at(0.0));
+            sky.draw(&mut batch, Layout::at(0.0), &Swell::new());
             batch.vertices().to_vec()
         };
         stage.lay_sky(&v, false);
