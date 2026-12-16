@@ -84,6 +84,28 @@ pub struct Facts {
     pub energy: f32,
 }
 
+impl Facts {
+    /// Nothing heard: no beat, no onset, no level, the gate shut.
+    pub fn quiet() -> Self {
+        Self {
+            source: Source::Onsets,
+            confidence: 0.0,
+            downbeats: false,
+            beats: [None; 3],
+            next: None,
+            onsets: [None; 3],
+            levels: [0.0; BANDS],
+            f_peak: FPeak {
+                hz: 0.0,
+                amplitude: 0.0,
+            },
+            loudness: 0.0,
+            gate: false,
+            energy: 0.0,
+        }
+    }
+}
+
 /// Two beats of the server closer than this are one.
 const BEAT_APART: Duration = Duration::from_millis(250);
 
