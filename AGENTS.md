@@ -53,7 +53,7 @@ check needs.
 ## CI
 
 `.github/workflows/ci.yml` runs the gates that need no hardware on every pull request: `lint`,
-`test`, `arm` (ARMv7 against the TV's glibc 2.24), `web`, `format`, `secrets` and `picture` (stills
+`test`, `arm` (ARMv7 against the TV's glibc 2.24), `repo`, `format`, `secrets` and `picture` (stills
 with software GL). `pr title` checks the pull request title. A deploy and the Channel check stay
 local. `release.yml` (tag `v*`, or a dry run by hand) verifies, builds the Channel IPK and creates a
 DRAFT release; it never publishes.

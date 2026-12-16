@@ -1,6 +1,6 @@
 # Continuous integration for the daemon and the native app.
 #
-# The job names `lint`, `test`, `arm`, `web`, `format`, `secrets` and `picture` are the gates a
+# The job names `lint`, `test`, `arm`, `repo`, `format`, `secrets` and `picture` are the gates a
 # branch protection rule can refer to; renaming one silently drops it from that set.
 #
 # The ARMv7 job cross-links the daemon with zig for glibc 2.24, which is what the TV
@@ -117,7 +117,7 @@ jobs:
       - name: Picture test
         run: node scripts/picture-test.js app/target/release/takt-app
 
-  web:
+  repo:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
