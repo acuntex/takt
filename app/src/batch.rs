@@ -323,7 +323,7 @@ pub(crate) mod tests {
     /// colour drawn over itself stays itself).
     pub(crate) fn coverage(batch: &Batch, (x, y): (f32, f32)) -> f32 {
         let mut most = 0.0_f32;
-        for t in batch.vertices().chunks_exact(3) {
+        for t in batch.vertices().as_chunks::<3>().0 {
             let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos];
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             if area == 0.0 {
@@ -875,7 +875,9 @@ pub(crate) mod tests {
     fn layers(batch: &Batch, (x, y): (f32, f32)) -> usize {
         batch
             .vertices()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(|t| {
                 let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos];
                 let side = |p: [f32; 2], q: [f32; 2]| {
