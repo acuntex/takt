@@ -31,6 +31,7 @@ mod luna;
 mod memo;
 mod motion;
 mod onsets;
+mod overlay;
 mod palette;
 mod pixels;
 mod plan;
@@ -293,7 +294,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         (SETTINGS_OUT_MS, anim::Curve::CoverOut),
         Instant::now(),
     );
-    let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
+    let mut pin_answer: PinAnswer = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
     let mut dock_presence = anim::Presence::new(
@@ -375,7 +376,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // A sent Play or Pause shows before the daemon has confirmed it.
         playing.playing = dock.settle(view.playing, started);
         // An open layer keeps normal idle off; it dims and closes itself instead (see `Settings`).
-        if settings.is_open() || hint.visible() {
+        if overlay::top(hint.visible(), settings.is_open()) != overlay::Layer::Controls {
             idle.hold(started);
         } else {
             idle.update(started, idle::Kind::of(&view));
@@ -409,64 +410,42 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     settings.type_text(event::text_of(&typed));
                     continue;
                 }
-                match input {
-                    Some(event::Input::Window(change)) => match change {
-                        event::Window::Hidden => hidden = true,
-                        event::Window::Shown => {
-                            hidden = false;
-                            idle.touch(started, idle::Kind::of(&view));
+                let pointer = match input {
+                    Some(event::Input::Window(change)) => {
+                        match change {
+                            event::Window::Hidden => hidden = true,
+                            event::Window::Shown => {
+                                hidden = false;
+                                idle.touch(started, idle::Kind::of(&view));
+                            }
+                            // Home or an overlay took the focus: no dock, no focus look, the music
+                            // and the picture go on.
+                            event::Window::FocusLost => dock.close(),
+                            event::Window::FocusGained => {}
                         }
-                        // Home or an overlay took the focus: no dock, no focus look, the music and
-                        // the picture go on.
-                        event::Window::FocusLost => dock.close(),
-                        event::Window::FocusGained => {}
-                    },
-                    Some(event::Input::Motion { x, y }) if hint.visible() => {
-                        hint.pointer_moved(restart_draw::hit(x as f32, y as f32));
+                        None
                     }
-                    Some(event::Input::Press { x, y }) if hint.visible() => {
-                        hint.pointer_pressed(restart_draw::hit(x as f32, y as f32));
+                    Some(event::Input::Motion { x, y }) => Some((overlay::Pointer::Move, x, y)),
+                    Some(event::Input::Press { x, y }) => Some((overlay::Pointer::Press, x, y)),
+                    Some(event::Input::Release { x, y }) => Some((overlay::Pointer::Release, x, y)),
+                    _ => None,
+                };
+                if let Some((kind, x, y)) = pointer {
+                    let effects = overlay::pointer(
+                        kind,
+                        x as f32,
+                        y as f32,
+                        &mut hint,
+                        &mut settings,
+                        &mut dock,
+                        &playing,
+                        started,
+                        &mut luna,
+                    );
+                    let outside = (&mut control, &mut dock, &mut pin_answer);
+                    if carry_out(effects, outside, (&daemon, sdl), started) {
+                        return Ok(());
                     }
-                    Some(event::Input::Release { x, y }) if hint.visible() => {
-                        let target = restart_draw::hit(x as f32, y as f32);
-                        hint.pointer_released_at(target, started, &mut luna);
-                    }
-                    Some(event::Input::Motion { x, y }) if settings.is_open() => {
-                        settings.pointer_moved(settings_target(&settings, x as f32, y as f32));
-                    }
-                    Some(event::Input::Press { x, y }) if settings.is_open() => {
-                        settings.pointer_pressed(settings_target(&settings, x as f32, y as f32));
-                    }
-                    Some(event::Input::Release { x, y }) if settings.is_open() => {
-                        let target = settings_target(&settings, x as f32, y as f32);
-                        let act = settings.pointer_released_at(target, started);
-                        settings_act(
-                            act,
-                            &mut dock,
-                            &mut control,
-                            &mut pin_answer,
-                            (&daemon, sdl),
-                            started,
-                        );
-                    }
-                    Some(event::Input::Motion { x, y }) => {
-                        dock.pointer_moved(dock_draw::hit(x as f32, y as f32), &playing, started);
-                    }
-                    Some(event::Input::Press { x, y }) => {
-                        let hit = dock_draw::hit(x as f32, y as f32);
-                        dock.pointer_pressed(hit, &playing, started);
-                    }
-                    Some(event::Input::Release { x, y }) => {
-                        let hit = dock_draw::hit(x as f32, y as f32);
-                        let act = dock.pointer_released(hit, &playing, started);
-                        if act == Do::OpenSettings {
-                            settings.open(started);
-                            dock.close();
-                        } else if act_on(act, &mut control, &mut dock, started) {
-                            return Ok(());
-                        }
-                    }
-                    _ => {}
                 }
                 // The remote's cursor belongs to the pointer: a key (an arrow, OK, Back) puts the
                 // cursor away, a move brings it back.
@@ -483,36 +462,18 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 }
                 if let Some(event::Input::Key(code)) = input {
                     if let Some(key) = event::key(code) {
-                        control.press(key, started);
-                        if let Some(transport) = control::media(key).filter(|_| track) {
-                            dock.sent(transport, started);
-                            // Not over Settings, and not on a dimmed idle screen.
-                            if !settings.is_open() && !idle.is_idle() {
-                                dock.raise(started);
-                            }
-                        }
-                        // The hint takes its keys before the dock and Settings do; Back closes
-                        // only the hint.
-                        if hint.key(key, started, &mut luna) == restart::Taken::Yes {
-                            continue;
-                        }
-                        if settings.is_open() {
-                            let act = settings.key_at(key, started);
-                            settings_act(
-                                act,
-                                &mut dock,
-                                &mut control,
-                                &mut pin_answer,
-                                (&daemon, sdl),
-                                started,
-                            );
-                            continue;
-                        }
-                        let act = dock.key(key, &playing, started);
-                        if act == Do::OpenSettings {
-                            settings.open(started);
-                            dock.close();
-                        } else if act_on(act, &mut control, &mut dock, started) {
+                        let effects = overlay::key(
+                            key,
+                            &mut hint,
+                            &mut settings,
+                            &mut dock,
+                            &playing,
+                            idle.is_idle(),
+                            started,
+                            &mut luna,
+                        );
+                        let outside = (&mut control, &mut dock, &mut pin_answer);
+                        if carry_out(effects, outside, (&daemon, sdl), started) {
                             return Ok(());
                         }
                     }
@@ -805,23 +766,36 @@ fn play_intro(
     }
 }
 
-/// The control under the pointer: the card's Close while About is up, else the panel's controls.
-fn settings_target(settings: &Settings, x: f32, y: f32) -> Option<settings::Row> {
-    if settings.about_open() {
-        about_draw::hit(x, y)
-    } else {
-        settings_draw::hit(x, y, settings.draft().is_some())
+/// Carries out what the layers left to do (see `overlay`); true when the app should end.
+fn carry_out(
+    effects: Vec<overlay::Effect>,
+    (control, dock, pin_answer): (&mut Control, &mut Dock, &mut PinAnswer),
+    (daemon, sdl): (&str, ffi::Sdl),
+    now: Instant,
+) -> bool {
+    for effect in effects {
+        match effect {
+            overlay::Effect::Media(transport) => control.transport(transport, now),
+            overlay::Effect::Dock(act) => {
+                if act_on(act, control, dock, now) {
+                    return true;
+                }
+            }
+            overlay::Effect::Settings(act) => settings_act(act, control, pin_answer, (daemon, sdl)),
+        }
     }
+    false
 }
+
+/// The PIN the daemon is asked for, on its way.
+type PinAnswer = Option<std::sync::mpsc::Receiver<Option<String>>>;
 
 /// Carries out what Settings asked for.
 fn settings_act(
     act: Act,
-    dock: &mut Dock,
     control: &mut Control,
-    pin_answer: &mut Option<std::sync::mpsc::Receiver<Option<String>>>,
+    pin_answer: &mut PinAnswer,
     (daemon, sdl): (&str, ffi::Sdl),
-    now: Instant,
 ) {
     // SAFETY: SDL is initialised for the life of the loop; these two calls only toggle text input.
     let keyboard = |on: bool| unsafe {
@@ -843,10 +817,10 @@ fn settings_act(
             control.set_name(name);
         }
         Act::Closed => {
-            // A PIN still on its way belongs to the session that asked: it dies with it.
+            // A PIN still on its way belongs to the session that asked: it dies with it. The
+            // controls came back in `overlay`.
             *pin_answer = None;
             keyboard(false);
-            dock.show_settings(now);
         }
     }
 }

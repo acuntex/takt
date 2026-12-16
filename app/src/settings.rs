@@ -177,8 +177,11 @@ impl Settings {
             self.open
                 && if self.about {
                     *r == Row::Close
+                } else if editing {
+                    matches!(r, Row::Name | Row::Cancel)
                 } else {
-                    !editing || matches!(r, Row::Name | Row::Cancel)
+                    // Cancel shows only during an edit (the focus already passes it by).
+                    *r != Row::Cancel
                 }
         });
     }
@@ -1296,6 +1299,50 @@ mod tests {
         s.pointer_moved(Some(Row::Cancel));
         s.pointer_moved(Some(Row::Done));
         assert_eq!(s.focus(), Row::Cancel, "nothing else takes the pointer");
+    }
+
+    #[test]
+    fn while_editing_only_save_and_cancel_take_the_pointer() {
+        let mut s = named("Kitchen");
+        s.key(Key::Ok);
+        for row in [
+            Row::Pin,
+            Row::Delay,
+            Row::Less,
+            Row::More,
+            Row::Reaction,
+            Row::ReactLess,
+            Row::ReactMore,
+            Row::About,
+            Row::Close,
+            Row::Done,
+        ] {
+            s.pointer_pressed(Some(row));
+            assert_eq!(s.pressed(), None, "{row:?}");
+            assert_eq!(s.focus(), Row::Name, "{row:?}");
+        }
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), Some(Row::Cancel));
+        s.pointer_pressed(Some(Row::Name));
+        assert_eq!(s.pressed(), Some(Row::Name));
+    }
+
+    #[test]
+    fn cancel_takes_the_pointer_only_while_editing() {
+        let t0 = Instant::now();
+        let mut s = named("Kitchen");
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Name, "no focus outside an edit");
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), None, "no press outside an edit");
+        assert_eq!(s.pointer_released_at(Some(Row::Cancel), t0), Act::Nothing);
+        assert_eq!(s.draft(), None);
+        s.key(Key::Ok);
+        s.pointer_moved(Some(Row::Cancel));
+        assert_eq!(s.focus(), Row::Cancel);
+        s.pointer_pressed(Some(Row::Cancel));
+        assert_eq!(s.pressed(), Some(Row::Cancel));
+        assert_eq!(s.pointer_released_at(Some(Row::Cancel), t0), Act::StopText);
     }
 
     #[test]
