@@ -1,6 +1,6 @@
 # Continuous integration for the daemon and the native app.
 #
-# The job names `lint`, `test`, `arm`, `web`, `format` and `secrets` are the gates a
+# The job names `lint`, `test`, `arm`, `web`, `format`, `secrets` and `picture` are the gates a
 # branch protection rule can refer to; renaming one silently drops it from that set.
 #
 # The ARMv7 job cross-links the daemon with zig for glibc 2.24, which is what the TV
@@ -90,6 +90,32 @@ jobs:
       - name: ARMv7 release build of the app
         run: cargo zigbuild --release --locked --target armv7-unknown-linux-gnueabi.2.24
         working-directory: app
+
+  picture:
+    # Draws a few stills of the app with Mesa's software GL: a broken shader or an empty screen is
+    # red (docs/viz-harness.md, "The picture test"). Pinned: the packages below are this image's.
+    runs-on: ubuntu-26.04
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      SDL_VIDEODRIVER: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Install SDL2 and Mesa
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl2-2.0-0 libsdl2-ttf-2.0-0 \
+            libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri fonts-dejavu-core
+      - name: Test of the check
+        run: node scripts/test-picture-test.js
+      - name: Build the app
+        run: cargo build --release --locked
+        working-directory: app
+      - name: Picture test
+        run: node scripts/picture-test.js app/target/release/takt-app
 
   web:
     runs-on: ubuntu-latest
