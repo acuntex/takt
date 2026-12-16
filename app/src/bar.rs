@@ -48,6 +48,11 @@ pub struct Bar {
     run: u32,
     /// Beats since the last flagged one; `None` before the first.
     since: Option<u32>,
+    /// `since` where the count last began at 1: 0 at a flagged one, later after an expected one
+    /// that was not flagged.
+    from: u32,
+    /// The last beat rose to the top: the next one was expected to be a one.
+    last: bool,
     /// Beats since the title began: the count before the first flagged one.
     beats: u64,
     w: f32,
@@ -61,6 +66,8 @@ impl Bar {
             candidate: None,
             run: 0,
             since: None,
+            from: 0,
+            last: false,
             beats: 0,
             w: W_GUESSED,
             target: W_GUESSED,
@@ -80,13 +87,18 @@ impl Bar {
                 self.bar_ends(since + 1);
             }
             self.since = Some(0);
+            self.from = 0;
         } else if let Some(since) = &mut self.since {
             *since = since.saturating_add(1);
         }
         let count = self.metre.unwrap_or(GUESS);
         let known = self.since.is_some_and(|since| since < LOST_BARS * count);
+        if let Some(since) = self.since.filter(|_| known && self.last && !one) {
+            // The one was expected and did not come: the hand has fallen, so the count begins anew.
+            self.from = since;
+        }
         let beat = match self.since {
-            Some(since) if known => since + 1,
+            Some(since) if known => since - self.from + 1,
             Some(since) => since % count + 1,
             None => (self.beats % u64::from(count)) as u32 + 1,
         };
@@ -95,13 +107,20 @@ impl Bar {
         }
         self.w += (self.target - self.w).clamp(-W_STEP, W_STEP);
         self.beats = self.beats.saturating_add(1);
+        // A flag that is queued decides; else the count does, and a guessed bar ends on its count.
+        let by_count = beat == count;
+        self.last = if known {
+            next_one.unwrap_or(by_count)
+        } else {
+            next_one.unwrap_or(false) || by_count
+        };
         Place {
             beat,
             count,
             metre: self.metre,
             w: self.w,
             known,
-            last: next_one.unwrap_or(false) || (!known && beat == count),
+            last: self.last,
         }
     }
 
@@ -248,5 +267,95 @@ mod tests {
         feed(&mut bar, &flags("1..1..1..1..1..1.."));
         bar.clear();
         assert_eq!(feed(&mut bar, &four), feed(&mut Bar::new(), &four));
+    }
+
+    /// Four bars of four, so the metre is set and the bar is trusted fully.
+    fn in_four() -> Bar {
+        let mut bar = Bar::new();
+        feed(&mut bar, &flags("1...1...1...1..."));
+        bar
+    }
+
+    /// Feeds `(one, next_one)` pairs and returns the places.
+    fn play(bar: &mut Bar, beats: &[(bool, Option<bool>)]) -> Vec<Place> {
+        beats
+            .iter()
+            .map(|&(one, next)| bar.beat(one, next))
+            .collect()
+    }
+
+    fn numbers(places: &[Place]) -> Vec<u32> {
+        places.iter().map(|p| p.beat).collect()
+    }
+
+    #[test]
+    fn a_flag_not_queued_in_time_lets_the_count_decide() {
+        let mut bar = in_four();
+        let bar_of_four = play(
+            &mut bar,
+            &[(true, None), (false, None), (false, None), (false, None)],
+        );
+        assert_eq!(numbers(&bar_of_four), [1, 2, 3, 4]);
+        assert!(bar_of_four.iter().all(|p| p.known && p.metre == Some(4)));
+        let lasts: Vec<bool> = bar_of_four.iter().map(|p| p.last).collect();
+        assert_eq!(lasts, [false, false, false, true]);
+    }
+
+    #[test]
+    fn an_expected_one_that_is_not_flagged_counts_on_from_one() {
+        let mut bar = in_four();
+        let before = play(
+            &mut bar,
+            &[
+                (true, Some(false)),
+                (false, Some(false)),
+                (false, Some(false)),
+                (false, None),
+            ],
+        );
+        assert_eq!(before[3].w, W_KNOWN);
+        let after = play(
+            &mut bar,
+            &[
+                (false, Some(false)),
+                (false, Some(false)),
+                (false, Some(false)),
+                (false, Some(true)),
+                (true, Some(false)),
+            ],
+        );
+        assert_eq!(numbers(&after), [1, 2, 3, 4, 1]);
+        assert!(after.iter().all(|p| p.known && p.metre == Some(4)));
+        assert_eq!(after[0].w, W_KNOWN, "no dip at the missing one");
+        assert!(after[3].last);
+        // From flagged one to flagged one the bar had eight beats: a single odd bar.
+        assert_eq!(after[4].w, W_KNOWN - W_STEP);
+    }
+
+    #[test]
+    fn a_one_nobody_expected_restarts_the_count() {
+        let mut bar = in_four();
+        let places = play(
+            &mut bar,
+            &[
+                (true, Some(false)),
+                (false, Some(false)),
+                (true, Some(false)),
+                (false, Some(false)),
+                (false, Some(false)),
+                (false, Some(false)),
+            ],
+        );
+        assert_eq!(numbers(&places), [1, 2, 1, 2, 3, 4]);
+        assert!(!places[1].last);
+        assert!(places.iter().all(|p| p.known && p.metre == Some(4)));
+        assert_eq!(places[2].w, W_KNOWN - W_STEP);
+    }
+
+    #[test]
+    fn while_guessed_the_count_decides_without_flags() {
+        let none: Vec<(bool, Option<bool>)> = (0..16).map(|_| (false, None)).collect();
+        let queued: Vec<(bool, Option<bool>)> = (0..16).map(|_| (false, Some(false))).collect();
+        assert_eq!(play(&mut Bar::new(), &none), play(&mut Bar::new(), &queued));
     }
 }
