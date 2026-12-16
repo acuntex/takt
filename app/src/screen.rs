@@ -759,6 +759,22 @@ mod tests {
         assert!(matches!(screen.view(now).cover, Cover::Image(_)));
     }
 
+    #[test]
+    fn a_new_title_starts_the_bar_anew_and_the_same_title_does_not() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 1), now);
+        let one = |i: u32| i.is_multiple_of(3);
+        for i in 0..12 {
+            screen.bar.beat(one(i), Some(one(i + 1)));
+        }
+        screen.apply(Event::Status(Box::new(status("One", 2))), now);
+        let place = screen.bar.beat(true, Some(false));
+        assert_eq!((place.metre, place.w), (Some(3), 1.0));
+        screen.apply(Event::Status(Box::new(status("Two", 2))), now);
+        let place = screen.bar.beat(false, None);
+        assert_eq!((place.beat, place.metre, place.known), (1, None, false));
+    }
+
     /// The previous track's cover must not be on the screen under a new title: either it was
     /// replaced by the sleeve or it is only held for the art still to come.
     fn is_sleeve(screen: &Screen, now: Instant) -> bool {

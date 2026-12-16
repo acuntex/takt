@@ -78,13 +78,18 @@ const KEPT: usize = 512;
 const STALL: f32 = 1.0;
 /// Over which share of a beat the speed is measured.
 const SPEED_OVER: f32 = 0.02;
+/// A beat that comes much too early finds the hand in the air: this close to the plane it is down.
+const DOWN: f32 = 1.0;
 
-/// The hand has met the plane.
+/// A beat has sounded for the hand.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Landing {
+    /// Where the hand was then, and where it goes on from.
     pub x: f32,
     /// Seconds since then.
     pub age: f32,
+    /// It was down on the plane.
+    pub touched: bool,
 }
 
 /// A point of the way flown.
@@ -273,15 +278,12 @@ impl Hand {
         let within = (BREAK_BEATS * self.period).max(BREAK_SECS);
         let next = facts.next.filter(|next| next.ahead <= within);
         let mut left = flown;
-        let target = match self.state {
-            State::Leave { .. } => Some(AXIS),
-            State::Beat { flight, .. } => Some(flight.to),
-            _ => None,
-        };
-        let landing = sounded.zip(target).map(|(beat, x)| {
+        let flying = matches!(self.state, State::Beat { .. } | State::Leave { .. });
+        let landing = sounded.filter(|_| flying).map(|beat| {
             let age = beat.age.min(flown);
             self.to_known = beat.downbeat;
             self.fly(flown - age, 0.0, facts);
+            let (x, y) = self.at;
             left = age;
             self.state = match next {
                 Some(_) => State::Beat {
@@ -289,11 +291,15 @@ impl Hand {
                     u: 0.0,
                 },
                 None => State::Rise {
-                    from: (x, ICTUS),
+                    from: self.at,
                     v: 0.0,
                 },
             };
-            Landing { x, age }
+            Landing {
+                x,
+                age,
+                touched: ICTUS - y < DOWN,
+            }
         });
         self.to_known = next.is_some_and(|next| next.downbeat);
         let flying = matches!(self.state, State::Beat { .. } | State::Leave { .. });
@@ -637,6 +643,7 @@ mod tests {
                     let Some(l) = play.step(dt, true) else {
                         continue;
                     };
+                    assert!(l.touched);
                     landed.push(play.t - l.age);
                     let met =
                         |s: &Sample| near(s.age, l.age, 1e-4) && way(s.at, (l.x, ICTUS)) < 1e-3;
@@ -718,6 +725,38 @@ mod tests {
             assert!(near(met[0], 4.4 + by, 1e-4), "{met:?}");
             assert!(play.worst < 0.99, "without hurrying: {}", play.worst);
         }
+    }
+
+    #[test]
+    fn a_beat_much_too_early_finds_the_hand_in_the_air_and_it_goes_on_from_there() {
+        let mut play = Play::new(steady(2.0, 0.5, 30));
+        // Half way to the third beat of a known bar, which then sounds at once.
+        play.until(6.76, 0.02);
+        let before = play.hand.at();
+        assert!(before.1 < 5.0 && before.0 < 65.0, "{before:?}");
+        let t = play.t;
+        let shift = 7.0 - (t + 0.01);
+        play.beats
+            .iter_mut()
+            .filter(|b| **b > t)
+            .for_each(|b| *b -= shift);
+        let landing = play.step(0.02, true).expect("it counts as the beat");
+        assert!(!landing.touched);
+        let most = limit(play.hand.period) * 0.011;
+        assert!(near(landing.x, before.0, most), "{landing:?}");
+        let State::Beat { flight, .. } = play.hand.state else {
+            panic!("it goes on");
+        };
+        assert_eq!(flight.from, landing.x);
+        while play.t < t + 0.4 {
+            assert_eq!(play.step(0.02, true), None);
+        }
+        let next = std::iter::from_fn(|| Some(play.step(0.02, true)))
+            .take(20)
+            .flatten()
+            .next();
+        assert!(next.is_some_and(|l| l.touched && l.x == 63.0), "{next:?}");
+        assert!(play.worst <= 1.001, "{}", play.worst);
     }
 
     #[test]

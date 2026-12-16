@@ -129,6 +129,8 @@ struct Hit {
     share: f32,
     /// How far off the axis, -1 to 1.
     side: f32,
+    /// The hand was down on the plane, not still in the air.
+    touched: bool,
     /// Beat one of the bar, and whether it is known to be.
     one: bool,
     known: bool,
@@ -263,7 +265,7 @@ impl Figure {
         self.breath += (breath - self.breath) * (1.0 - (-dt / BREATH_TAU).exp());
     }
 
-    /// The hand has met the plane.
+    /// A beat has sounded for the hand.
     fn land(&mut self, landing: Landing, facts: &Facts, place: Option<Place>, share: f32) {
         let Some(beat) = facts.beats[0] else {
             return;
@@ -274,6 +276,7 @@ impl Figure {
             strength: beat.strength,
             share,
             side: ((landing.x - AXIS) / SIDE).clamp(-1.0, 1.0),
+            touched: landing.touched,
             one,
             known: beat.downbeat,
         });
@@ -398,7 +401,8 @@ impl Figure {
         let plain = scene.hand(self.energy);
         let falls = self.hand.trail().next().is_some_and(|s| s.known);
         let hit = self.hit.filter(|_| self.hand.conducting());
-        let lit = hit.filter(|hit| hit.age < LIGHT_SECS);
+        let down = |secs: f32| hit.filter(|hit| hit.touched && hit.age < secs);
+        let lit = down(LIGHT_SECS);
         let colour = match lit {
             _ if falls => scene.known,
             Some(hit) if hit.known => scene.known,
@@ -415,7 +419,7 @@ impl Figure {
         } else {
             (SQUASH, LAND_SECS)
         };
-        if hit.age < secs {
+        if let Some(hit) = down(secs) {
             let flat = hit.share * squash * (0.5 + hit.strength) * (1.0 - hit.age / secs);
             // Its lower edge stays where it is.
             let (x, y) = field.at((at.0, at.1 + RADIUS * flat));
@@ -469,6 +473,7 @@ mod tests {
         strength: f32,
         gain: f32,
         gate: bool,
+        loudness: f32,
         pose: Pose,
         /// Beats sound at all; a kick on each, or alone every beat's length.
         beats: bool,
@@ -490,6 +495,7 @@ mod tests {
                 strength: 0.5,
                 gain: 1.0,
                 gate: true,
+                loudness: 0.0,
                 pose: Pose::Live,
                 beats: true,
                 kicks: false,
@@ -538,7 +544,7 @@ mod tests {
                     hz: 0.0,
                     amplitude: 0.0,
                 },
-                loudness: 0.0,
+                loudness: self.loudness,
                 gate: self.gate,
                 energy: 0.5,
             };
@@ -644,6 +650,7 @@ mod tests {
                 strength: 0.0,
                 share: tilt / (TILT * SOFT * SPRINGS),
                 side: 1.0,
+                touched: true,
                 one: false,
                 known: false,
             });
@@ -731,15 +738,21 @@ mod tests {
         };
         assert_eq!(play.marks().len(), 1);
         let mut facts = music(false);
-        play.figure
-            .land(Landing { x: AXIS, age: 0.0 }, &facts, Some(place), 1.0);
+        play.figure.land(landed(AXIS), &facts, Some(place), 1.0);
         assert!(play.figure.marks.is_empty());
         assert!(!has(&play.drawn(), scene().mark));
         facts = music(false);
         let next = Place { beat: 2, ..place };
-        play.figure
-            .land(Landing { x: 32.0, age: 0.0 }, &facts, Some(next), 1.0);
+        play.figure.land(landed(32.0), &facts, Some(next), 1.0);
         assert!(play.figure.marks.is_empty(), "until the next flagged one");
+    }
+
+    fn landed(x: f32) -> Landing {
+        Landing {
+            x,
+            age: 0.0,
+            touched: true,
+        }
     }
 
     fn music(downbeat: bool) -> Facts {
@@ -846,6 +859,70 @@ mod tests {
         assert_eq!(seen(wide - 0.3, middle), known);
         assert_ne!(seen(wide + 0.3, middle), known);
         assert!((at.1 - ICTUS).abs() < 3.0);
+    }
+
+    #[test]
+    fn a_beat_met_in_the_air_neither_presses_nor_lights_the_hand() {
+        let head = |touched: bool, age: f32| {
+            let mut play = Play::new(|_| false);
+            play.to(6, 0.3);
+            let landing = Landing {
+                touched,
+                age,
+                ..landed(AXIS)
+            };
+            play.figure.land(landing, &music(false), None, 1.0);
+            let mut head = Batch::default();
+            play.figure.head(&mut head, FIELD, &scene());
+            head.vertices().to_vec()
+        };
+        assert!(head(false, 0.0) == head(false, 1.0));
+        assert!(head(true, 0.0) != head(false, 0.0));
+    }
+
+    #[test]
+    fn a_landing_lights_the_hand_for_a_moment() {
+        let mut play = Play::new(|_| false);
+        play.to(6, 0.06);
+        let plain = scene().hand(0.5);
+        let light = scene().landed(plain, LIGHT + LIGHT_HARD * 0.5);
+        assert_ne!(light, plain);
+        let seen = |play: &Play| on_top(&play.drawn(), play.figure.hand.at());
+        assert_eq!(seen(&play), Some(solid(light)));
+        play.to(6, 0.14);
+        assert_eq!(seen(&play), Some(solid(plain)));
+    }
+
+    #[test]
+    fn the_waiting_hand_swells_with_the_loudness() {
+        let mut play = Play::new(four);
+        (play.beats, play.loudness) = (false, 1.0);
+        // The first step only takes the time.
+        (0..6).for_each(|_| play.step());
+        let eased = BREATH * (1.0 - (-1.0_f32).exp());
+        assert!((play.figure.breath - eased).abs() < 1e-3);
+        (0..94).for_each(|_| play.step());
+        let radius = play.figure.radius(FIELD) / FIELD.unit;
+        assert!((radius - RADIUS * (1.0 + BREATH)).abs() < 1e-3, "{radius}");
+        let mut play = Play::new(four);
+        play.loudness = 1.0;
+        play.to(4, 0.0);
+        let radius = play.figure.radius(FIELD) / FIELD.unit;
+        assert!((radius - RADIUS).abs() < 1e-3, "{radius}");
+    }
+
+    #[test]
+    fn the_ribbon_keeps_the_colour_of_a_known_fall() {
+        let mut play = Play::new(four);
+        play.to(16, 0.16);
+        let mut ribbon = Batch::default();
+        play.figure.ribbon(&mut ribbon, FIELD, &scene());
+        let trail: Vec<_> = play.figure.hand.trail().collect();
+        let fall = trail.iter().find(|s| s.age > 0.3).expect("the fall");
+        assert!(fall.known);
+        assert_eq!(on_top(&ribbon, fall.at), Some(solid(scene().known)));
+        let plain = scene().hand(0.5);
+        assert_eq!(on_top(&ribbon, trail[0].at), Some(solid(plain)));
     }
 
     #[test]
