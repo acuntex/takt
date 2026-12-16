@@ -92,6 +92,7 @@ pub struct Swell {
     /// The beat the inhale began after, and the coming beat's strength it began with.
     held: Option<(u64, f32)>,
     inhale: f32,
+    /// The reaction's share in this frame.
     share: f32,
 }
 
@@ -188,21 +189,19 @@ impl Swell {
         self.inhale
     }
 
-    /// The radius of a dot of `radius` at its place at rest, and whether its ink is lit.
-    pub fn dot(&self, (x, y): (f32, f32), radius: f32) -> (f32, bool) {
+    /// The radius of a dot of `radius` at its place at rest, and how much lighter in Y its ink is:
+    /// as much as the lighting wave's share at its birth allows.
+    pub fn dot(&self, (x, y): (f32, f32), radius: f32) -> (f32, f32) {
         let mut r = radius * (1.0 - self.inhale);
-        let mut lit = false;
+        let mut lift: f32 = 0.0;
         for wave in &self.waves {
             let effect = at(wave, (x - wave.x).hypot(y - PLANE));
             r = r * effect.scale + effect.grow;
-            lit |= effect.lit;
+            if effect.lit {
+                lift = lift.max(LIT_Y * wave.share);
+            }
         }
-        (r.min(REACH), lit)
-    }
-
-    /// How much lighter in Y a lit ink is in this frame.
-    pub fn lift(&self) -> f32 {
-        LIT_Y * self.share
+        (r.min(REACH), lift)
     }
 
     /// No wave and no inhale: the sky is as at rest.
@@ -341,13 +340,13 @@ pub(crate) mod tests {
         let swell = one(x, age, 1.0);
         let front = SPEED * age;
         for side in [-1.0, 1.0] {
-            let (r, lit) = swell.dot(on_plane(x, side * (front - 10.0)), 4.0);
-            assert!(r > 4.0 && lit, "{side}");
+            let (r, lift) = swell.dot(on_plane(x, side * (front - 10.0)), 4.0);
+            assert!(r > 4.0 && lift == LIT_Y, "{side}");
         }
         // Up into the sky too, by the same distance.
         let (r, _) = swell.dot((x, PLANE - front + 10.0), 4.0);
         assert!(r > 4.0);
-        assert_eq!(swell.dot(on_plane(x, front + 10.0), 4.0), (4.0, false));
+        assert_eq!(swell.dot(on_plane(x, front + 10.0), 4.0), (4.0, 0.0));
         // A wave already flying when its landing is told starts at that age.
         let mut late = Swell::new();
         late.step(0.0, Some(&beat(1, 0.1, 1.0, None)), Some((x, 0.1)), 1.0);
@@ -410,8 +409,7 @@ pub(crate) mod tests {
         swell.step(0.0, Some(&f), Some((500.0, 0.0)), 0.0);
         swell.step(0.0, Some(&low(Source::Onsets, 0.0, 1.0)), None, 0.0);
         assert!(swell.calm());
-        assert_eq!(swell.dot(on_plane(500.0, 0.0), 5.0), (5.0, false));
-        assert_eq!(swell.lift(), 0.0);
+        assert_eq!(swell.dot(on_plane(500.0, 0.0), 5.0), (5.0, 0.0));
     }
 
     #[test]
@@ -427,7 +425,20 @@ pub(crate) mod tests {
         let d = SPEED * age - 10.0;
         let grown = |s: &Swell| s.dot(on_plane(x, d), 4.0).0 - 4.0;
         assert!((grown(&half) - grown(&full) / 2.0).abs() < 1e-4);
-        assert_eq!(half.lift(), LIT_Y / 2.0);
+        assert_eq!(half.dot(on_plane(x, d), 4.0).1, LIT_Y / 2.0);
+        assert_eq!(full.dot(on_plane(x, d), 4.0).1, LIT_Y);
+    }
+
+    #[test]
+    fn a_wave_keeps_its_light_when_the_share_drops() {
+        // A quiet passage or a pause while the ring is in the sky: it ends as it began.
+        let (x, age) = (500.0, 0.3);
+        let mut swell = one(x, age, 1.0);
+        swell.step(0.0, None, None, 0.0);
+        let d = SPEED * age - 10.0;
+        let (r, lift) = swell.dot(on_plane(x, d), 4.0);
+        assert!(r > 4.0);
+        assert_eq!(lift, LIT_Y);
     }
 
     #[test]

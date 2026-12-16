@@ -119,21 +119,19 @@ impl Sky {
     pub fn draw(&self, batch: &mut Batch, layout: Layout, swell: &Swell) {
         let inks = self.inks.map(|ink| tint(ink, 1.0));
         let calm = swell.calm();
-        let lit = if calm {
-            inks
-        } else {
-            let lift = swell.lift();
-            self.inks
-                .map(|ink| tint(set_luma(ink, luma(ink) + lift), 1.0))
-        };
         for dot in &self.dots {
             let centre = (dot.x + layout.dx, dot.y + layout.dy);
-            let (radius, on) = if calm {
-                (dot.radius, false)
+            let (radius, lift) = if calm {
+                (dot.radius, 0.0)
             } else {
                 swell.dot((dot.x, dot.y), dot.radius)
             };
-            let ink = if on { lit } else { inks }[dot.tone];
+            let ink = if lift > 0.0 {
+                let ink = self.inks[dot.tone];
+                tint(set_luma(ink, luma(ink) + lift), 1.0)
+            } else {
+                inks[dot.tone]
+            };
             batch.disc(centre, radius, 0.0, ink);
         }
     }
