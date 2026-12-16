@@ -255,6 +255,7 @@ mod tests {
     use super::*;
     use crate::music::Source;
     use crate::screen::{Cover, Mode};
+    use crate::status::Colors;
     use crate::still::Still;
 
     fn fixture() -> PathBuf {
@@ -357,6 +358,24 @@ mod tests {
         assert!(known.downbeats && known.next.is_some());
         let place = place.expect("a place");
         assert_eq!((place.known, place.metre, place.w), (true, Some(4), 1.0));
+    }
+
+    #[test]
+    fn the_scene_has_the_colours_of_the_playing_track() {
+        let base = base();
+        let mut player = Player::open(&fixture(), base).expect("a player");
+        player.view(player.at(3000.0)).expect("a view");
+        // The first title's palette in the fixture.
+        let colours = Colors {
+            background_dark: Some([58, 16, 48]),
+            background_light: Some([245, 232, 236]),
+            primary: Some([194, 54, 122]),
+            accent: Some([255, 122, 89]),
+            on_dark: Some([255, 240, 230]),
+            on_light: Some([30, 12, 24]),
+        };
+        assert_eq!(player.scene(), derive(Some(&colours)));
+        assert_ne!(player.scene(), derive(None));
     }
 
     #[test]
