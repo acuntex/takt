@@ -58,7 +58,7 @@ impl Art {
             now, view, volume, ..
         } = *moment;
         let (settings, behind) = moment.settings;
-        let hints = moment.dock.1 <= 0.0 && behind <= 0.0;
+        let cover = moment.dock.1.max(behind);
         let (dock, dock_amount) = moment.dock;
         let focused = dock.visible() && dock_amount > 0.0 && dock.focus() == Focus::Seek;
         let playing = moment.playing;
@@ -68,7 +68,7 @@ impl Art {
             dock.seek_target(),
         )
         .filter(|_| playing.active);
-        plane.draw(renderer, fonts, view, hints, seek.as_ref())?;
+        plane.draw(renderer, fonts, view, cover, seek.as_ref())?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self.volume.get_or_insert_with(VolumeArt::build);

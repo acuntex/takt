@@ -18,7 +18,8 @@ use super::floor::Kicks;
 use super::hand::Landing;
 use super::knowledge::Knowledge;
 use super::layout::{Layout, CENTRE, PLANE};
-use super::legend::Visit;
+use super::legend::{self, Seen, Visit};
+use super::legend_draw::Legends;
 use super::mist::{Burst, Mist};
 use super::sky::{Side, Sky, Zones};
 use super::splash::Splash;
@@ -347,6 +348,10 @@ pub struct Stage {
     /// The start's splash, until it is over.
     splash: Option<Splash>,
     visit: Visit,
+    /// How far the screen's key hints are in, before they give way to the controls.
+    hints: f32,
+    /// The track screen's key hint.
+    hint: Legends,
     empty: EmptyScreen,
     layout: Layout,
     /// The track change, what is on the stage, and the newest pictures until their moment comes.
@@ -401,6 +406,8 @@ impl Stage {
             seconds: 0.0,
             splash: None,
             visit: Visit::default(),
+            hints: 0.0,
+            hint: Legends::new(),
             empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
             change: Change::new(),
@@ -605,6 +612,14 @@ impl Stage {
         });
         self.layout = self.splash.map_or(drift, |splash| splash.layout(drift));
         self.change.hold(gate);
+        // Told of every frame, so that a screen that comes back shows its hints again; the
+        // splash shows none, and its screen's six seconds begin after it.
+        let seen = match view.mode {
+            Mode::Brand(kind) => Seen::Empty(kind),
+            Mode::Playing | Mode::Paused | Mode::Offline => Seen::Track(view.track),
+        };
+        let seen = Some(seen).filter(|_| self.splash.is_none());
+        self.hints = self.visit.shows(seen, self.seconds);
         self.change(dt, view);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
         // Nothing plays on an empty screen, whatever is left of the music's facts.
@@ -646,7 +661,11 @@ impl Stage {
 
     /// Input: whether it woke the screen from a long pause.
     pub fn touch(&mut self) -> bool {
-        self.dim.touch()
+        let woke = self.dim.touch();
+        if woke {
+            self.visit.renew(self.seconds);
+        }
+        woke
     }
 
     /// Whether the screen rests after a long pause.
@@ -702,14 +721,14 @@ impl Stage {
         }
     }
 
-    /// The frame. `hints` false leaves out an empty screen's key hints (the controls or Settings are up);
+    /// The frame. `cover` is how far the controls or Settings are in: the key hints give way to them;
     /// `seek` is the seek handle to show on a track's floor.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
-        hints: bool,
+        cover: f32,
         seek: Option<&Seek>,
     ) -> Result<(), String> {
         let kind = match view.mode {
@@ -720,8 +739,7 @@ impl Stage {
             self.draw_splash(renderer);
             return Ok(());
         }
-        // Told of every frame, so that a screen that comes back shows its hints again.
-        let fresh = self.visit.shows(kind, self.seconds);
+        let hints = legend::give_way(self.hints, cover);
         if let Some(kind) = kind {
             let frame = empty_draw::Frame {
                 kind,
@@ -733,7 +751,7 @@ impl Stage {
                     .filter(|i| i.0.kind == kind)
                     .map(|i| &i.1),
                 figure: &self.figure,
-                hints: hints && fresh,
+                hints,
             };
             return self.empty.draw(renderer, fonts, &frame);
         }
@@ -741,7 +759,15 @@ impl Stage {
         let drawn = self.draw_track(renderer, fonts, view, seek);
         renderer.set_circle(Circle::default());
         renderer.set_veil(0.0);
-        drawn
+        drawn?;
+        if hints > 0.0 {
+            let colour = mix(self.ground(view), CREAM, controls::HINT);
+            let edge = (legend::LEFT, false);
+            let dy = controls::slide(hints);
+            self.hint
+                .draw(renderer, fonts, &legend::PLAYING, edge, colour, dy)?;
+        }
+        Ok(())
     }
 
     /// The splash's frame; it needs no fonts, so it is also the first frame of all.

@@ -2,6 +2,7 @@
 //! title with its hint and identity below the plane, the running dots, the key hints and the logo.
 
 use super::colours::{without_track, Scenes};
+use super::controls::{slide, HINT};
 use super::figure::Figure;
 use super::layout::Layout;
 use super::legend;
@@ -19,11 +20,9 @@ use crate::palette::{mix, scale};
 use crate::screen::Empty;
 use crate::text::Fonts;
 
-/// The unlit dots' and the identity's share of their colour, and the legends' way from the floor to
-/// cream.
+/// The unlit dots' and the identity's share of their colour.
 const DOT_DIM: f32 = 0.35;
 const IDENTITY_DIM: f32 = 0.85;
-const LEGEND: f32 = 0.55;
 
 /// What the screens without a track keep from frame to frame.
 pub(super) struct EmptyScreen {
@@ -52,8 +51,8 @@ pub(super) struct Frame<'a> {
     pub words: Option<&'a Words>,
     /// The stage's figure, in the logo's pose.
     pub figure: &'a Figure,
-    /// Whether the key hints show (not under the controls or Settings).
-    pub hints: bool,
+    /// How far the key hints are in (they give way to the controls and Settings).
+    pub hints: f32,
 }
 
 impl EmptyScreen {
@@ -103,8 +102,8 @@ impl EmptyScreen {
         if let Some(shown) = frame.words {
             self.words(renderer, frame, shown, words.dots);
         }
-        if frame.hints {
-            self.legends(renderer, fonts, frame.kind)?;
+        if frame.hints > 0.0 {
+            self.legends(renderer, fonts, frame.kind, frame.hints)?;
         }
         if renderer.layer(Layer::Figure) {
             self.batch.clear();
@@ -219,14 +218,20 @@ impl EmptyScreen {
 
     /// The key hints of `kind`: at the left under nothing playing, at the right under the restart
     /// hint, none under the others.
-    fn legends(&mut self, renderer: &Renderer, fonts: &Fonts, kind: Empty) -> Result<(), String> {
+    fn legends(
+        &mut self,
+        renderer: &Renderer,
+        fonts: &Fonts,
+        kind: Empty,
+        amount: f32,
+    ) -> Result<(), String> {
         let (items, edge, right): (&[legend::Item], _, _) = match kind {
             Empty::Nothing => (&legend::NOTHING, legend::LEFT, false),
             Empty::Restart => (&legend::RESTART, legend::RIGHT, true),
             _ => return Ok(()),
         };
-        let colour = mix(BRAND_DUSK, CREAM, LEGEND);
+        let colour = mix(BRAND_DUSK, CREAM, HINT);
         self.keys
-            .draw(renderer, fonts, items, (edge, right), colour, 0.0)
+            .draw(renderer, fonts, items, (edge, right), colour, slide(amount))
     }
 }

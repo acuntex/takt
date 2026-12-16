@@ -1,7 +1,7 @@
 //! The key hints at the bottom: a key cap (an outline pill with the key) and what it does. Where
 //! they stand; the stage draws them.
 
-use super::controls::Glyph;
+use super::controls::{self, Glyph};
 use crate::screen::Empty;
 
 /// The key a cap shows.
@@ -98,22 +98,45 @@ const ARROWS_PAD: f32 = 26.0;
 const AFTER_CAP: f32 = 12.0;
 const AFTER_WORD: f32 = 34.0;
 
-/// How long an empty screen's hints stay after it appears (s): the OLED panel is protected.
-const STAY_SECS: f32 = 6.0;
+/// How long a screen's hints stay after it appears (ms), before they leave: the OLED panel is
+/// protected (S 9).
+const STAY_MS: f32 = 6000.0;
 
-/// The empty screen that is up and since when, for the hints' time.
+/// What a screen's hints are for: an empty screen, or a track by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Empty(Empty),
+    Track(u64),
+}
+
+/// The screen that is up and since when, for the hints' time.
 #[derive(Debug, Default)]
-pub struct Visit(Option<(Empty, f32)>);
+pub struct Visit(Option<(Seen, f32)>);
 
 impl Visit {
-    /// The screen up at `seconds`, `None` with a track; whether its hints still show.
-    pub fn shows(&mut self, screen: Option<Empty>, seconds: f32) -> bool {
-        self.0 = screen.map(|kind| match self.0 {
+    /// The screen up at `seconds`, `None` without hints; how far its hints are in, 0 to 1: in over
+    /// [`controls::IN_MS`], out over [`controls::OUT_MS`] after six seconds.
+    pub fn shows(&mut self, seen: Option<Seen>, seconds: f32) -> f32 {
+        self.0 = seen.map(|kind| match self.0 {
             Some((up, since)) if up == kind => (up, since),
             _ => (kind, seconds),
         });
-        self.0.is_some_and(|(_, since)| seconds - since < STAY_SECS)
+        self.0.map_or(0.0, |(_, since)| {
+            controls::shown((seconds - since) * 1000.0, STAY_MS + controls::OUT_MS)
+        })
     }
+
+    /// After waking: the hints of the screen up come again from `seconds`.
+    pub fn renew(&mut self, seconds: f32) {
+        if let Some((_, since)) = &mut self.0 {
+            *since = seconds;
+        }
+    }
+}
+
+/// A hint's amount under controls that are `dock` in: it gives way to them.
+pub fn give_way(own: f32, dock: f32) -> f32 {
+    own * (1.0 - dock.clamp(0.0, 1.0))
 }
 
 /// Where each item's cap and word start, from the widths of cap and word. The row starts at
@@ -145,19 +168,57 @@ mod tests {
     const WIDTHS: [(f32, f32); 3] = [(94.0, 120.0), (80.0, 90.0), (110.0, 130.0)];
 
     #[test]
-    fn hints_leave_after_six_seconds_and_come_back_with_each_new_screen() {
+    fn hints_slide_in_and_leave_after_six_seconds() {
         let mut visit = Visit::default();
-        let nothing = Some(Empty::Nothing);
-        assert!(visit.shows(nothing, 10.0), "it appears");
-        assert!(visit.shows(nothing, 15.9));
-        assert!(!visit.shows(nothing, 16.0), "six seconds are over");
-        assert!(!visit.shows(nothing, 60.0), "and stay away");
-        assert!(visit.shows(Some(Empty::Restart), 60.1), "another screen");
-        visit.shows(None, 61.0);
-        assert!(
-            visit.shows(Some(Empty::Restart), 70.0),
-            "back after a track"
+        let nothing = Some(Seen::Empty(Empty::Nothing));
+        assert_eq!(visit.shows(nothing, 10.0), 0.0, "it begins below");
+        assert_eq!(visit.shows(nothing, 10.25), 1.0, "in after 250 ms");
+        assert_eq!(visit.shows(nothing, 15.9), 1.0);
+        let leaving = visit.shows(nothing, 16.1);
+        assert!(leaving > 0.0 && leaving < 1.0, "on its way out: {leaving}");
+        assert_eq!(visit.shows(nothing, 16.2), 0.0, "gone after 200 ms");
+        assert_eq!(visit.shows(nothing, 60.0), 0.0, "and stays away");
+        visit.shows(Some(Seen::Empty(Empty::Restart)), 60.1);
+        assert_eq!(
+            visit.shows(Some(Seen::Empty(Empty::Restart)), 61.0),
+            1.0,
+            "another screen"
         );
+        visit.shows(None, 70.0);
+        visit.shows(Some(Seen::Empty(Empty::Restart)), 71.0);
+        assert_eq!(
+            visit.shows(Some(Seen::Empty(Empty::Restart)), 72.0),
+            1.0,
+            "back after a while without hints"
+        );
+    }
+
+    #[test]
+    fn a_track_change_and_a_wake_bring_the_hint_back() {
+        let mut visit = Visit::default();
+        visit.shows(Some(Seen::Track(1)), 0.0);
+        assert_eq!(
+            visit.shows(Some(Seen::Track(1)), 1.0),
+            1.0,
+            "a track first stands"
+        );
+        assert_eq!(visit.shows(Some(Seen::Track(1)), 30.0), 0.0);
+        visit.shows(Some(Seen::Track(2)), 30.0);
+        assert_eq!(
+            visit.shows(Some(Seen::Track(2)), 31.0),
+            1.0,
+            "after a track change"
+        );
+        assert_eq!(visit.shows(Some(Seen::Track(2)), 60.0), 0.0);
+        visit.renew(60.0);
+        assert_eq!(visit.shows(Some(Seen::Track(2)), 61.0), 1.0, "after waking");
+    }
+
+    #[test]
+    fn a_hint_gives_way_to_the_controls() {
+        assert_eq!(give_way(1.0, 1.0), 0.0, "under open controls");
+        assert_eq!(give_way(0.8, 0.0), 0.8, "back to its own amount");
+        assert_eq!(give_way(1.0, 0.25), 0.75);
     }
 
     fn end(at: &[(f32, f32)]) -> f32 {
