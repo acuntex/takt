@@ -1,0 +1,252 @@
+//! The place in the bar: for every beat that sounds, which beat of its bar it is, how many beats the
+//! pattern has, whether the metre is set, how far to trust the bar and whether the next beat is a
+//! one. The rules are those of the beat figure's design (4.4, 4.5): a metre is set by equal bars
+//! between flagged ones, a bar without flags is guessed in four. Pure: it reads beats one by one.
+
+// The first element that reads the place is the new figure.
+#![cfg_attr(not(test), allow(dead_code))]
+
+/// Where one beat stands in its bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place {
+    /// Beat of the bar, from 1; above `count` in a long bar.
+    pub beat: u32,
+    /// How many beats the pattern has: the metre, else [`GUESS`].
+    pub count: u32,
+    /// The metre once equal bars set it; `None` before.
+    pub metre: Option<u32>,
+    /// Trust in the bar, [`W_GUESSED`] to 1.
+    pub w: f32,
+    /// The count comes from flagged ones; false while guessed (none yet, or lost).
+    pub known: bool,
+    /// The next beat is a one: this beat rises to the top.
+    pub last: bool,
+}
+
+/// The pattern while no metre is set.
+pub const GUESS: u32 = 4;
+/// The largest count of a bar that can set a metre; the smallest is 1.
+pub const MAX_METRE: u32 = 7;
+/// Equal bars in a row that set a metre.
+const RUN: u32 = 2;
+/// Equal bars in a row that set a metre whose count is a multiple of the current one: more likely
+/// a missed downbeat, so it needs more proof.
+const RUN_MULTIPLE: u32 = 4;
+/// Bars' worth of beats without a flagged one after which the bar counts as guessed.
+const LOST_BARS: u32 = 2;
+/// The trust in a guessed bar, or after a bar with another count than the metre's.
+pub const W_GUESSED: f32 = 0.5;
+/// The trust in a bar with the metre's count.
+const W_KNOWN: f32 = 1.0;
+/// How far the trust moves per beat.
+const W_STEP: f32 = 0.25;
+
+pub struct Bar {
+    metre: Option<u32>,
+    /// A count seen in the last bars that may become the metre, and how often in a row.
+    candidate: Option<u32>,
+    run: u32,
+    /// Beats since the last flagged one; `None` before the first.
+    since: Option<u32>,
+    /// Beats since the title began: the count before the first flagged one.
+    beats: u64,
+    w: f32,
+    target: f32,
+}
+
+impl Bar {
+    pub fn new() -> Self {
+        Self {
+            metre: None,
+            candidate: None,
+            run: 0,
+            since: None,
+            beats: 0,
+            w: W_GUESSED,
+            target: W_GUESSED,
+        }
+    }
+
+    /// A new title: everything from zero.
+    pub fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    /// A beat has sounded. `one`: it is flagged. `next_one`: the next beat's flag if it is queued,
+    /// `None` if not queued in time.
+    pub fn beat(&mut self, one: bool, next_one: Option<bool>) -> Place {
+        if one {
+            if let Some(since) = self.since {
+                self.bar_ends(since + 1);
+            }
+            self.since = Some(0);
+        } else if let Some(since) = &mut self.since {
+            *since = since.saturating_add(1);
+        }
+        let count = self.metre.unwrap_or(GUESS);
+        let known = self.since.is_some_and(|since| since < LOST_BARS * count);
+        let beat = match self.since {
+            Some(since) if known => since + 1,
+            Some(since) => since % count + 1,
+            None => (self.beats % u64::from(count)) as u32 + 1,
+        };
+        if !known {
+            self.target = W_GUESSED;
+        }
+        self.w += (self.target - self.w).clamp(-W_STEP, W_STEP);
+        self.beats = self.beats.saturating_add(1);
+        Place {
+            beat,
+            count,
+            metre: self.metre,
+            w: self.w,
+            known,
+            last: next_one.unwrap_or(false) || (!known && beat == count),
+        }
+    }
+
+    /// A flagged one ends a bar of `beats` beats: it may set the metre, and it sets the trust.
+    fn bar_ends(&mut self, beats: u32) {
+        if Some(beats) == self.metre {
+            self.candidate = None;
+            self.run = 0;
+        } else if (1..=MAX_METRE).contains(&beats) {
+            self.run = if self.candidate == Some(beats) {
+                self.run + 1
+            } else {
+                1
+            };
+            self.candidate = Some(beats);
+            let needed = if self.metre.is_some_and(|metre| beats.is_multiple_of(metre)) {
+                RUN_MULTIPLE
+            } else {
+                RUN
+            };
+            if self.run >= needed {
+                self.metre = Some(beats);
+                self.candidate = None;
+                self.run = 0;
+            }
+        } else {
+            self.candidate = None;
+            self.run = 0;
+        }
+        self.target = if Some(beats) == self.metre {
+            W_KNOWN
+        } else {
+            W_GUESSED
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One sequence of beats and the places the figure's reference `plan()` gives for it, beat by
+    /// beat (`.` is false or `None`; `w4` is `w` times four).
+    struct Row {
+        ones: &'static str,
+        beat: &'static str,
+        count: &'static str,
+        metre: &'static str,
+        known: &'static str,
+        last: &'static str,
+        w4: &'static str,
+    }
+
+    fn flags(text: &str) -> Vec<bool> {
+        text.chars().map(|c| c != '.').collect()
+    }
+
+    fn digits(text: &str) -> Vec<Option<u32>> {
+        text.chars().map(|c| c.to_digit(10)).collect()
+    }
+
+    /// Feeds the row with every flag queued a beat ahead, as `plan()` assumes.
+    fn feed(bar: &mut Bar, ones: &[bool]) -> Vec<Place> {
+        (0..ones.len())
+            .map(|i| bar.beat(ones[i], Some(ones.get(i + 1).copied().unwrap_or(false))))
+            .collect()
+    }
+
+    fn check(row: Row) {
+        let places = feed(&mut Bar::new(), &flags(row.ones));
+        let got = |f: &dyn Fn(&Place) -> String| places.iter().map(f).collect::<String>();
+        let digit = |n: u32| char::from_digit(n, 10).unwrap_or('?').to_string();
+        assert_eq!(got(&|p| digit(p.beat)), row.beat, "beat");
+        assert_eq!(got(&|p| digit(p.count)), row.count, "count");
+        assert_eq!(
+            got(&|p| p.metre.map_or(".".into(), digit)),
+            row.metre,
+            "metre"
+        );
+        assert_eq!(
+            got(&|p| if p.known { "y" } else { "." }.into()),
+            row.known,
+            "known"
+        );
+        assert_eq!(
+            got(&|p| if p.last { "L" } else { "." }.into()),
+            row.last,
+            "last"
+        );
+        let w4: Vec<Option<u32>> = places
+            .iter()
+            .map(|p| Some((p.w * 4.0).round() as u32))
+            .collect();
+        assert_eq!(w4, digits(row.w4), "w times four");
+        for p in &places {
+            assert!(
+                (p.w * 4.0 - (p.w * 4.0).round()).abs() < 1e-6,
+                "w in quarters"
+            );
+        }
+    }
+
+    macro_rules! rows {
+        ($($name:ident: $ones:literal $beat:literal $count:literal $metre:literal $known:literal $last:literal $w4:literal;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    check(Row {
+                        ones: $ones,
+                        beat: $beat,
+                        count: $count,
+                        metre: $metre,
+                        known: $known,
+                        last: $last,
+                        w4: $w4,
+                    });
+                }
+            )*
+        };
+    }
+
+    // Generated from `plan()` in the beat figure's `reference/metres/metres.py`.
+    rows! {
+        four: "1...1...1...1...1...1...1." "12341234123412341234123412" "44444444444444444444444444" "........444444444444444444" "yyyyyyyyyyyyyyyyyyyyyyyyyy" "...L...L...L...L...L...L.." "22222222344444444444444444";
+        two_then_four: "1.1.1.1...1...1...1...1." "121212123412341234123412" "444422222222222222222244" "....22222222222222222244" "yyyyyyyyyyyyyyyyyyyyyyyy" ".L.L.L...L...L...L...L.." "222234444432222222222234";
+        one_odd_bar: "1...1...1...1....1...1...1." "123412341234123451234123412" "444444444444444444444444444" "........4444444444444444444" "yyyyyyyyyyyyyyyyyyyyyyyyyyy" "...L...L...L....L...L...L.." "222222223444444443222344444";
+        four_to_three_and_back: "1...1...1...1..1..1..1..1...1...1...1." "12341234123412312312312312341234123412" "44444444444444444433333333333333444444" "........444444444433333333333333444444" "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" "...L...L...L..L..L..L..L...L...L...L.." "22222222344444432234444444443222344444";
+        three_nine_three_in_four: "1...1...1...1..1........1..1...1...1." "1234123412341231234567811231234123412" "4444444444444444444444444444444444444" "........44444444444444444444444444444" "yyyyyyyyyyyyyyyyyyyyyyy.yyyyyyyyyyyyy" "...L...L...L..L........L..L...L...L.." "2222222234444443222222222222222344444";
+        pickup: "..1...1...1...1." "1212341234123412" "4444444444444444" "..........444444" "..yyyyyyyyyyyyyy" ".L...L...L...L.." "2222222222344444";
+        one: "11111." "111112" "441111" "..1111" "yyyyyy" "LLLL.." "223444";
+        two: "1.1.1.1.1." "1212121212" "4444222222" "....222222" "yyyyyyyyyy" ".L.L.L.L.." "2222344444";
+        five: "1....1....1....1....1." "1234512345123451234512" "4444444444555555555555" "..........555555555555" "yyyyyyyyyyyyyyyyyyyyyy" "....L....L....L....L.." "2222222222344444444444";
+        six: "1.....1.....1.....1.....1." "12345612345612345612345612" "44444444444466666666666666" "............66666666666666" "yyyyyyyyyyyyyyyyyyyyyyyyyy" ".....L.....L.....L.....L.." "22222222222234444444444444";
+        seven: "1......1......1......1......1." "123456712345671234567123456712" "444444444444447777777777777777" "..............7777777777777777" "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy" "......L......L......L......L.." "222222222222223444444444444444";
+        one_then_four: "1111...1...1...1...1...1." "1111211121112111211123412" "4411111111111111111444444" "..11111111111111111444444" "yyyyy..yy..yy..yy..yyyyyy" "LLL..LL..LL..LL..LL...L.." "2234432222222222222344444";
+        lost_downbeats: "1...1...1................1...1...1." "12341234123456781234123411234123412" "44444444444444444444444444444444444" "........444444444444444444444444444" "yyyyyyyyyyyyyyyy.........yyyyyyyyyy" "...L...L...........L...LL...L...L.." "22222222344444443222222222222344444";
+        no_downbeats: "................" "1234123412341234" "4444444444444444" "................" "................" "...L...L...L...L" "2222222222222222";
+    }
+
+    #[test]
+    fn a_new_title_starts_from_zero() {
+        let four = flags("1...1...1...1...1...1...1.");
+        let mut bar = Bar::new();
+        feed(&mut bar, &flags("1..1..1..1..1..1.."));
+        bar.clear();
+        assert_eq!(feed(&mut bar, &four), feed(&mut Bar::new(), &four));
+    }
+}
