@@ -4,9 +4,10 @@
 use std::time::Instant;
 
 use crate::about_draw::AboutArt;
-use crate::dock::{Dock, Playing};
+use crate::dock::{Dock, Focus, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer};
+use crate::plane::controls;
 use crate::plane::stage::Stage as Plane;
 use crate::restart;
 use crate::restart_draw::HintArt;
@@ -58,7 +59,16 @@ impl Art {
         } = *moment;
         let (settings, behind) = moment.settings;
         let hints = moment.dock.1 <= 0.0 && behind <= 0.0;
-        plane.draw(renderer, fonts, view, hints)?;
+        let (dock, dock_amount) = moment.dock;
+        let focused = dock.visible() && dock_amount > 0.0 && dock.focus() == Focus::Seek;
+        let playing = moment.playing;
+        let seek = controls::seek_of(
+            (playing.position_ms, playing.duration_ms),
+            focused,
+            dock.seek_target(),
+        )
+        .filter(|_| playing.active);
+        plane.draw(renderer, fonts, view, hints, seek.as_ref())?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self

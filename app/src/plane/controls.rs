@@ -7,7 +7,7 @@ use super::layout::{Layout, CENTRE};
 use crate::anim::Curve;
 use crate::button::{self, Shape};
 use crate::dock::{Focus, Hit};
-use crate::draw::{Rect, HEIGHT, WIDTH};
+use crate::draw::{Rect, WIDTH};
 
 /// The middle of the bottom row.
 pub const ROW_Y: f32 = 975.0;
@@ -295,6 +295,7 @@ fn reach() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::HEIGHT;
     use crate::plane::layout::DRIFT;
 
     const DRIFTS: [(f32, f32); 5] = [

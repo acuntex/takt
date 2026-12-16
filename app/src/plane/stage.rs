@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use super::change::{Art, Change, Gate, Target};
 use super::colours::{self, Scene, Scenes};
+use super::controls::{self, Seek};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::dim::{Dim, Light};
@@ -28,12 +29,12 @@ use super::{cover, floor, ridge, texts};
 use crate::art;
 use crate::bar::Place;
 use crate::batch::{Batch, Circle, Ink};
-use crate::colours::DANGER;
+use crate::colours::{CREAM, DANGER, INK};
 use crate::draw::{tint, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::layers::Layer;
 use crate::music::{Facts, Source};
-use crate::palette::{mix, scale, set_luma};
+use crate::palette::{luma, mix, scale, set_luma};
 use crate::pixels::Rgba;
 use crate::react::BANDS;
 use crate::screen::{Cover, Empty, Mode, View};
@@ -379,6 +380,8 @@ pub struct Stage {
     labels: Labels,
     kicks: Kicks,
     reacting: Reacting,
+    /// The seek label and Anton's ascent at its size, asked of the fonts once.
+    seek: (Label, Option<f32>),
     /// The sleeve's dots outside and inside the circle, and the colours they were made for.
     sleeves: [Option<([[u8; 3]; 3], Sky)>; 2],
     /// The sky, the ridge, the sleeve, the floor and the figure: one batch each, kept for their
@@ -428,6 +431,7 @@ impl Stage {
             },
             kicks: Kicks::new(),
             reacting: Reacting::still(),
+            seek: (Label::new(), None),
             sleeves: [None, None],
             sky: Batch::default(),
             ridge: Batch::default(),
@@ -687,13 +691,15 @@ impl Stage {
         }
     }
 
-    /// The frame. `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
+    /// The frame. `hints` false leaves out an empty screen's key hints (the controls or Settings are up);
+    /// `seek` is the seek handle to show on a track's floor.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
         hints: bool,
+        seek: Option<&Seek>,
     ) -> Result<(), String> {
         let kind = match view.mode {
             Mode::Brand(kind) => Some(kind),
@@ -721,7 +727,7 @@ impl Stage {
             return self.empty.draw(renderer, fonts, &frame);
         }
         renderer.set_circle(self.circle());
-        let drawn = self.draw_track(renderer, fonts, view);
+        let drawn = self.draw_track(renderer, fonts, view, seek);
         renderer.set_circle(Circle::default());
         renderer.set_veil(0.0);
         drawn
@@ -754,6 +760,7 @@ impl Stage {
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
+        seek: Option<&Seek>,
     ) -> Result<(), String> {
         let (old, new) = self.change.scenes();
         let (old, new) = (*old, *new);
@@ -842,6 +849,10 @@ impl Stage {
             }
             renderer.batch(&self.floor);
         }
+        if let (Some(seek), true) = (seek, renderer.layer(Layer::Floor)) {
+            self.draw_seek(renderer, fonts, scenes, seek)?;
+            dim(light.floor);
+        }
         dim(light.text);
         if self.change.texts() && renderer.layer(Layer::Texts) {
             let places = texts::places(layout);
@@ -884,6 +895,55 @@ impl Stage {
             self.mist.draw(&mut self.fog, layout, scenes, self.energy);
             renderer.batch(&self.fog);
         }
+        Ok(())
+    }
+
+    /// The seek on the floor: the lit stretch under the floor's veil, handle and label at full
+    /// light (they are controls). Leaves the veil off.
+    fn draw_seek(
+        &mut self,
+        renderer: &Renderer,
+        fonts: &Fonts,
+        scenes: Scenes,
+        seek: &Seek,
+    ) -> Result<(), String> {
+        let (layout, kick) = (self.layout, self.kicks.level());
+        self.floor.clear();
+        if let Some(from) = seek.from {
+            let lit = |s: &Scene| {
+                let played = floor::colours(s, kick).1;
+                set_luma(played, luma(played) + controls::STRETCH_LIFT)
+            };
+            let stretch = controls::stretch(layout, from, seek.ratio);
+            self.floor.rect(stretch, 0.0, scenes.ink(lit));
+            renderer.batch(&self.floor);
+            self.floor.clear();
+        }
+        renderer.set_veil(0.0);
+        let light = tint(CREAM, 1.0);
+        self.floor
+            .rect(controls::handle(layout, seek.ratio), 0.0, light);
+        let (label, ascent) = &mut self.seek;
+        let size = controls::LABEL_SIZE;
+        label.set_face(renderer, fonts, Face::Display, size, &seek.text, INK)?;
+        let ascent = *ascent.get_or_insert_with(|| fonts.ascent(Face::Display, size) as f32);
+        let Some(texture) = &label.texture else {
+            renderer.batch(&self.floor);
+            return Ok(());
+        };
+        let pill = controls::label(layout, seek.ratio, texture.width as f32);
+        let r = controls::LABEL.radius.min(pill.h / 2.0);
+        let y = pill.y + pill.h / 2.0;
+        let (a, b) = ((pill.x + r, y), (pill.x + pill.w - r, y));
+        self.floor.capsule(a, b, r, 0.0, light);
+        renderer.batch(&self.floor);
+        let at = Rect {
+            x: pill.x + controls::LABEL.inset,
+            y: (layout.plane() + controls::LABEL.baseline - ascent).round(),
+            w: texture.width as f32,
+            h: texture.height as f32,
+        };
+        renderer.draw(texture, at, tint(label.color(), 1.0));
         Ok(())
     }
 
