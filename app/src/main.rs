@@ -39,6 +39,7 @@ mod overlay;
 mod palette;
 mod pixels;
 mod plan;
+mod plane;
 mod prep;
 mod progress;
 mod react;
