@@ -56,6 +56,16 @@ const ALBUM_Y: f32 = 135.0;
 const KNOWLEDGE_Y: f32 = 185.0;
 const KNOWLEDGE_REST_Y: f32 = 142.0;
 
+/// The brand's colours in the shape of a palette: what a track without one gets.
+const BRAND: Colors = Colors {
+    primary: Some(NEON),
+    accent: Some(CREAM),
+    on_dark: Some(CREAM),
+    background_dark: Some(BRAND_DUSK),
+    background_light: None,
+    on_light: None,
+};
+
 /// The colours of the stage for one palette.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scene {
@@ -89,14 +99,7 @@ pub struct Scene {
 /// The colours a track with `raw` gets. A field that is `None` is skipped; with no palette at all
 /// the brand's colours go through the same rule.
 pub fn derive(raw: Option<&Colors>) -> Scene {
-    let brand = Colors {
-        primary: Some(NEON),
-        accent: Some(CREAM),
-        on_dark: Some(CREAM),
-        background_dark: Some(BRAND_DUSK),
-        ..Colors::default()
-    };
-    let c = raw.filter(|c| !c.is_empty()).unwrap_or(&brand);
+    let c = raw.filter(|c| !c.is_empty()).unwrap_or(&BRAND);
     let figure = Figure::of(c);
     let ground = ground(c, figure.hand_low);
     let text = |y| set_luma(figure.t, y);
