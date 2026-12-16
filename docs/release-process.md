@@ -358,7 +358,7 @@ Never leave a half-published index.
 ## Local versus CI
 
 CI runs `lint` (`cargo fmt`, `cargo clippy --all-targets --all-features --locked`), `test`
-(`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (skills-check, version check, hook
+(`cargo test --locked`), `arm` (the ARMv7 cross-build), `repo` (skills-check, version check, hook
 tests), `format` (pinned Prettier), `secrets` (gitleaks), `picture` (stills with software GL) and
 `pr title`.
 
