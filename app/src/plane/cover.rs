@@ -337,7 +337,7 @@ impl Groove {
     /// The band's left top edge while the last hat is fresh; each new hat has its own place.
     fn hat(&mut self, high: Option<Hit>) -> Option<f32> {
         let high = high?;
-        if self.hat_age.is_none_or(|before| high.age + 1e-4 < before) {
+        if self.hat_age.is_none_or(|before| high.age < before) {
             self.hats = self.hats.wrapping_add(1);
         }
         self.hat_age = Some(high.age);
@@ -366,7 +366,9 @@ fn step(phi: f32, place: Place) -> f32 {
     use std::f32::consts::PI;
     let sides = if place.count % 2 == 1 { place.count } else { 2 } as f32;
     let at = (place.beat.saturating_sub(1) as f32) % sides / sides;
-    let err = (phi / PI - at + 0.5).rem_euclid(1.0) - 0.5;
+    // How far off its place, in sides: the nearest way round, -0.5 to 0.5.
+    let off = phi / PI - at;
+    let err = off - off.round();
     PI / sides * (1.0 - (err * sides).clamp(-0.5, 0.5))
 }
 
@@ -898,6 +900,76 @@ mod tests {
             assert_eq!(first.len(), 12);
             assert_eq!(first, bands());
             assert!(first.windows(2).any(|w| w[0] != w[1]), "{first:?}");
+        }
+
+        #[test]
+        fn a_hat_keeps_its_place_while_it_lights() {
+            let mut dance = Dance::steady(100.0, 4, 20);
+            dance.onsets[2] = vec![2.0, 2.5];
+            let mut lit = Vec::new();
+            while dance.t() < 2.4 {
+                if let Some(edge) = dance.step().band {
+                    lit.push(edge);
+                }
+            }
+            assert!(lit.len() >= 3, "{lit:?}");
+            assert!(lit.windows(2).all(|w| w[0] == w[1]), "{lit:?}");
+            // A frame that repeats the moment is no new hat either.
+            let facts = dance.facts();
+            let place = dance.bar.step(&facts);
+            let again = dance.groove.step(0.0, &facts, place, 1.0, true);
+            let twice = dance.groove.step(0.0, &facts, place, 1.0, true);
+            assert_eq!(again.band, twice.band);
+            dance.onsets[2] = vec![2.0, dance.t()];
+            let fresh = dance.facts();
+            let first = dance.groove.step(0.0, &fresh, place, 1.0, true).band;
+            let repeated = dance.groove.step(0.0, &fresh, place, 1.0, true).band;
+            assert!(
+                first.is_some() && first == repeated,
+                "{first:?} {repeated:?}"
+            );
+            assert_ne!(first, lit.first().copied(), "a new hat, a new place");
+        }
+
+        #[test]
+        fn the_band_goes_out_at_its_time() {
+            let hit = |age| Some(Hit { age, strength: 1.0 });
+            let mut groove = Groove::new();
+            assert!(groove.hat(hit(BAND_TIME - 1e-3)).is_some());
+            assert!(groove.hat(hit(BAND_TIME)).is_none());
+        }
+
+        fn at(beat: u32, count: u32) -> Place {
+            Place {
+                beat,
+                count,
+                metre: Some(count),
+                w: 1.0,
+                known: true,
+                last: false,
+            }
+        }
+
+        #[test]
+        fn the_sway_steps_half_a_turn_per_side() {
+            for count in 1..=7u32 {
+                let sides = if count % 2 == 1 { count } else { 2 } as f32;
+                // On its place every beat of the bar, and the extra beats of a long bar, take one
+                // share of the side.
+                for beat in 1..=count + 2 {
+                    let phi = (beat - 1) as f32 * PI / sides;
+                    let s = step(phi, at(beat, count));
+                    assert!((s - PI / sides).abs() < 1e-4, "{beat} of {count}: {s}");
+                }
+            }
+            // A fifth of a side behind, a side of two beats runs 1.2 times as fast; ahead, 0.8.
+            let late = step(-0.1 * PI, at(1, 4));
+            let early = step(0.1 * PI, at(1, 4));
+            assert!((late - 0.6 * PI).abs() < 1e-4, "{late}");
+            assert!((early - 0.4 * PI).abs() < 1e-4, "{early}");
+            // Far off it runs at most 1.5 and at least 0.5 times as fast.
+            assert!((step(-0.4 * PI, at(1, 4)) - 0.75 * PI).abs() < 1e-4);
+            assert!((step(0.4 * PI, at(1, 4)) - 0.25 * PI).abs() < 1e-4);
         }
 
         #[test]
