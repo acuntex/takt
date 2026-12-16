@@ -100,7 +100,7 @@ impl Art {
             volume,
             ..
         } = *moment;
-        let (dock_amount, (settings, behind)) = (moment.dock.1, moment.settings);
+        let (settings, behind) = moment.settings;
         if let Opening::Waiting { since } = opening {
             // No screen yet: the splash colour with the figure, conducting.
             draw_waiting(renderer, &self.figure, stage, since, beats_heard, reaction);
@@ -110,21 +110,13 @@ impl Art {
             if track {
                 plane.draw(renderer, fonts, view, !flying)?;
             } else {
-                draw_scene(
-                    stage,
-                    renderer,
-                    idle,
-                    view,
-                    (1.0 - dock_amount, behind),
-                    now,
-                    reaction,
-                );
+                draw_scene(stage, renderer, idle, view, behind, now);
             }
             if let Opening::Flight { ms, at } = opening {
                 let target = if track {
                     Some(plane.flight_target(view))
                 } else {
-                    stage.status_figure_target()
+                    stage.flight_target()
                 };
                 draw_flight(
                     renderer,
@@ -144,7 +136,7 @@ impl Art {
                 .get_or_insert_with(|| VolumeArt::build(renderer));
             art.draw(renderer, fonts, shown, amount, &view.palette)?;
         }
-        draw_layer_dimmer(renderer, stage, idle, view, settings.dim(now), now);
+        draw_layer_dimmer(renderer, idle, view, settings.dim(now), now);
         if let Some(strip) = &self.gradient {
             draw_gradient_test(renderer, strip);
         }
@@ -293,24 +285,20 @@ pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f3
     );
 }
 
-/// The scene with the idle look: the cover and text block shrunk and drifting along the dance
-/// path, the progress line gone, and the screen dimmed to at least the idle level. `(line,
-/// behind)` are how visible the progress line is and how far the Settings panel sits in front.
+/// An empty screen with the idle look: its column shrunk and drifting along the dance path, and
+/// the screen dimmed to the idle level. `behind` is how far the Settings panel sits in front.
 fn draw_scene(
     stage: &Stage,
     renderer: &draw::Renderer,
     idle: &idle::Idle,
     view: &screen::View,
-    (line, behind): (f32, f32),
+    behind: f32,
     now: Instant,
-    react: &react::Reaction,
 ) {
     let look = idle.look(now, idle::Kind::of(view));
     // The idle dimmer is a veil inside every draw of the scene (and in the room pass before its
     // dither), not a black fill over the finished frame, which would round the frame again.
-    renderer.set_veil(look.overlay(stage.level(now).dim));
-    renderer.set_text(look.text);
-    renderer.set_idle_figure(look.figure);
+    renderer.set_veil(look.overlay(0.0));
     let block = (look != idle::Look::REST)
         .then_some(draw::Block {
             scale: look.scale,
@@ -327,30 +315,14 @@ fn draw_scene(
                 alpha: 1.0 - 0.78 * behind,
             })
         });
-    // Only the cover turns (with its ring and sheen): the figure, the text and the caption move
-    // but never rotate, a rotated text shimmers.
-    let leaning = react::Reaction {
-        sway: idle::cover_sway(react.sway, look.lean, react.on),
-        ..*react
-    };
-    stage.draw(
-        renderer,
-        view.progress,
-        (line * look.chrome, view.fill),
-        now,
-        block,
-        &leaning,
-    );
+    stage.draw(renderer, now, block);
     renderer.set_veil(0.0);
-    renderer.set_text(1.0);
-    renderer.set_idle_figure(0.0);
 }
 
 /// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
 /// darkened yet, so the hand-over to idle never dips.
 fn draw_layer_dimmer(
     renderer: &Renderer,
-    stage: &Stage,
     idle: &idle::Idle,
     view: &screen::View,
     layer_dim: f32,
@@ -360,7 +332,7 @@ fn draw_layer_dimmer(
         return;
     }
     let look = idle.look(now, idle::Kind::of(view));
-    let alpha = idle::extra_overlay(layer_dim, &look, stage.level(now).dim);
+    let alpha = idle::extra_overlay(layer_dim, &look, 0.0);
     if alpha > 0.0 {
         let full = draw::Rect {
             x: 0.0,

@@ -234,13 +234,6 @@ impl Rect {
     }
 }
 
-/// Four corners of a triangle strip: clip position, then texture coordinate.
-/// A width split into its whole pixels and the share of the next one it covers.
-pub fn edge(width: f32) -> (f32, f32) {
-    let whole = width.max(0.0).floor();
-    (whole, width.max(0.0) - whole)
-}
-
 pub fn vertices(r: Rect) -> [f32; 16] {
     let x = |px: f32| px / (WIDTH as f32 / 2.0) - 1.0;
     let y = |px: f32| 1.0 - px / (HEIGHT as f32 / 2.0);
@@ -350,10 +343,6 @@ pub struct Renderer {
     /// of as a last black fill: the room's dither then comes after the veil, and no layer rounds
     /// the frame to 8 bits one more time.
     veil: std::cell::Cell<f32>,
-    /// How visible the scene's text is, 0 to 1: it multiplies the opacity of `Scene::texts`.
-    text: std::cell::Cell<f32>,
-    /// How visible the idle dancer is, 0 to 1 (0 outside idle).
-    idle_figure: std::cell::Cell<f32>,
     program: u32,
     tint: Tint,
     /// The track change's circle over everything drawn from now on (see `batch::Circle`).
@@ -466,8 +455,6 @@ impl Renderer {
         Ok(Self {
             gl,
             veil: std::cell::Cell::new(0.0),
-            text: std::cell::Cell::new(1.0),
-            idle_figure: std::cell::Cell::new(0.0),
             program,
             tint,
             circle: std::cell::Cell::new(Circle::default()),
@@ -507,23 +494,6 @@ impl Renderer {
     /// none, and each ink shows its old colour.
     pub fn set_circle(&self, circle: Circle) {
         self.circle.set(circle);
-    }
-
-    /// How visible the scene's text is from now on (0 to 1), until it is set back to 1.
-    pub fn set_text(&self, text: f32) {
-        self.text.set(text.clamp(0.0, 1.0));
-    }
-
-    pub fn text(&self) -> f32 {
-        self.text.get()
-    }
-
-    pub fn set_idle_figure(&self, alpha: f32) {
-        self.idle_figure.set(alpha.clamp(0.0, 1.0));
-    }
-
-    pub fn idle_figure(&self) -> f32 {
-        self.idle_figure.get()
     }
 
     /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1; old and new about the
@@ -818,24 +788,6 @@ impl Renderer {
 
     pub fn fill(&self, rect: Rect, color: impl Into<Ink>) {
         self.draw(&self.white, rect, color);
-    }
-
-    /// Fills `rect` whose right edge may lie between two pixels: the last pixel column gets the
-    /// share of it the edge covers, so a fill growing by 0.15 px a frame moves smoothly.
-    pub fn fill_to(&self, rect: Rect, color: impl Into<Ink>) {
-        let color = color.into();
-        let (whole, coverage) = edge(rect.w);
-        if whole > 0.0 {
-            self.fill(Rect { w: whole, ..rect }, color);
-        }
-        if coverage > 0.0 {
-            let column = Rect {
-                x: rect.x + whole,
-                w: 1.0,
-                ..rect
-            };
-            self.fill(column, color.scaled(1.0, coverage));
-        }
     }
 
     /// Reads back the frame drawn so far; call it before the swap.
@@ -1159,17 +1111,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn an_edge_between_pixels_covers_the_share_of_the_last_one() {
-        assert_eq!(edge(10.0), (10.0, 0.0));
-        let (whole, coverage) = edge(10.15);
-        assert_eq!(whole, 10.0);
-        assert!((coverage - 0.15).abs() < 1e-4);
-        assert_eq!(edge(-3.0), (0.0, 0.0));
-        // Two widths 0.15 px apart differ in coverage: the line moves although no pixel does.
-        assert!(edge(10.30).1 > edge(10.15).1);
-    }
 
     fn look() -> RoomLook {
         RoomLook {

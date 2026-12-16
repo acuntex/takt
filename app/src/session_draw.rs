@@ -11,7 +11,7 @@ use crate::draw::Renderer;
 use crate::frame_draw::{Art, Moment, Opening};
 use crate::pixels;
 use crate::plane::stage::{make, shows, Stage as Plane};
-use crate::scene::{Fixed, Scene, Stage};
+use crate::scene::{Scene, Stage};
 use crate::session::{Player, Span};
 use crate::settings::Settings;
 use crate::still::Still;
@@ -31,7 +31,6 @@ pub fn shoot(
     // host's clock does not matter.
     let mut player = Player::open(dir, Instant::now())?;
     span.within(player.seconds())?;
-    let fixed = Fixed::new();
     let mut stage = Stage::default();
     // The drift counts from the recording's start, so a still is the same each time.
     let mut plane = Plane::new(player.at(0.0));
@@ -46,7 +45,7 @@ pub fn shoot(
                 plane.take(renderer, make(fonts, content)?);
             }
         } else {
-            stage.update(&view, || Scene::build(renderer, fonts, &fixed, &view), now)?;
+            stage.update(&view, || Scene::build(renderer, fonts, &view), now)?;
         }
         stage.advance(now);
         let reaction = player.react(now, view.playing, stage.in_transition());

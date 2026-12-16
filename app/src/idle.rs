@@ -392,12 +392,6 @@ impl Idle {
     }
 }
 
-/// The cover's rotation in degrees: the beat's sway plus the idle lean (which needs the sway
-/// setting on: `on` is 0 when it is off), together at most 1.5 degrees either way.
-pub fn cover_sway(sway: f32, lean: f32, on: f32) -> f32 {
-    (sway + lean * on.clamp(0.0, 1.0)).clamp(-1.5, 1.5)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,20 +993,6 @@ mod tests {
             }
         }
         assert!(seen && eased, "a lean to ease (seen {seen}, eased {eased})");
-    }
-
-    #[test]
-    fn the_cover_sways_by_the_beat_plus_the_lean_within_one_and_a_half_degrees() {
-        assert_eq!(cover_sway(0.0, 0.8, 1.0), 0.8, "no beats: the lean alone");
-        assert!((cover_sway(0.35, 0.5, 1.0) - 0.85).abs() < 1e-6, "they add");
-        assert_eq!(cover_sway(0.75, 1.0, 1.0), 1.5, "clamped");
-        assert_eq!(cover_sway(-0.75, -1.0, 1.0), -1.5);
-        assert_eq!(
-            cover_sway(0.3, 1.0, 0.0),
-            0.3,
-            "the sway setting off: no lean"
-        );
-        assert_eq!(cover_sway(0.0, 1.0, 0.0), 0.0);
     }
 
     #[test]
