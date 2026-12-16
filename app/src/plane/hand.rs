@@ -409,12 +409,8 @@ impl Hand {
         let mut before = (0.0, self.at);
         for sample in self.trail() {
             if sample.age >= since {
-                let gap = sample.age - before.0;
-                let share = if gap > 0.0 {
-                    (since - before.0) / gap
-                } else {
-                    0.0
-                };
+                // The one before was younger than `since`, so the two ages differ.
+                let share = (since - before.0) / (sample.age - before.0);
                 before.1 = towards(before.1, sample.at, share, share);
                 break;
             }
@@ -422,7 +418,7 @@ impl Hand {
         }
         let (x, y) = (self.at.0 - before.1 .0, self.at.1 - before.1 .1);
         let way = x.hypot(y);
-        if way < 1e-4 {
+        if way == 0.0 {
             return ((1.0, 0.0), 0.0);
         }
         ((x / way, y / way), way / SPEED_OVER)
@@ -826,7 +822,7 @@ mod tests {
         let mut play = Play::new(beats);
         play.until(6.0, 0.02);
         assert!(matches!(play.hand.state, State::Circle { .. }));
-        while matches!(play.hand.state, State::Circle { .. }) {
+        while matches!(play.hand.state, State::Circle { .. }) && play.t < 9.0 {
             play.step(0.02, true);
         }
         let ahead = (8.0 - play.t) / 0.5;
@@ -836,10 +832,83 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_in_the_beats_is_a_break_after_a_second_and_a_half_or_two_and_a_half_beats() {
+        // Beats apart, the pause after them, and whether the hand flies through it.
+        for (period, pause, flies) in [(0.5, 1.4, true), (0.5, 2.5, false), (0.8, 1.9, true)] {
+            let mut beats = steady(2.0, period, 4);
+            let last = beats[3];
+            beats.push(last + pause);
+            let mut play = Play::new(beats);
+            play.until(last + 0.1, 0.02);
+            assert_eq!(play.hand.conducting(), flies, "{period} {pause}");
+        }
+    }
+
+    #[test]
+    fn the_waiting_circle_goes_round_in_four_seconds_for_as_long_as_it_takes() {
+        let mut play = Play::new(Vec::new());
+        // Up in 0.6 s, then at the circle's top.
+        play.until(0.605, 0.02);
+        for (after, at) in [
+            (1.0, (56.0, -20.0)),
+            (2.0, (50.0, -14.0)),
+            (3.0, (44.0, -20.0)),
+            (121.0, (56.0, -20.0)),
+        ] {
+            play.until(0.605 + after, 0.02);
+            assert!(
+                way(play.hand.at(), at) < 0.1,
+                "{after}: {:?}",
+                play.hand.at()
+            );
+        }
+        let still = Hand::new();
+        assert_eq!(still.speed(), ((1.0, 0.0), 0.0));
+    }
+
+    #[test]
+    fn out_of_the_circle_it_comes_over_the_axis_and_the_ribbon_gets_its_length() {
+        // The first beat calls it from the circle's right side.
+        let mut play = Play::new(steady(1.9, 0.5, 4));
+        while !matches!(play.hand.state, State::Leave { .. }) && play.t < 1.9 {
+            play.step(0.02, true);
+        }
+        let from = play.hand.at();
+        assert!(from.0 > 55.0, "{from:?}");
+        assert_eq!(play.hand.span(), SPAN_WAITING);
+        for i in 1..=5 {
+            play.step(0.02, true);
+            let State::Leave { u, .. } = play.hand.state else {
+                panic!("it is on its way");
+            };
+            let x = from.0 + (AXIS - from.0) * smooth(2.5 * u);
+            assert!(near(play.hand.at().0, x, 1e-3), "{i}: {:?}", play.hand.at());
+            assert!(i > 1 || play.hand.at().0 > 54.0);
+        }
+        // 0.1 s, the time constant: from 0.9 s to 0.75 of a beat but for a share of 1 / e.
+        assert!(near(play.hand.span(), 0.5681, 1e-3), "{}", play.hand.span());
+    }
+
+    #[test]
+    fn a_hand_one_unit_over_the_plane_is_not_down() {
+        for (over, touched) in [(1.0, false), (0.99, true)] {
+            let mut play = Play::new(steady(2.0, 0.5, 8));
+            play.until(3.99, 0.02);
+            // The beat sounded just before this step, so nothing is flown up to it.
+            play.hand.at.1 = ICTUS - over;
+            play.beats[4] = play.t - 0.001;
+            let landing = play.step(0.02, true).expect("a landing");
+            assert_eq!(landing.touched, touched, "{over}");
+        }
+    }
+
+    #[test]
     fn a_long_stall_lands_once() {
         let mut play = Play::new(steady(2.0, 0.5, 20));
         play.until(4.1, 0.02);
         let landing = play.step(3.0, true).expect("a landing");
+        let before = play.hand.trail().any(|s| near(s.age, 3.0, 1e-3));
+        assert!(before, "the way before it is as old as the stall");
         assert!(near(play.t - landing.age, 7.0, 1e-3), "{landing:?}");
         assert!(play.hand.way.len() <= KEPT);
         let met = play.until(8.1, 0.02);
@@ -897,6 +966,13 @@ mod tests {
         let (direction, speed) = play.hand.speed();
         assert!(near(direction.1, 1.0, 1e-3), "straight down: {direction:?}");
         assert!(near(speed, FASTEST * 0.9, 12.0), "{speed}");
+        let mut aslant = Play::new(steady(2.0, 0.5, 16));
+        aslant.until(6.4, 0.02);
+        let ((x, y), _) = aslant.hand.speed();
+        assert!(
+            x < -0.2 && y > 0.2 && near(x.hypot(y), 1.0, 1e-3),
+            "{x} {y}"
+        );
         let now = play.hand.at();
         play.step(0.02, true);
         let then = play.hand.trail().find(|s| near(s.age, 0.02, 1e-4));
