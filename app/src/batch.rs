@@ -857,6 +857,7 @@ pub(crate) mod tests {
                 "{beyond} px past the tip"
             );
         }
+        assert_eq!(coverage(&batch, (101.0, 190.0)), 1.0, "the needle is there");
     }
 
     #[test]
@@ -899,5 +900,48 @@ pub(crate) mod tests {
                 assert_eq!(layers(&batch, p), 1, "{p:?} is not drawn");
             }
         }
+    }
+
+    #[test]
+    fn a_corner_is_flat_below_a_ten_thousandth_of_a_radian() {
+        // Far from the origin, edges of unequal length, turned off the axes.
+        let (sin, cos) = 0.3_f32.sin_cos();
+        let at = |x: f32, y: f32| (1_000.0 + x * cos - y * sin, 800.0 + x * sin + y * cos);
+        let corner = |first: f32, second: f32, angle: f32| {
+            (
+                at(-first, 0.0),
+                at(0.0, 0.0),
+                at(second * angle.cos(), second * angle.sin()),
+            )
+        };
+        for (first, second) in [(30.0, 300.0), (300.0, 30.0)] {
+            for angle in [7e-5, -7e-5, 0.0] {
+                let (a, b, c) = corner(first, second, angle);
+                assert!(flat(a, b, c), "{angle} rad over {first} and {second} px");
+            }
+            for angle in [1.4e-4, -1.4e-4, 0.1] {
+                let (a, b, c) = corner(first, second, angle);
+                assert!(!flat(a, b, c), "{angle} rad over {first} and {second} px");
+            }
+        }
+        let p = at(5.0, 5.0);
+        assert!(flat(p, p, at(50.0, 9.0)), "a repeated point");
+    }
+
+    #[test]
+    fn flat_and_repeated_points_are_dropped_everywhere() {
+        let mut points = vec![
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 20.0),
+            (20.0, 20.0),
+            (10.0, 30.0),
+            (0.0, 40.0),
+            (0.0, 20.0),
+            (0.0, 0.0),
+        ];
+        drop_flat(&mut points);
+        assert_eq!(points, [(20.0, 0.0), (20.0, 20.0), (0.0, 40.0), (0.0, 0.0)]);
     }
 }
