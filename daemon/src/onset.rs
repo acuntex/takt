@@ -232,7 +232,8 @@ use std::time::{Duration, Instant};
 /// sink also asks `pacat` for (`--latency-msec`). The client feeds just in time, so a buffer that
 /// only just covers the write-ahead makes every hiccup audible: at 200 ms the group offset wandered
 /// ("sometimes better, sometimes worse"). Half a second absorbs the jitter and leaves a constant
-/// offset the audio delay setting can trim.
+/// offset the audio delay setting can trim. Changing this also changes pacat's buffer: a measured heard
+/// delay needs its own constant.
 pub const LEAD: Duration = Duration::from_millis(500);
 /// Over how many seconds of audio the sample clock's anchor follows the hand-overs: long against
 /// their bursts (three writes every 96 ms on the host), short against the drift of the player's clock.

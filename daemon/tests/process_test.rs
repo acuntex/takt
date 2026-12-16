@@ -260,6 +260,10 @@ async fn player_is_started_with_its_cushion() {
     let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
         .await
         .expect("start sink");
+    // The script has recorded its pid: the exec is over and /proc holds the player's arguments.
+    read_pid_file(&env.pacat_pid_file, Duration::from_secs(2))
+        .await
+        .expect("player recorded its pid");
     let pid = sink.pacat_pid().expect("player pid");
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).expect("player command line");
     let has_cushion = cmdline
