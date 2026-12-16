@@ -160,4 +160,10 @@ exclude_re = [
   # (0 at an age of 0, 1 at RISE), so both sides give the same value.
   '^src/plane/floor\.rs:\d+:12: replace < with <= in envelope',
   '^src/plane/floor\.rs:\d+:19: replace < with <= in envelope',
+  # `degrees > 0.0` against `>=` in the cover's `placed`: they differ only at 0 degrees, where the
+  # turn about either lower corner leaves the cover where it is.
+  '^src/plane/cover\.rs:\d+:34: replace > with >= in placed',
+  # `phase < 0.5` against `<=` in `Groove::step`: at exactly half a beat the knees' curve is 0, so the
+  # newest and the coming depth give the same sink.
+  '^src/plane/cover\.rs:\d+:30: replace < with <= in Groove::step',
 ]

@@ -482,6 +482,30 @@ mod tests {
         }
 
         #[test]
+        fn the_corners_are_those_the_picture_is_drawn_in() {
+            // Far turns too, where a cosine is far from 1: the cut-out, the sleeve and the band must
+            // lie exactly on the picture `draw_tilted` puts there.
+            for degrees in [-SWAY, SWAY, -30.0, 30.0, 60.0] {
+                let moves = Moves {
+                    degrees,
+                    sink: 6.0,
+                    pop: POP,
+                    band: None,
+                };
+                let (r, pivot, turned) = placed(AT, &moves);
+                let q = crate::tilt::quad(r, pivot, turned, 0.0);
+                let c = corners(AT, &moves, 0.0);
+                // `quad` lists top left, top right, bottom left, bottom right.
+                for (corner, [x, y, _, _]) in [c[0], c[1], c[3], c[2]].into_iter().zip(q) {
+                    assert!(
+                        near(corner, (x, y)),
+                        "{degrees}: {corner:?} against {x} {y}"
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn the_raised_corner_lifts_by_its_side_times_the_sine() {
             let r = rect(AT);
             let c = corners(AT, &turned(SWAY), 0.0);
@@ -809,8 +833,9 @@ mod tests {
             assert!(dance.to(0, 0.0).degrees.abs() < 0.01);
             assert!(dance.groove.share() < 0.01);
             dance.to(1, 0.0);
+            // Half way after one beat: the ramp spans two.
             let one = dance.groove.share();
-            assert!(one > 0.2 && one < 0.8, "{one}");
+            assert!((one - 0.5).abs() < 0.05, "{one}");
             dance.to(2, FRAME);
             assert!(near(dance.groove.share(), 1.0, 1e-3));
             // The beats end: no next one is known from beat 20 on.
@@ -970,6 +995,48 @@ mod tests {
             // Far off it runs at most 1.5 and at least 0.5 times as fast.
             assert!((step(-0.4 * PI, at(1, 4)) - 0.75 * PI).abs() < 1e-4);
             assert!((step(0.4 * PI, at(1, 4)) - 0.25 * PI).abs() < 1e-4);
+        }
+
+        #[test]
+        fn the_coming_depth_is_fixed_when_the_knees_go_down() {
+            // The next beat sounds weak when the knees start down; heard louder later, it keeps
+            // the depth it had, so the way down never bends.
+            let mut dance = Dance::steady(100.0, 4, 40);
+            dance.ones = vec![false; 40];
+            dance.strength = 0.0;
+            dance.to(20, 0.6 * dance.period);
+            dance.strength = 1.0;
+            let sink = dance.to(20, 0.75 * dance.period).sink;
+            let u = (dance.t() - dance.sounds(20)) / dance.period;
+            let curve = ((1.0 + (std::f32::consts::TAU * u).cos()) / 2.0).powf(KNEES_POWER);
+            let want = KNEES * KNEES_SHARE * curve;
+            assert!(near(sink, want, 1e-2), "{sink} against {want}");
+            let at = dance.to(21, 0.0).sink;
+            assert!(near(at, KNEES * KNEES_SHARE, 1e-2), "{at}");
+        }
+
+        #[test]
+        fn onsets_scale_by_their_strength_and_the_gain_and_end_in_time() {
+            let quiet = |low: f32, mid: f32| {
+                let mut facts = Dance::steady(100.0, 4, 20).facts();
+                facts.source = Source::Onsets;
+                (facts.beats, facts.next) = ([None; 3], None);
+                let hit = |age| Some(Hit { age, strength: 0.5 });
+                facts.onsets = [hit(low), hit(mid), None];
+                Groove::new().step(FRAME, &facts, None, 0.5, true)
+            };
+            let age = ONSET_RISE / 2.0;
+            let moves = quiet(age, age);
+            let sink = KNEES_ONSET * 0.5 * 0.5 * (-age / ONSET_DECAY).exp() * 0.5;
+            assert!(
+                near(moves.sink, sink, 1e-4),
+                "{} against {sink}",
+                moves.sink
+            );
+            let pop = POP * 0.5 * (-age / POP_DECAY).exp() * 0.5;
+            assert!(near(moves.pop, pop, 1e-6), "{} against {pop}", moves.pop);
+            let gone = quiet(ONSET_GONE, POP_GONE);
+            assert_eq!((gone.sink, gone.pop), (0.0, 0.0));
         }
 
         #[test]
