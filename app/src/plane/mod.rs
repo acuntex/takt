@@ -5,5 +5,7 @@ pub mod cover;
 pub mod figure;
 pub mod floor;
 pub mod hand;
+pub mod knowledge;
 pub mod layout;
+pub mod texts;
 pub mod title;
