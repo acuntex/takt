@@ -42,6 +42,7 @@ mod restart;
 mod restart_draw;
 mod scene;
 mod screen;
+mod session;
 mod settings;
 mod settings_draw;
 mod shadow;
