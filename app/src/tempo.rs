@@ -123,6 +123,11 @@ impl Tempo {
         self.period * 1000.0
     }
 
+    /// How far the daemon believes its pulse, while it says it is locked.
+    pub fn locked(&self) -> Option<f32> {
+        self.locked.then_some(self.confidence)
+    }
+
     /// The gain of the locked pulse alone (what the onset accents give way for).
     pub fn locked_gain(&self) -> f32 {
         self.gain
@@ -300,5 +305,20 @@ mod tests {
         let want = 0.9 * (1.0 - (-0.625f32).exp());
         assert!((tempo.locked_gain() - want).abs() < 1e-4);
         assert!((tempo.period_ms() - 600.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn it_tells_the_confidence_only_while_the_daemon_is_locked() {
+        let t0 = Instant::now();
+        let mut tempo = Tempo::new();
+        assert_eq!(tempo.locked(), None);
+        tempo.push(at(t0, 0), at(t0, 400), 500, 0.9, true);
+        assert_eq!(tempo.locked(), Some(0.9));
+        tempo.push(at(t0, 250), at(t0, 400), 500, 0.6, false);
+        assert_eq!(tempo.locked(), None);
+        tempo.push(at(t0, 500), at(t0, 900), 500, 0.7, true);
+        assert_eq!(tempo.locked(), Some(0.7));
+        tempo.clear();
+        assert_eq!(tempo.locked(), None);
     }
 }

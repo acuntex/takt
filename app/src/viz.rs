@@ -280,9 +280,13 @@ pub struct Queue {
 }
 
 impl Queue {
-    #[cfg(test)]
     pub fn stream(&self) -> Option<Stream> {
         self.stream
+    }
+
+    /// The frames that still wait, in no order.
+    pub fn ahead(&self) -> impl Iterator<Item = &Frame> {
+        self.frames.iter()
     }
 
     /// Applies one event: the stream change, then the clear, then its frames.
