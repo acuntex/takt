@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::colours::Scene;
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
+use super::dim::{Dim, Light};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
 use super::hand::Landing;
@@ -15,23 +16,28 @@ use super::knowledge::Knowledge;
 use super::layout::{Layout, PLANE};
 use super::mist::{Burst, Mist};
 use super::sky::Sky;
+use super::texts::Mark;
 use super::title::{self, Fitted};
 use super::wave::Swell;
 use super::{cover, floor, ridge, texts};
 use crate::art;
 use crate::bar::Place;
 use crate::batch::Batch;
+use crate::colours::{CREAM, DANGER};
 use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::layers::Layer;
 use crate::music::{Facts, Source};
-use crate::palette::{mix, set_luma};
+use crate::palette::{mix, scale, set_luma};
 use crate::pixels::Rgba;
 use crate::react::BANDS;
 use crate::scene::FigureTarget;
 use crate::screen::{Cover, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
+
+/// The brightness of the offline words' cream.
+const OFFLINE_WORDS: f32 = 0.8;
 
 /// What the worker makes pictures of: a track's words and its cover.
 #[derive(Clone)]
@@ -255,6 +261,9 @@ pub struct Stage {
     /// The music's slow energy, for the mist's colour; kept while the facts stop.
     energy: f32,
     knowledge: Knowledge,
+    /// How bright each part is, paused or offline, and in this frame.
+    dim: Dim,
+    light: Light,
     /// How far the knowledge line has settled.
     settled: f32,
     last: Option<Instant>,
@@ -289,6 +298,8 @@ impl Stage {
             mist: Mist::new(),
             energy: 0.0,
             knowledge: Knowledge::new(),
+            dim: Dim::new(),
+            light: Light::FULL,
             settled: 0.0,
             last: None,
             labels: Labels {
@@ -397,6 +408,27 @@ impl Stage {
             energy: facts.energy,
         });
         self.settled = self.knowledge.step(dt, view.mode, facts.as_ref()).1;
+        self.light = self.dim.step(dt, view.mode);
+    }
+
+    /// Input: whether it woke the screen from a long pause.
+    pub fn touch(&mut self) -> bool {
+        self.dim.touch()
+    }
+
+    /// Whether the screen rests after a long pause.
+    pub fn asleep(&self) -> bool {
+        self.dim.asleep()
+    }
+
+    /// In `mode` as if that many seconds without input had passed, for a still.
+    pub fn quiet_for(&mut self, seconds: f32, mode: Mode) {
+        self.light = self.dim.quiet_for(seconds, mode);
+    }
+
+    /// How the cover stands this frame: its dance, sunk when the link is lost.
+    fn moves(&self) -> Moves {
+        sunk(self.moves, self.light)
     }
 
     /// Where the old intro's figure lands: the new figure's logo square, in its colours.
@@ -416,8 +448,11 @@ impl Stage {
         view: &View,
         figure: bool,
     ) -> Result<(), String> {
-        let (scene, layout) = (&view.scene, self.layout);
-        renderer.clear(scene.sky);
+        let (scene, layout, light) = (&view.scene, self.layout, self.light);
+        // Paused or offline, each part is drawn darker: an opaque multiply, never alpha.
+        let dim = |factor: f32| renderer.set_veil(1.0 - factor);
+        renderer.clear(scale(scene.sky, light.sky));
+        dim(light.sky);
         let dots = renderer.layer(Layer::Sky);
         if dots {
             self.lay_sky(view, figure);
@@ -435,6 +470,7 @@ impl Stage {
             renderer.draw(texture, rect, tint(scene.sky, 1.0));
         }
         let kick = self.kicks.level();
+        dim(light.floor);
         if renderer.layer(Layer::Ridge) {
             let outline = ridge::outline(layout, &self.reacting.heights);
             self.ridge.clear();
@@ -442,8 +478,10 @@ impl Stage {
                 .polygon(&outline, 0.0, tint(ridge::colour(scene, kick), 1.0));
             renderer.batch(&self.ridge);
         }
+        dim(light.cover);
         self.draw_cover(renderer, view);
         let shown = self.shown.as_ref().filter(|s| s.content.words_of(view));
+        dim(light.text);
         if let (Some(shown), true) = (shown, renderer.layer(Layer::Title)) {
             let (fitted, lines) = &shown.title;
             let x = layout.x(title::X);
@@ -457,6 +495,7 @@ impl Stage {
                 }
             }
         }
+        dim(light.floor);
         if renderer.layer(Layer::Floor) {
             let (whole, played) = floor::rects(layout, view.progress);
             let (flat, lit) = floor::colours(scene, kick);
@@ -481,8 +520,13 @@ impl Stage {
             }
             renderer.batch(&self.floor);
         }
+        dim(light.text);
         if renderer.layer(Layer::Texts) {
-            let line = (self.knowledge.text(), self.settled);
+            let mark = texts::mark(view.mode);
+            let at = texts::places(layout).knowledge;
+            let colour = line_colour(scene, self.settled, mark);
+            draw_mark(&mut self.back, renderer, (at, colour, light.text), mark);
+            let line = (self.knowledge.text(), self.settled, mark);
             draw_texts(
                 &mut self.labels,
                 (renderer, fonts),
@@ -500,6 +544,7 @@ impl Stage {
                 }
             }
         }
+        dim(light.figure);
         if figure && renderer.layer(Layer::Figure) {
             self.front.clear();
             self.figure.draw(&mut self.front, layout.figure(), scene);
@@ -510,6 +555,7 @@ impl Stage {
             self.mist.draw(&mut self.fog, layout, scene, self.energy);
             renderer.batch(&self.fog);
         }
+        renderer.set_veil(0.0);
         Ok(())
     }
 
@@ -541,7 +587,8 @@ impl Stage {
             }
         }
         if pick_cover(content, view) != Pick::Nothing {
-            cover::cut_out(&mut self.sky, self.layout, &self.moves, view.scene.sky);
+            let moves = self.moves();
+            cover::cut_out(&mut self.sky, self.layout, &moves, view.scene.sky);
         }
         if figure {
             let field = self.layout.figure();
@@ -555,17 +602,18 @@ impl Stage {
             return;
         }
         let shown = self.shown.as_ref();
+        let moves = self.moves();
         let pick = pick_cover(shown.map(|s| &s.content), view);
         match pick {
             Pick::Nothing => {}
             Pick::Shown => {
                 if let Some(texture) = shown.and_then(|s| s.cover.as_ref()) {
-                    let (rect, pivot, degrees) = cover::placed(self.layout, &self.moves);
+                    let (rect, pivot, degrees) = cover::placed(self.layout, &moves);
                     renderer.draw_tilted(texture, rect, (pivot, degrees), [1.0; 4]);
                 }
             }
             Pick::Sleeve => {
-                let (field, wedge) = cover::sleeve(self.layout, &self.moves);
+                let (field, wedge) = cover::sleeve(self.layout, &moves);
                 let [flat, rising] = sleeve_colours(&view.scene).map(|c| tint(c, 1.0));
                 self.back.clear();
                 self.back.polygon(&field, 0.0, flat);
@@ -574,7 +622,7 @@ impl Stage {
             }
         }
         // The hat lights the cover, never the sky where none stands yet.
-        let band = cover::band(self.layout, &self.moves).filter(|_| pick != Pick::Nothing);
+        let band = cover::band(self.layout, &moves).filter(|_| pick != Pick::Nothing);
         if let Some(band) = band {
             self.back.clear();
             let light = tint([255; 3], cover::BAND_LIGHT * self.gain);
@@ -584,6 +632,32 @@ impl Stage {
     }
 }
 
+/// The pause's bars at `at` in `colour`, under the text's veil (`text`), or the offline dot at its
+/// full red.
+fn draw_mark(
+    batch: &mut Batch,
+    renderer: &Renderer,
+    (at, colour, text): (texts::At, [u8; 3], f32),
+    mark: Option<Mark>,
+) {
+    batch.clear();
+    match mark {
+        None => return,
+        Some(Mark::Pause) => {
+            for bar in texts::bars(at) {
+                batch.rect(bar, 0.0, tint(colour, 1.0));
+            }
+        }
+        // A lost link is never a long pause: the dot is never dimmed.
+        Some(Mark::Offline) => {
+            renderer.set_veil(0.0);
+            batch.disc(texts::dot(at), texts::DOT, 0.0, tint(DANGER, 1.0));
+        }
+    }
+    renderer.batch(batch);
+    renderer.set_veil(1.0 - text);
+}
+
 /// Time, total and the knowledge line (its words and how far they settled); the time only once
 /// the track's words are on screen.
 fn draw_texts(
@@ -591,7 +665,7 @@ fn draw_texts(
     (renderer, fonts): (&Renderer, &Fonts),
     view: &View,
     (layout, shown): (Layout, bool),
-    (line, settled): (&str, f32),
+    (line, settled, mark): (&str, f32, Option<Mark>),
 ) -> Result<(), String> {
     let scene = &view.scene;
     let places = texts::places(layout);
@@ -635,16 +709,24 @@ fn draw_texts(
         texts::KNOWLEDGE_SIZE,
         texts::tracking(),
         line,
-        knowledge_colour(scene, settled),
+        line_colour(scene, settled, mark),
     )?;
     put(
         renderer,
         (fonts, &mut labels.ascents[2]),
         &labels.line,
         Face::Sans,
-        places.knowledge,
+        texts::words_at(places.knowledge, mark),
     );
     Ok(())
+}
+
+/// `moves` with the cover sunk as far as `light` says.
+fn sunk(moves: Moves, light: Light) -> Moves {
+    Moves {
+        sink: moves.sink + light.sink * cover::SIDE,
+        ..moves
+    }
 }
 
 /// A figure x in px on the stage at rest.
@@ -710,9 +792,13 @@ fn sleeve_colours(scene: &Scene) -> [[u8; 3]; 2] {
     [cover::SLEEVE_Y, cover::WEDGE_Y].map(|y| set_luma(scene.floor_played, y))
 }
 
-/// The knowledge line's colour, `settled` of the way from fresh to rest.
-fn knowledge_colour(scene: &Scene, settled: f32) -> [u8; 3] {
-    mix(scene.knowledge, scene.knowledge_rest, settled)
+/// The knowledge line's colour, `settled` of the way from fresh to rest; a lost link speaks in
+/// the brand's cream, as the reference draws it.
+fn line_colour(scene: &Scene, settled: f32, mark: Option<Mark>) -> [u8; 3] {
+    match mark {
+        Some(Mark::Offline) => scale(CREAM, OFFLINE_WORDS),
+        Some(Mark::Pause) | None => mix(scene.knowledge, scene.knowledge_rest, settled),
+    }
 }
 
 /// Draws `label` with its baseline at `at`; where it ends on the right.
@@ -805,6 +891,32 @@ mod tests {
 
     fn plan_of(content: Content) -> Plan {
         compose(content, &width, &mut raster).unwrap()
+    }
+
+    #[test]
+    fn the_offline_cover_sinks_by_half_its_side() {
+        use super::super::dim::{OFFLINE, PAUSED};
+        let moves = Moves {
+            sink: 3.0,
+            ..Moves::REST
+        };
+        assert_eq!(sunk(moves, OFFLINE).sink, 3.0 + cover::SIDE / 2.0);
+        assert_eq!(sunk(moves, PAUSED), moves);
+    }
+
+    #[test]
+    fn a_touch_reaches_the_stage_s_dim() {
+        use super::super::dim::{LONG_DIM, LONG_PAUSE, PAUSED};
+        let now = Instant::now();
+        let mut stage = Stage::new(now);
+        let paused = view(Mode::Paused);
+        stage.step(now, &paused, None);
+        assert!(!stage.asleep());
+        stage.quiet_for(LONG_PAUSE, Mode::Paused);
+        assert!(stage.asleep());
+        assert_eq!(stage.light.cover, PAUSED.cover * LONG_DIM, "at once");
+        assert!(stage.touch());
+        assert!(!stage.asleep());
     }
 
     #[test]
@@ -1026,8 +1138,24 @@ mod tests {
     #[test]
     fn the_knowledge_line_goes_from_fresh_to_rest() {
         let scene = crate::plane::colours::derive(None);
-        assert_eq!(knowledge_colour(&scene, 0.0), scene.knowledge);
-        assert_eq!(knowledge_colour(&scene, 1.0), scene.knowledge_rest);
+        assert_eq!(line_colour(&scene, 0.0, None), scene.knowledge);
+        assert_eq!(line_colour(&scene, 1.0, None), scene.knowledge_rest);
+        let pause = Some(Mark::Pause);
+        assert_eq!(line_colour(&scene, 1.0, pause), scene.knowledge_rest);
+    }
+
+    #[test]
+    fn a_lost_link_speaks_in_the_brand_s_cream() {
+        let scene = crate::plane::colours::derive(None);
+        let offline = Some(Mark::Offline);
+        assert_eq!(
+            line_colour(&scene, 0.0, offline),
+            scale(CREAM, OFFLINE_WORDS)
+        );
+        assert_eq!(
+            line_colour(&scene, 1.0, offline),
+            scale(CREAM, OFFLINE_WORDS)
+        );
     }
 
     /// A cover with a bright and a dark half, in colour.
