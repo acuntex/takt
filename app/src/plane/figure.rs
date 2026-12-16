@@ -82,7 +82,7 @@ const SAME_SPOT: f32 = 1.0;
 const MARKS: usize = 16;
 
 /// An onset is another one if it is at least this many seconds younger than the last would be.
-pub(super) const SAME_ONSET: f32 = 0.001;
+const SAME_ONSET: f32 = 0.001;
 
 /// How the ribbon tapers, and the largest step from one of its discs to the next, in pixels: of the
 /// place and of the radius.

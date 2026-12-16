@@ -139,6 +139,16 @@ mod tests {
                 }
             }
             assert_eq!(right[0].0, centre, "the bass touches the axis");
+            assert_eq!((first.1, last.1), (plane + BASE, plane + BASE));
+            for (i, pair) in right.chunks(2).enumerate() {
+                let from = i as f32 * BAND + if i == 0 { 0.0 } else { FLANK };
+                let to = (i + 1) as f32 * BAND - FLANK + if i == BANDS - 1 { EDGE } else { 0.0 };
+                let off = (pair[0].0 - centre, pair[1].0 - centre);
+                assert!(
+                    (off.0 - from).abs() < 1e-3 && (off.1 - to).abs() < 1e-3,
+                    "band {i}: {off:?}"
+                );
+            }
         }
     }
 
@@ -148,6 +158,7 @@ mod tests {
         assert_eq!(colour(&scene, 0.0), scene.ridge);
         let lift = luma(colour(&scene, 1.0)) - luma(scene.ridge);
         assert!((lift - RIDGE_GAIN).abs() < 1.5, "{lift}");
-        assert!(luma(colour(&scene, 0.5)) < luma(colour(&scene, 1.0)));
+        let half = luma(colour(&scene, 0.5)) - luma(scene.ridge);
+        assert!((half - RIDGE_GAIN / 2.0).abs() < 1.0, "{half}");
     }
 }

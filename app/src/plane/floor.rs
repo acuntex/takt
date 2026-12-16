@@ -3,7 +3,6 @@
 //! runners outwards along the plane. Pure: rectangles and colours.
 
 use super::colours::Scene;
-use super::figure::SAME_ONSET;
 use super::layout::{Layout, CENTRE};
 use crate::bar::{Place, GUESS};
 use crate::draw::{Rect, HEIGHT, WIDTH};
@@ -62,9 +61,8 @@ struct Kick {
 #[derive(Debug)]
 pub struct Kicks {
     kicks: Vec<Kick>,
-    /// The age of the low onset last seen, to tell a new one from the same one seen again.
-    heard: f32,
-    /// The age of the last kick taken.
+    /// The age of the last kick taken. The same onset seen again is never further from it than
+    /// the gap, so this tells a new one too.
     taken: f32,
 }
 
@@ -72,7 +70,6 @@ impl Kicks {
     pub fn new() -> Self {
         Self {
             kicks: Vec::new(),
-            heard: f32::INFINITY,
             taken: f32::INFINITY,
         }
     }
@@ -84,16 +81,12 @@ impl Kicks {
             kick.age += dt;
         }
         self.kicks.retain(|kick| kick.age < KEEP);
-        self.heard += dt;
         self.taken += dt;
         let Some((facts, low)) = facts.and_then(|f| Some((f, f.onsets[Band::Low as usize]?)))
         else {
             return;
         };
-        // Younger than the last one can be by now: another one.
-        let fresh = low.age + SAME_ONSET < self.heard;
-        self.heard = low.age;
-        if !fresh || self.taken - low.age < GAP {
+        if self.taken - low.age < GAP {
             return;
         }
         let strength = low.strength * share * beat_share(facts);
@@ -358,6 +351,7 @@ mod tests {
         assert!(full.h > half.h);
         assert_eq!(full.w, MARKER_WIDTH);
         assert_eq!(full.y, layout.plane() + MARKER_TOP);
+        assert!((half.h - (MARKER_HEIGHT.0 + MARKER_HEIGHT.1 * 0.5)).abs() < 1e-3);
         let [soft, _] = markers(layout, peak(1.0), 0.5).unwrap();
         assert_eq!(soft.h, half.h, "the beat reaction scales them");
     }
@@ -397,7 +391,7 @@ mod tests {
             assert_eq!((rect.y, rect.h), (layout.plane(), LINE));
         }
         let layout = Layout::at(0.0);
-        assert!(line(layout, &one(LINE_SECS + 0.01, true, 0.5), four, 1.0).is_none());
+        assert!(line(layout, &one(LINE_SECS, true, 0.5), four, 1.0).is_none());
         assert!(line(layout, &one(0.05, false, 0.5), four, 1.0).is_none());
         assert!(line(layout, &one(0.05, true, 0.5), four, 0.0).is_none());
         // Four beats of 0.29 s: a bar under 1.2 s.
@@ -413,6 +407,17 @@ mod tests {
             downbeat: false,
         });
         assert!(line(layout, &two, four, 1.0).is_some());
+        // 0.25 s between the last two: a bar of 1 s.
+        two.beats[1] = Some(Beat {
+            id: 0,
+            age: 0.3,
+            strength: 1.0,
+            downbeat: false,
+        });
+        assert!(
+            line(layout, &two, four, 1.0).is_none(),
+            "the bar is too short"
+        );
         two.beats[1] = None;
         assert!(line(layout, &two, four, 1.0).is_none(), "no interval known");
     }
@@ -432,6 +437,117 @@ mod tests {
             at(&seen, second + RISE) > at(&seen, second - 0.01),
             "a second kick"
         );
+    }
+
+    #[test]
+    fn an_onset_heard_late_still_keeps_the_gap() {
+        // A kick at 0; the next onset sounded at 0.1 s but is first reported at 0.2 s, 0.1 s old.
+        let mut kicks = Kicks::new();
+        kicks.step(
+            0.01,
+            Some(&music(Source::Onsets, 0.0, Some((0.0, 1.0)))),
+            1.0,
+        );
+        kicks.step(
+            0.19,
+            Some(&music(Source::Onsets, 0.0, Some((0.1, 1.0)))),
+            1.0,
+        );
+        assert_eq!(kicks.kicks.len(), 1, "0.1 s after the last kick");
+        // Reported at 0.4 s, 0.1 s old: it sounded 0.3 s after the first, past the gap.
+        let mut kicks = Kicks::new();
+        kicks.step(
+            0.01,
+            Some(&music(Source::Onsets, 0.0, Some((0.0, 1.0)))),
+            1.0,
+        );
+        kicks.step(
+            0.39,
+            Some(&music(Source::Onsets, 0.0, Some((0.1, 1.0)))),
+            1.0,
+        );
+        assert_eq!(kicks.kicks.len(), 2);
+    }
+
+    #[test]
+    fn a_kick_exactly_the_gap_later_counts() {
+        let mut kicks = Kicks::new();
+        kicks.step(
+            0.0,
+            Some(&music(Source::Onsets, 0.0, Some((0.0, 1.0)))),
+            1.0,
+        );
+        kicks.step(
+            GAP,
+            Some(&music(Source::Onsets, 0.0, Some((0.0, 1.0)))),
+            1.0,
+        );
+        assert_eq!(kicks.kicks.len(), 2);
+    }
+
+    #[test]
+    fn the_same_onset_reported_past_the_gap_is_one_kick() {
+        let mut kicks = Kicks::new();
+        for i in 0..100 {
+            let age = i as f32 * 0.01;
+            kicks.step(
+                0.01,
+                Some(&music(Source::Onsets, 0.0, Some((age, 1.0)))),
+                1.0,
+            );
+        }
+        assert_eq!(kicks.kicks.len(), 1);
+    }
+
+    #[test]
+    fn a_kick_is_gone_once_it_is_kept_no_longer() {
+        let mut kicks = Kicks::new();
+        kicks.kicks.push(Kick {
+            age: KEEP / 2.0,
+            strength: 1.0,
+        });
+        kicks.step(KEEP / 2.0, None, 1.0);
+        assert_eq!(kicks.level(), 0.0);
+        assert!(kicks.kicks.is_empty());
+    }
+
+    #[test]
+    fn the_envelope_is_nothing_before_the_kick() {
+        assert_eq!(envelope(-0.1), 0.0);
+        assert_eq!(envelope(RISE / 2.0), 0.5);
+        assert_eq!(envelope(RISE + FALL), (-1.0f32).exp());
+    }
+
+    #[test]
+    fn a_locked_kick_has_its_share_of_the_beat() {
+        let beat = |strength| {
+            let facts = music(Source::Server, strength, None);
+            beat_share(&facts)
+        };
+        assert_eq!(beat(0.0), SOFT);
+        assert_eq!(beat(1.0), 1.0);
+        assert!((beat(0.5) - (SOFT + 1.0) / 2.0).abs() < 1e-6);
+        assert_eq!(beat_share(&music(Source::Onsets, 1.0, None)), ONSETS_SHARE);
+    }
+
+    #[test]
+    fn a_runner_has_its_place_length_and_height() {
+        let layout = Layout {
+            dx: DRIFT.0,
+            dy: 0.0,
+        };
+        let centre = layout.x(CENTRE);
+        let (age, strength) = (0.1, 0.5);
+        let mut kicks = Kicks::new();
+        kicks.kicks.push(Kick { age, strength });
+        let r = kicks.runners(layout);
+        let near = RUNNER_START + RUNNER_SPEED * age;
+        let w = (RUNNER_LENGTH.0 + RUNNER_LENGTH.1 * strength) * (1.0 - age / RUNNER_SECS);
+        let h = RUNNER_HEIGHT.0 + RUNNER_HEIGHT.1 * strength;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let (left, right) = (r[0], r[1]);
+        assert!(close(right.x, centre + near) && close(left.x + left.w, centre - near));
+        assert!(close(right.w, w) && close(right.h, h), "{right:?}");
     }
 
     #[test]
@@ -508,7 +624,8 @@ mod tests {
             let lift = luma(lit) - luma(rest);
             assert!((lift - KICK_GAIN).abs() < 1.5, "{lift}");
         }
-        assert!(luma(colours(&scene, 0.5).0) < luma(floor));
+        let half = luma(colours(&scene, 0.5).0) - luma(scene.floor);
+        assert!((half - KICK_GAIN / 2.0).abs() < 1.0, "{half}");
     }
 
     #[test]
