@@ -18,6 +18,7 @@ mod ffi;
 mod field;
 mod figure;
 mod figure_draw;
+mod frame_draw;
 mod frames;
 mod handover;
 mod http;
@@ -60,18 +61,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use about_draw::AboutArt;
 use client::Event;
 use control::Control;
 use dock::{Do, Dock, Playing};
-use dock_draw::{DockArt, Show};
 use draw::Renderer;
+use frame_draw::{draw_intro, Art, Moment, Opening};
 use scene::{Scene, Stage};
 use screen::{Mode, Screen};
 use settings::{Act, Settings};
-use settings_draw::SettingsArt;
 use text::Fonts;
-use volume_draw::VolumeArt;
 
 const DAEMON: &str = "127.0.0.1:3927";
 /// A floor for one frame, so the loop cannot spin where the swap does not wait for the display.
@@ -280,15 +278,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let events = client::spawn(daemon.clone());
     let mut control = Control::spawn(daemon.clone());
     let mut volume = volume::Chip::new(Instant::now());
-    let mut volume_art: Option<VolumeArt> = None;
     let mut settings = Settings::default();
-    // The Settings panel's art and the About card's, built when first shown.
-    let mut layer_art: (Option<SettingsArt>, Option<AboutArt>) = (None, None);
     let mut settings_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut pin_answer: Option<std::sync::mpsc::Receiver<Option<String>>> = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
-    let mut dock_art: Option<DockArt> = None;
     let mut dock_amount = 0.0_f32;
     let mut dock_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     let mut last_track = 0;
@@ -299,6 +293,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
         return Ok(());
     }
+    let mut art = Art::new(figure, gradient_art);
     // The landed figure keeps conducting until the first screen is ready; then the dot turns the
     // room on (see `handover`) and the figure flies into its place.
     let mut beats_heard = false;
@@ -343,7 +338,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
     let mut hint = restart::Hint::new(Instant::now());
     let mut luna = luna::Real::new();
-    let mut hint_art: Option<restart_draw::HintArt> = None;
     let mut hint_tween = anim::Tween::new(0.0, 1.0, Instant::now());
     loop {
         let started = Instant::now();
@@ -687,18 +681,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 }
                 idle.dance(at, 0.0, 0.5);
             }
-            // A still frame has no history: draw the dock once earlier, so its focus and press
-            // tweens have run their course by the frame that is saved (the scene redraws over it).
-            draw_dock(
-                &mut dock_art,
-                &renderer,
-                &fonts,
-                &dock,
-                dock_amount,
-                &view,
-                &playing,
-                at - Duration::from_millis(600),
-            )?;
             // TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done shows the panel with the PIN revealed or the
             // focus on the delay stepper, the beat reaction or Done.
             if let Ok(what) = std::env::var("TAKT_SETTINGS") {
@@ -754,15 +736,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 dock_amount = 0.0;
             }
             let behind = if settings.is_open() { 1.0 } else { 0.0 };
-            draw_settings(
-                &mut layer_art,
-                &renderer,
-                &fonts,
-                &settings,
-                &view,
-                behind,
-                at - Duration::from_millis(600),
-            )?;
             // TAKT_SHOT_FLIGHT_MS=<ms> shows the intro's flight that long after the landing.
             let flight_shot = std::env::var("TAKT_SHOT_FLIGHT_MS")
                 .ok()
@@ -771,70 +744,58 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             if let Some(ms) = flight_shot {
                 stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
             }
-            draw_scene(
-                &stage,
-                &renderer,
-                &idle,
-                &view,
-                (1.0 - dock_amount, behind),
-                at,
-                &react::Reaction::REST,
-            );
-            if let Some(ms) = flight_shot {
-                draw_flight(
-                    &renderer,
-                    &figure,
-                    ms,
-                    0.0,
-                    stage.status_figure_target(),
-                    false,
-                    &react::Reaction::REST,
-                );
-            }
-            draw_settings(
-                &mut layer_art,
-                &renderer,
-                &fonts,
-                &settings,
-                &view,
-                behind,
-                at,
-            )?;
-            if let Some(what) = &shot_restart {
-                let art = hint_art.get_or_insert_with(|| restart_draw::HintArt::build(&renderer));
-                let view = restart::View {
-                    focus: restart::Button::Reboot,
-                    held: None,
-                    pending: false,
-                    failed: what == "failed",
-                };
-                // The first call aims the focus tweens, the second draws them settled.
-                art.draw(&renderer, &fonts, view, 0.001, at)?;
-                art.draw(&renderer, &fonts, view, 1.0, at + Duration::from_secs(1))?;
-            }
-            // TAKT_VOLUME=<0-100>|muted shows the chip.
-            if let Ok(what) = std::env::var("TAKT_VOLUME") {
-                let shown = match what.parse::<u8>() {
-                    Ok(level) => (level.min(100), false),
-                    Err(_) => (30, what == "muted"),
-                };
-                let art = volume_art.get_or_insert_with(|| VolumeArt::build(&renderer));
-                art.draw(&renderer, &fonts, shown, 1.0, &view.palette)?;
-            }
-            draw_layer_dimmer(&renderer, &stage, &idle, &view, settings.dim(at), at);
-            draw_dock(
-                &mut dock_art,
+            let moment = Moment {
+                now: at,
+                view: &view,
+                playing: &playing,
+                stage: &stage,
+                idle: &idle,
+                reaction: &react::Reaction::REST,
+                opening: flight_shot.map_or(Opening::Done, |ms| Opening::Flight { ms, at: 0.0 }),
+                beats_heard: false,
+                dock: (&dock, dock_amount),
+                settings: (&settings, behind),
+                hint: shot_restart.as_ref().map(|what| {
+                    let view = restart::View {
+                        focus: restart::Button::Reboot,
+                        held: None,
+                        pending: false,
+                        failed: what == "failed",
+                    };
+                    (view, 1.0)
+                }),
+                // TAKT_VOLUME=<0-100>|muted shows the chip.
+                volume: std::env::var("TAKT_VOLUME").ok().map(|what| {
+                    let shown = match what.parse::<u8>() {
+                        Ok(level) => (level.min(100), false),
+                        Err(_) => (30, what == "muted"),
+                    };
+                    (shown, 1.0)
+                }),
+            };
+            // A still frame has no history: draw the hint, the dock and Settings once earlier, so
+            // their focus and press tweens have run their course by the frame that is saved (the
+            // scene redraws over them).
+            art.settle(
                 &renderer,
                 &fonts,
-                &dock,
-                dock_amount,
-                &view,
-                &playing,
-                at,
+                &Moment {
+                    now: at - Duration::from_secs(1),
+                    dock: (&dock, 0.0),
+                    settings: (&settings, 0.0),
+                    ..moment
+                },
             )?;
-            if let Some(strip) = &gradient_art {
-                draw_gradient_test(&renderer, strip);
-            }
+            art.settle(
+                &renderer,
+                &fonts,
+                &Moment {
+                    now: at - Duration::from_millis(600),
+                    hint: None,
+                    ..moment
+                },
+            )?;
+            art.draw(&renderer, &fonts, &moment)?;
             return pixels::save_png(&renderer.read_frame(), path);
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
@@ -889,52 +850,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         stage.hold_figure(matches!(hand, Hand::Running(begins, _)
             if started.saturating_duration_since(begins).as_secs_f32() * 1000.0 < intro::FLIGHT_MS));
-        if let Hand::Waiting(landed) | Hand::Armed(landed, _) = hand {
-            // No screen yet: the splash colour with the figure, conducting.
-            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
-            draw_waiting(&renderer, &figure, &stage, since, beats_heard, &reaction);
-        } else {
-            draw_scene(
-                &stage,
-                &renderer,
-                &idle,
-                &view,
-                (1.0 - dock_amount, behind),
-                started,
-                &reaction,
-            );
-            if let Hand::Running(begins, at) = hand {
-                let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
-                draw_flight(
-                    &renderer,
-                    &figure,
-                    ms,
-                    at,
-                    stage.status_figure_target(),
-                    beats_heard,
-                    &reaction,
-                );
-            }
-        }
-        draw_dock(
-            &mut dock_art,
-            &renderer,
-            &fonts,
-            &dock,
-            dock_amount,
-            &view,
-            &playing,
-            started,
-        )?;
-        draw_settings(
-            &mut layer_art,
-            &renderer,
-            &fonts,
-            &settings,
-            &view,
-            behind,
-            started,
-        )?;
         // The restart hint's buttons come in softly and leave shorter.
         if hint.visible() {
             hint_tween.set(started, 1.0, HINT_IN_MS, anim::Curve::Out);
@@ -942,31 +857,34 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             hint_tween.set(started, 0.0, HINT_OUT_MS, anim::Curve::CoverOut);
         }
         let hint_amount = hint_tween.value(started);
-        if hint_amount > 0.0 {
-            let art = hint_art.get_or_insert_with(|| restart_draw::HintArt::build(&renderer));
-            art.draw(&renderer, &fonts, hint.shown(), hint_amount, started)?;
-        }
-        if let Some(shown) = volume.shown().filter(|_| volume.amount(started) > 0.0) {
-            let art = volume_art.get_or_insert_with(|| VolumeArt::build(&renderer));
-            art.draw(
-                &renderer,
-                &fonts,
-                shown,
-                volume.amount(started),
-                &view.palette,
-            )?;
-        }
-        draw_layer_dimmer(
-            &renderer,
-            &stage,
-            &idle,
-            &view,
-            settings.dim(started),
-            started,
-        );
-        if let Some(strip) = &gradient_art {
-            draw_gradient_test(&renderer, strip);
-        }
+        let since = |at: Instant| started.saturating_duration_since(at).as_secs_f32() * 1000.0;
+        let moment = Moment {
+            now: started,
+            view: &view,
+            playing: &playing,
+            stage: &stage,
+            idle: &idle,
+            reaction: &reaction,
+            opening: match hand {
+                Hand::Waiting(landed) | Hand::Armed(landed, _) => Opening::Waiting {
+                    since: since(landed),
+                },
+                Hand::Running(begins, at) => Opening::Flight {
+                    ms: since(begins),
+                    at,
+                },
+                Hand::Done => Opening::Done,
+            },
+            beats_heard,
+            dock: (&dock, dock_amount),
+            settings: (&settings, behind),
+            hint: (hint_amount > 0.0).then(|| (hint.shown(), hint_amount)),
+            volume: volume
+                .shown()
+                .filter(|_| volume.amount(started) > 0.0)
+                .map(|shown| (shown, volume.amount(started))),
+        };
+        art.draw(&renderer, &fonts, &moment)?;
         let drawn = started.elapsed();
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
@@ -978,90 +896,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
-}
-
-/// Where the intro stands while the first screen is not ready: the splash colour, the figure and
-/// its dot conducting on (`since` ms after the landing), the dot's light breathing on each beat.
-fn draw_waiting(
-    renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    stage: &Stage,
-    since: f32,
-    heard: bool,
-    react: &react::Reaction,
-) {
-    let dot = handover::dot(since, heard, react);
-    renderer.clear(intro::BACKGROUND);
-    stage.waiting_light(renderer, dot.breath, 160.0);
-    let (left, top, side) = intro::BOX;
-    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: left,
-            y: top,
-            w: side,
-            h: side,
-        },
-        dot.phase,
-        dot.pop,
-        (colour(intro::STROKE), colour(intro::DOT)),
-        &dot.trail,
-    );
-}
-
-/// The figure `ms` after the hand-over began (`at` ms after the landing, on a beat point), on its way into the
-/// figure of the first screen: the target's box and the colours it settles into. A screen without
-/// a figure (paused, offline) lets it fade out where it is.
-fn draw_flight(
-    renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    ms: f32,
-    at: f32,
-    target: Option<scene::FigureTarget>,
-    heard: bool,
-    react: &react::Reaction,
-) {
-    if ms >= intro::FLIGHT_MS {
-        return;
-    }
-    let progress = intro::flight(ms);
-    let (rect, colours) = match target {
-        Some((target, text, acc, end)) => {
-            let (left, top, side) = intro::flight_box(progress, target);
-            (
-                (left, top, side),
-                intro::flight_colours(progress, text, acc, end),
-            )
-        }
-        None => {
-            let (mut stroke, mut dot) = intro::flight_colours(0.0, [0; 3], [0; 3], 1.0);
-            let fade = 1.0 - anim::Curve::Out.at((ms / 400.0).clamp(0.0, 1.0));
-            stroke[3] *= fade;
-            dot[3] *= fade;
-            (intro::BOX, (stroke, dot))
-        }
-    };
-    // With beats the dot is the status figure's own, so nothing jumps where the flight ends.
-    let dot = figure::Dot::follow(heard, react, || figure::Dot {
-        phase: handover::arrival_phase(handover::conduct_phase(at), progress),
-        pop: handover::conduct_pop(at + ms),
-        trail: handover::conduct_trail(at + ms),
-        breath: 0.0,
-    });
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: rect.0,
-            y: rect.1,
-            w: rect.2,
-            h: rect.2,
-        },
-        dot.phase,
-        dot.pop,
-        colours,
-        &dot.trail,
-    );
 }
 
 /// Where the start stands once the intro has landed.
@@ -1081,28 +915,6 @@ const WAIT_FOR_STATUS_MS: f32 = 700.0;
 /// The restart hint's buttons fade in over this long, and out over the other.
 const HINT_IN_MS: f32 = 400.0;
 const HINT_OUT_MS: f32 = 250.0;
-
-/// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
-/// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).
-fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f32, f32, &[f32])) {
-    renderer.clear(intro::BACKGROUND);
-    let (left, top, side) = intro::BOX;
-    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
-    let (phase, pop, trail) = dot;
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: left,
-            y: top,
-            w: side,
-            h: side,
-        },
-        phase,
-        pop,
-        (colour(intro::STROKE), colour(intro::DOT)),
-        trail,
-    );
-}
 
 /// Plays the start intro on the first frame's picture until it lands or a key or click ends it
 /// (that input is consumed). Returns whether the user asked to quit meanwhile. The daemon's
@@ -1148,141 +960,6 @@ fn play_intro(
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };
         std::thread::sleep(FRAME.saturating_sub(frame.elapsed()));
     }
-}
-
-/// The scene with the idle look: the cover and text block shrunk and drifting along the dance
-/// path, the progress line gone, and the screen dimmed to at least the idle level. `(line,
-/// behind)` are how visible the progress line is and how far the Settings panel sits in front.
-fn draw_scene(
-    stage: &Stage,
-    renderer: &draw::Renderer,
-    idle: &idle::Idle,
-    view: &screen::View,
-    (line, behind): (f32, f32),
-    now: Instant,
-    react: &react::Reaction,
-) {
-    let look = idle.look(now, idle::Kind::of(view));
-    // The idle dimmer is a veil inside every draw of the scene (and in the room pass before its
-    // dither), not a black fill over the finished frame, which would round the frame again.
-    renderer.set_veil(look.overlay(stage.level(now).dim));
-    renderer.set_text(look.text);
-    renderer.set_idle_figure(look.figure);
-    let block = (look != idle::Look::REST)
-        .then_some(draw::Block {
-            scale: look.scale,
-            dx: look.dx,
-            dy: look.dy,
-            alpha: look.alpha,
-        })
-        // Behind the Settings panel the cover and text group sits back: 0.94 and 0.22.
-        .or_else(|| {
-            (behind > 0.0).then_some(draw::Block {
-                scale: 1.0 - 0.06 * behind,
-                dx: 0.0,
-                dy: 0.0,
-                alpha: 1.0 - 0.78 * behind,
-            })
-        });
-    // Only the cover turns (with its ring and sheen): the figure, the text and the caption move
-    // but never rotate, a rotated text shimmers.
-    let leaning = react::Reaction {
-        sway: idle::cover_sway(react.sway, look.lean, react.on),
-        ..*react
-    };
-    stage.draw(
-        renderer,
-        view.progress,
-        (line * look.chrome, view.fill),
-        now,
-        block,
-        &leaning,
-    );
-    renderer.set_veil(0.0);
-    renderer.set_text(1.0);
-    renderer.set_idle_figure(0.0);
-}
-
-/// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
-/// darkened yet, so the hand-over to idle never dips.
-fn draw_layer_dimmer(
-    renderer: &Renderer,
-    stage: &Stage,
-    idle: &idle::Idle,
-    view: &screen::View,
-    layer_dim: f32,
-    now: Instant,
-) {
-    if layer_dim <= 0.0 {
-        return;
-    }
-    let look = idle.look(now, idle::Kind::of(view));
-    let alpha = idle::extra_overlay(layer_dim, &look, stage.level(now).dim);
-    if alpha > 0.0 {
-        let full = draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: draw::WIDTH as f32,
-            h: draw::HEIGHT as f32,
-        };
-        renderer.fill(full, [0.0, 0.0, 0.0, alpha]);
-    }
-}
-
-/// Draws the Settings panel at `amount` (0 closed, 1 open).
-fn draw_settings(
-    art: &mut (Option<SettingsArt>, Option<AboutArt>),
-    renderer: &Renderer,
-    fonts: &Fonts,
-    settings: &Settings,
-    view: &screen::View,
-    amount: f32,
-    now: Instant,
-) -> Result<(), String> {
-    if amount <= 0.0 {
-        return Ok(());
-    }
-    let (panel, about) = art;
-    let art = panel.get_or_insert_with(|| SettingsArt::build(renderer, now));
-    art.draw(
-        renderer,
-        fonts,
-        &settings_draw::Show {
-            now,
-            amount,
-            focus: settings.focus(),
-            pressed: settings.pressed(),
-            pin: settings.shown_pin(),
-            revealed: settings.revealed(),
-            server: &view.server,
-            link: match view.mode {
-                Mode::Offline => settings_draw::Link::Unreachable,
-                Mode::Brand(screen::Empty::Connecting) => settings_draw::Link::Connecting,
-                _ => settings_draw::Link::Connected,
-            },
-            player: &view.player,
-            draft: settings.draft(),
-            saved: settings.saved_note(now),
-            delay_ms: settings.delay(),
-            reaction: settings.reaction(),
-            version: env!("CARGO_PKG_VERSION"),
-            palette: &view.palette,
-        },
-    )?;
-    let card = settings.about_amount(now);
-    if card > 0.0 {
-        about
-            .get_or_insert_with(|| AboutArt::build(renderer))
-            .draw(
-                renderer,
-                fonts,
-                card,
-                &view.palette,
-                env!("CARGO_PKG_VERSION"),
-                settings.pressed() == Some(settings::Row::Close),
-            )?;
-    }
-    Ok(())
 }
 
 /// The control under the pointer: the card's Close while About is up, else the panel's controls.
@@ -1344,68 +1021,6 @@ fn act_on(act: Do, control: &mut Control, dock: &mut Dock, now: Instant) -> bool
         Do::OpenSettings => {}
     }
     false
-}
-
-#[allow(clippy::too_many_arguments, reason = "one call site per frame")]
-fn draw_dock(
-    art: &mut Option<DockArt>,
-    renderer: &Renderer,
-    fonts: &Fonts,
-    dock: &Dock,
-    amount: f32,
-    view: &screen::View,
-    playing: &Playing,
-    now: Instant,
-) -> Result<(), String> {
-    if amount <= 0.0 {
-        return Ok(());
-    }
-    let art = art.get_or_insert_with(|| DockArt::build(renderer, now));
-    art.draw(
-        renderer,
-        fonts,
-        &Show {
-            amount,
-            now,
-            active: matches!(view.mode, Mode::Playing | Mode::Paused),
-            focus: dock.focus(),
-            pressed: dock.pressed(),
-            pending: dock.pending(),
-            playing: playing.playing,
-            position_ms: playing.position_ms,
-            duration_ms: playing.duration_ms,
-            seek_ms: dock.seek_target(),
-            palette: &view.palette,
-        },
-    )
-}
-
-/// The test pattern: the same dark gradient (#0b0d12 to #17161c) over the top half through the
-/// room's dithered pass and over the bottom half plainly, so the two show what the dither does.
-fn draw_gradient_test(renderer: &Renderer, strip: &draw::Texture) {
-    renderer.room(
-        strip,
-        draw::RoomLook {
-            tint: [0.0; 3],
-            tint_amount: 0.0,
-            vignette: 0.0,
-            dim: 0.0,
-            alpha: 1.0,
-            shadow: 0.0,
-            shadow_box: [0.0, 0.0, 1.0, 1.0],
-            lights: stage::Lights::OFF,
-        },
-    );
-    renderer.draw(
-        strip,
-        draw::Rect {
-            x: 0.0,
-            y: draw::HEIGHT as f32 / 2.0,
-            w: draw::WIDTH as f32,
-            h: draw::HEIGHT as f32 / 2.0,
-        },
-        [1.0; 4],
-    );
 }
 
 /// Opens the dock with the focus on `focus` for a screenshot.
