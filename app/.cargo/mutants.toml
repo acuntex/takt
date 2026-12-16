@@ -127,4 +127,8 @@ exclude_re = [
   # `sample.age < span` in `Figure::ribbon` against `<=`: a sample exactly as old as the ribbon is long
   # has the radius 0, which draws nothing.
   '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::ribbon',
+  # `up < 0.5` and `u < REBOUND` against `<=` in `Flight::at`: the two curves meet there, so both give
+  # the same point.
+  '^src/plane/hand\.rs:\d+:26: replace < with <= in Flight::at',
+  '^src/plane/hand\.rs:\d+:14: replace < with <= in Flight::at',
 ]

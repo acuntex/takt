@@ -633,6 +633,28 @@ mod tests {
     }
 
     #[test]
+    fn the_gap_between_two_landings_decides_the_apex_and_the_swing() {
+        let apex = |from: f32, to: f32| {
+            let flight = Flight {
+                from,
+                to,
+                last: false,
+                w: 1.0,
+                size: 1.0,
+                lift: 1.0,
+            };
+            flight.at(REBOUND)
+        };
+        // Exactly at the border it is still the near one; beyond it the high arc.
+        assert!(way(apex(20.0, 50.0), (33.5, 4.5)) < 1e-3);
+        assert!(way(apex(20.0, 51.0), (33.95, -1.5)) < 1e-3);
+        // So close that it counts as the same spot, and just not.
+        assert!(way(apex(50.0, 50.5), (53.0, 4.5)) < 1e-3);
+        assert!(way(apex(50.0, 51.0), (50.45, 4.5)) < 1e-3);
+        assert_eq!([0.0, 0.25, 0.5, 1.0].map(smooth), [0.0, 0.15625, 0.5, 1.0]);
+    }
+
+    #[test]
     fn it_lands_on_the_plane_exactly_on_the_beat() {
         for bpm in [60.0, 100.0, 170.0] {
             for dt in [1.0 / 50.0, 1.0 / 60.0] {

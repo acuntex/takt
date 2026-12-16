@@ -922,10 +922,10 @@ mod tests {
         let mut play = Play::new(four);
         (play.beats, play.loudness) = (false, 1.0);
         // The first step only takes the time.
-        (0..6).for_each(|_| play.step());
-        let eased = BREATH * (1.0 - (-1.0_f32).exp());
+        (0..5).for_each(|_| play.step());
+        let eased = BREATH * (1.0 - (-0.8_f32).exp());
         assert!((play.figure.breath - eased).abs() < 1e-3);
-        (0..94).for_each(|_| play.step());
+        (0..95).for_each(|_| play.step());
         let radius = play.figure.radius(FIELD) / FIELD.unit;
         assert!((radius - RADIUS * (1.0 + BREATH)).abs() < 1e-3, "{radius}");
         let mut play = Play::new(four);
@@ -980,6 +980,91 @@ mod tests {
     };
 
     #[test]
+    fn the_field_puts_the_figure_on_the_plane() {
+        assert_eq!(PLANE, 25.0);
+        assert_eq!(FIELD.at((AXIS + 10.0, 35.0)), (1000.0, 640.0));
+    }
+
+    #[test]
+    fn the_tilt_of_the_rest_pose_comes_and_goes_in_its_time() {
+        let mut play = Play::new(four);
+        (play.pose, play.beats) = (Pose::Rest, false);
+        play.step();
+        assert_eq!(play.figure.tee(), (-8.0, 0.0), "the right end is higher");
+        play.pose = Pose::Live;
+        (0..10).for_each(|_| play.step());
+        let half = play.figure.tee().0;
+        assert!((half + 4.0).abs() < 1e-3, "half way after 0.2 s: {half}");
+    }
+
+    /// The dip a kick of `strength` leaves in `figure`, `age` seconds old at its next step.
+    fn kicked(figure: &mut Figure, age: f32, strength: f32, pose: Pose) -> Option<f32> {
+        let facts = Facts {
+            beats: [None; 3],
+            onsets: [Some(Heard { age, strength }), None, None],
+            ..music(false)
+        };
+        // No time passes.
+        figure.last = None;
+        figure.step(Instant::now(), &facts, None, 1.0, pose);
+        figure.kick.map(|kick| kick.dip)
+    }
+
+    #[test]
+    fn a_kick_counts_once_and_only_in_a_live_figure() {
+        let close = |dip: Option<f32>, to: f32| dip.is_some_and(|dip| (dip - to).abs() < 1e-5);
+        let mut figure = settled(Pose::Live);
+        // The last beat is long over: the hand waits, so it is no beat one any more.
+        figure.hit = Some(Hit { one: true, ..A_HIT });
+        // 1.9 x (0.4 + 0.6 x 0.5).
+        assert!(close(kicked(&mut figure, 0.2, 0.5, Pose::Live), 1.33));
+        assert!(
+            close(kicked(&mut figure, 0.2, 1.0, Pose::Live), 1.33),
+            "heard already"
+        );
+        assert!(close(kicked(&mut figure, 0.1, 1.0, Pose::Live), 1.9));
+        figure.heard = SAME_ONSET;
+        assert!(
+            close(kicked(&mut figure, 0.0, 0.5, Pose::Live), 1.9),
+            "too close to be another"
+        );
+        let mut rest = settled(Pose::Rest);
+        assert_eq!(kicked(&mut rest, 0.0, 1.0, Pose::Rest), None);
+    }
+
+    #[test]
+    fn a_landing_s_side_and_mark_have_their_exact_size() {
+        let mut figure = settled(Pose::Live);
+        let mut land = |x: f32, strength: f32, one: bool| {
+            let mut facts = music(one);
+            facts.beats[0] = facts.beats[0].map(|beat| Beat { strength, ..beat });
+            let place = Place {
+                beat: if one { 1 } else { 2 },
+                count: 4,
+                metre: None,
+                w: 1.0,
+                known: true,
+                last: false,
+            };
+            figure.land(landed(x), &facts, Some(place), 1.0);
+            let side = figure.hit.expect("a hit").side;
+            (
+                side,
+                figure.marks.iter().map(|m| m.radius).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(land(62.0, 0.8, true), (0.5, vec![3.7]));
+        assert_eq!(land(50.0, 0.5, true), (0.0, vec![3.5]), "a one's least");
+        // Just not on the same spot, then on it and larger.
+        assert_eq!(land(51.0, 0.2, false).1, [3.5, 2.8]);
+        assert_eq!(land(51.5, 0.8, false).1, [3.5, 3.7]);
+        for i in 0..20 {
+            land(60.0 + 2.0 * i as f32, 0.5, false);
+        }
+        assert_eq!(land(0.0, 0.5, false).1.len(), 16);
+    }
+
+    #[test]
     fn a_kick_swings_out() {
         let mut figure = settled(Pose::Live);
         figure.kick = Some(Kick {
@@ -1018,8 +1103,11 @@ mod tests {
         let (tilt, dip) = (2.6611_f32, 1.44);
         let (sin, cos) = tilt.to_radians().sin_cos();
         let got = shapes(&drawn(&figure));
-        let (_, foot, _) = got[0];
-        assert!(foot.0.abs() < 0.01, "the stem stands straight");
+        let (stem, down, _) = got[0];
+        assert!(down.0.abs() < 0.01, "it stands straight");
+        let ends = (32.0 + dip + 3.5, 86.0);
+        let middle = FIELD.at((AXIS, (ends.0 + ends.1) / 2.0));
+        assert!(is(stem, middle), "{stem:?}");
         let (bar, axis, [half, stroke, _]) = got[1];
         assert!(is(bar, FIELD.at((AXIS, 32.0 + dip))), "{bar:?}");
         assert!((half - 37.0 * 4.0).abs() < 0.01 && stroke == 7.0 * 4.0);
