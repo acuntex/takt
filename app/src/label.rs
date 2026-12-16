@@ -42,6 +42,13 @@ impl Label {
             || self.track != track
     }
 
+    /// Takes the colour, then says whether the picture has to be made again: a new colour alone
+    /// shows without one.
+    fn recolour(&mut self, face: Face, size: i32, track: i32, text: &str, color: [u8; 3]) -> bool {
+        self.color = color;
+        self.stale(face, size, track, text)
+    }
+
     /// Sets the text in the sans face.
     pub fn set(
         &mut self,
@@ -79,8 +86,7 @@ impl Label {
         text: &str,
         color: [u8; 3],
     ) -> Result<(), String> {
-        self.color = color;
-        if !self.stale(face, size, track, text) {
+        if !self.recolour(face, size, track, text, color) {
             return Ok(());
         }
         let image: Option<Rgba> = fonts.line_tracked(face, size, text, track)?;
@@ -114,9 +120,17 @@ mod tests {
     }
 
     #[test]
-    fn the_colour_is_kept_beside_the_picture() {
+    fn a_new_colour_shows_without_a_new_picture() {
         let mut label = Label::new();
-        label.color = [10, 20, 30];
+        label.text = "Playing".to_owned();
+        label.face = Some(Face::Sans);
+        label.size = 30;
+        label.has_texture = true;
+        assert!(!label.recolour(Face::Sans, 30, 0, "Playing", [10, 20, 30]));
         assert_eq!(label.color(), [10, 20, 30]);
+        assert!(!label.recolour(Face::Sans, 30, 0, "Playing", [40, 50, 60]));
+        assert_eq!(label.color(), [40, 50, 60]);
+        assert!(label.recolour(Face::Sans, 30, 0, "Paused", [1, 2, 3]));
+        assert_eq!(label.color(), [1, 2, 3]);
     }
 }
