@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The title: Anton in upper case, in a column right of the figure, its last baseline on the
 //! plane. It takes the largest size at which it fits in three lines; at the smallest the rest is
 //! cut with an ellipsis.

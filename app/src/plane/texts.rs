@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The texts under the plane: the time and the knowledge line below the cover, artist and album
 //! below the title. Sizes and baselines; the words come from the view and from `knowledge`.
 

@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the playing screen uses it (this branch, task 6)
 //! The stage of a track: what its elements need made ahead (the cover and the lines of text, on
 //! the worker), the textures of the track on screen, the figure and the knowledge line, and the
 //! frame in the order of the design: sky, cover, title, floor, texts, figure.

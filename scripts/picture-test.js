@@ -25,7 +25,7 @@ const STILLS = {
   "session-8": session(8),
   "session-14.3": session(14.3),
   "session-20.5": session(20.5),
-  figure: { ...session(22.9), TAKT_SESSION_FIGURE: "1" },
+  "session-22.9": session(22.9),
   shapes: { TAKT_SHOT_SHAPES: "1" },
   intro: { TAKT_SHOT_INTRO_MS: "600" },
   // Nothing listens on that port: the screen without a daemon, with the card over it.

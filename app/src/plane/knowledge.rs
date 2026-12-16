@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The knowledge line: what is known about the beat, in words, under the time. New words show
 //! bright for a while and then settle; a new number alone is no news.
 

@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The positions the elements of the stage share: the plane, the centre, and the drift that moves
 //! the whole stage against burn-in. Every other size lives in the element's own file.
 

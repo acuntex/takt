@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The floor below the plane: the whole width always, and the played part lighter up to the
 //! progress edge, which crosses the screen once per track.
 

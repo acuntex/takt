@@ -9,6 +9,7 @@ use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer, Texture};
 use crate::figure_draw::{self, FigureArt};
+use crate::plane::stage::{Content, Stage as Plane};
 use crate::restart_draw::HintArt;
 use crate::scene::{self, Stage};
 use crate::screen;
@@ -79,12 +80,14 @@ impl Art {
     }
 
     /// The frame: the scene (or the waiting figure), the flight, the dock, Settings with About, the
-    /// restart hint, the volume chip, the layer's dimmer and the test gradient, in that order.
+    /// restart hint, the volume chip, the layer's dimmer and the test gradient, in that order. A
+    /// screen with a track is `plane`'s stage; the empty screens are the old scene's.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         moment: &Moment,
+        plane: &mut Plane,
     ) -> Result<(), String> {
         let Moment {
             now,
@@ -102,22 +105,33 @@ impl Art {
             // No screen yet: the splash colour with the figure, conducting.
             draw_waiting(renderer, &self.figure, stage, since, beats_heard, reaction);
         } else {
-            draw_scene(
-                stage,
-                renderer,
-                idle,
-                view,
-                (1.0 - dock_amount, behind),
-                now,
-                reaction,
-            );
+            let track = Content::of(view).is_some();
+            let flying = matches!(opening, Opening::Flight { ms, .. } if ms < intro::FLIGHT_MS);
+            if track {
+                plane.draw(renderer, fonts, view, !flying)?;
+            } else {
+                draw_scene(
+                    stage,
+                    renderer,
+                    idle,
+                    view,
+                    (1.0 - dock_amount, behind),
+                    now,
+                    reaction,
+                );
+            }
             if let Opening::Flight { ms, at } = opening {
+                let target = if track {
+                    Some(plane.flight_target(view))
+                } else {
+                    stage.status_figure_target()
+                };
                 draw_flight(
                     renderer,
                     &self.figure,
                     ms,
                     at,
-                    stage.status_figure_target(),
+                    target,
                     beats_heard,
                     reaction,
                 );

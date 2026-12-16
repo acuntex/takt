@@ -1,4 +1,3 @@
-#![allow(dead_code)] // until the stage draws it (this branch, task 6)
 //! The cover: a square standing on the plane at the left. Without artwork a sleeve stands there:
 //! a flat field with a wedge rising to the right (the initials come with the track change).
 
