@@ -9,8 +9,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::onsets::MIN_STRENGTH;
+use crate::onsets::{Confidence, MIN_STRENGTH};
 use crate::react::{BANDS, BEAT_LEAD_MS};
+use crate::tempo::Tempo;
 use crate::viz::{Band, Data, Frame, Queue};
 
 /// Where the beats come from.
@@ -93,6 +94,14 @@ const HIT_NEAR: Duration = Duration::from_millis(60);
 /// The strength of a beat nobody heard a hit at.
 const NO_STRENGTH: f32 = 0.5;
 
+/// The server's beat interval until two of its beats have sounded, and the longest one believed.
+const INTERVAL: f32 = 0.5;
+const INTERVAL_MAX: f32 = 1.5;
+/// The server's beats go on over a gap of this many intervals: one that is missing is not filled.
+const SERVER_GAP: f32 = 2.5;
+/// With none of its beats in sight, the server's are over this many intervals after the last.
+const SERVER_OVER: f32 = 0.75;
+
 /// A beat still to come.
 #[derive(Debug, Clone, Copy)]
 struct Coming {
@@ -107,6 +116,7 @@ struct Sounded {
     at: Instant,
     strength: f32,
     downbeat: bool,
+    source: Source,
 }
 
 pub struct Music {
@@ -118,6 +128,14 @@ pub struct Music {
     /// The server's peaks and the onsets that count, taken from the queue: what tells a beat's
     /// strength.
     hits: Vec<Frame>,
+    /// What is taken from the queue and not yet heard.
+    pending: Vec<Frame>,
+    /// The server's last beat interval in seconds.
+    interval: f32,
+    tempo: Tempo,
+    /// The pulse's phase at the last step: a whole number passed since is a beat.
+    walked: Option<f32>,
+    regular: Confidence,
 }
 
 impl Music {
@@ -127,31 +145,52 @@ impl Music {
             beats: [None; 3],
             next_id: 0,
             hits: Vec::new(),
+            pending: Vec::new(),
+            interval: INTERVAL,
+            tempo: Tempo::new(),
+            walked: None,
+            regular: Confidence::new(),
         }
     }
 
     /// New frames from the queue, taken [`crate::react::LEAD`] early.
     pub fn push(&mut self, frames: Vec<Frame>) {
         for frame in frames {
-            self.held.extend(server_beat(&frame));
+            self.held.extend(announced(&frame));
             if hit(&frame).is_some() {
-                self.hits.push(frame);
+                self.hits.push(frame.clone());
+            }
+            match frame.data {
+                Data::Beat { .. } => {}
+                Data::Pulse {
+                    beat,
+                    period_ms,
+                    confidence,
+                    locked,
+                } => self
+                    .tempo
+                    .push(frame.at, beat, period_ms, confidence, locked),
+                _ => self.pending.push(frame),
             }
         }
     }
 
     /// The facts at `now`; `queue` is looked at for what is further ahead.
     pub fn step(&mut self, now: Instant, _playing: bool, queue: &Queue) -> Facts {
+        self.hear(now);
+        self.tempo.step(now, 0.0);
+        let regular = self.regular.step(now);
         let (source, next) = loop {
-            let (source, next) = self.coming(queue);
+            let (source, next) = self.coming(now, queue);
             match next {
                 Some(beat) if beat.at <= now => {
                     let strength = self.strength(beat.at, queue);
-                    self.sound(beat, strength);
+                    self.sound(beat, strength, source);
                 }
                 _ => break (source, next),
             }
         };
+        self.walked = self.tempo.phase(now);
         self.held.retain(|beat| beat.at > now);
         // Every beat up to now has sounded.
         self.hits.retain(|frame| frame.at + HIT_NEAR >= now);
@@ -159,7 +198,8 @@ impl Music {
             source,
             confidence: match source {
                 Source::Server => 1.0,
-                Source::Pulse | Source::Onsets => 0.0,
+                Source::Pulse => self.tempo.locked().unwrap_or(0.0),
+                Source::Onsets => regular,
             },
             downbeats: queue.stream().is_some_and(|stream| stream.downbeats),
             beats: self.beats.map(|beat| {
@@ -187,22 +227,87 @@ impl Music {
         }
     }
 
-    /// The beat that sounds next, and by that where the beats come from.
-    fn coming(&self, queue: &Queue) -> (Source, Option<Coming>) {
+    /// Takes what is heard by `now`.
+    fn hear(&mut self, now: Instant) {
+        self.pending.sort_by_key(|frame| frame.at);
+        let due = self.pending.partition_point(|frame| frame.at <= now);
+        for frame in self.pending.drain(..due) {
+            if let Some(Struck::Onset(..)) = hit(&frame) {
+                self.regular.note(frame.at);
+            }
+        }
+    }
+
+    /// The beat that sounds next, and by that where the beats come from. The two are decided
+    /// together, so a handover can neither double a beat nor lose one.
+    fn coming(&self, now: Instant, queue: &Queue) -> (Source, Option<Coming>) {
         let last = self.beats[0];
-        let server = self
-            .held
+        let server = self.server_beat(queue);
+        // The server's beats go on.
+        if let Some(last) = last.filter(|last| last.source == Source::Server) {
+            let goes_on = match server {
+                Some(beat) => secs(last.at, beat.at) <= SERVER_GAP * self.interval,
+                None => secs(last.at, now) <= SERVER_OVER * self.interval,
+            };
+            if goes_on {
+                return (Source::Server, server);
+            }
+        }
+        match (server, self.pulse_beat(now)) {
+            // The pulse leads up to the server's first beat, not into it.
+            (Some(beat), Some(pulse)) if beat.at >= pulse.at + self.half_period() => {
+                (Source::Pulse, Some(pulse))
+            }
+            (Some(beat), _) => (Source::Server, Some(beat)),
+            (None, Some(pulse)) => (Source::Pulse, Some(pulse)),
+            (None, None) => (Source::Onsets, None),
+        }
+    }
+
+    /// The server's next beat. One right after the last beat, whoever gave that, is the same one.
+    fn server_beat(&self, queue: &Queue) -> Option<Coming> {
+        let from = self.beats[0].map(|last| {
+            last.at
+                + match last.source {
+                    Source::Server => BEAT_APART,
+                    _ => self.half_period(),
+                }
+        });
+        self.held
             .iter()
             .copied()
-            .chain(queue.ahead().filter_map(server_beat))
-            .filter(|beat| last.is_none_or(|last| beat.at >= last.at + BEAT_APART))
-            .min_by_key(|beat| beat.at);
-        let source = if server.is_some() || last.is_some() {
-            Source::Server
-        } else {
-            Source::Onsets
-        };
-        (source, server)
+            .chain(queue.ahead().filter_map(announced))
+            .filter(|beat| from.is_none_or(|from| beat.at >= from))
+            .min_by_key(|beat| beat.at)
+    }
+
+    /// The locked pulse's next beat, at least half a period after the last one. It lies in the past
+    /// when it fell since the last step; of several only the newest counts.
+    fn pulse_beat(&self, now: Instant) -> Option<Coming> {
+        self.tempo.locked()?;
+        let phase = self.tempo.phase(now)?;
+        let fell = self.walked.is_some_and(|w| w.floor() < phase.floor());
+        let mut beat = phase.floor() + if fell { 0.0 } else { 1.0 };
+        let period = self.tempo.period_ms() / 1000.0;
+        loop {
+            let away = (beat - phase) * period;
+            let at = if away >= 0.0 {
+                now + Duration::from_secs_f32(away)
+            } else {
+                now - Duration::from_secs_f32(-away)
+            };
+            if self.beats[0].is_none_or(|last| at >= last.at + self.half_period()) {
+                return Some(Coming {
+                    at,
+                    downbeat: false,
+                });
+            }
+            beat += 1.0;
+        }
+    }
+
+    fn half_period(&self) -> Duration {
+        Duration::from_secs_f32(self.tempo.period_ms() / 2000.0)
     }
 
     /// How hard the beat at `at` is hit: the server's peak there, else the low onset, else half.
@@ -221,12 +326,19 @@ impl Music {
         peak.or(low).unwrap_or(NO_STRENGTH)
     }
 
-    fn sound(&mut self, beat: Coming, strength: f32) {
+    fn sound(&mut self, beat: Coming, strength: f32, source: Source) {
+        if let Some(last) = self.beats[0] {
+            let gap = secs(last.at, beat.at);
+            if (last.source, source) == (Source::Server, Source::Server) && gap <= INTERVAL_MAX {
+                self.interval = gap;
+            }
+        }
         let sounded = Sounded {
             id: self.next_id,
             at: beat.at,
             strength,
             downbeat: beat.downbeat,
+            source,
         };
         self.next_id += 1;
         self.beats = [Some(sounded), self.beats[0], self.beats[1]];
@@ -234,7 +346,7 @@ impl Music {
 }
 
 /// The beat a frame of the server announces.
-fn server_beat(frame: &Frame) -> Option<Coming> {
+fn announced(frame: &Frame) -> Option<Coming> {
     match frame.data {
         Data::Beat { downbeat } => Some(Coming {
             at: frame
@@ -295,6 +407,10 @@ mod tests {
         music: Music,
         facts: Facts,
         heard: Vec<Heard>,
+        /// The daemon's pulse: a beat of its grid (ms), its period and whether it is locked.
+        pulse: Option<(u64, u64, bool)>,
+        /// When `next` said the next beat would be, step by step: (ms of the step, ms of the beat).
+        said: Vec<(f32, f32)>,
     }
 
     impl Rig {
@@ -310,6 +426,8 @@ mod tests {
                 music,
                 facts,
                 heard: Vec::new(),
+                pulse: None,
+                said: Vec::new(),
             }
         }
 
@@ -334,12 +452,35 @@ mod tests {
             self.send(&format!(r#"{{"beats":[{}]}}"#, list.join(",")));
         }
 
+        /// The daemon's estimate as of now, if it has one: about four a second.
+        fn send_pulse(&mut self) {
+            let Some((on, period, locked)) = self.pulse else {
+                return;
+            };
+            let ahead = period - (self.ms + period - on % period) % period;
+            self.send(&format!(
+                r#"{{"pulse":{{"period_ms":{period},"phase_in_ms":{ahead},"confidence":0.85,"locked":{locked}}}}}"#
+            ));
+        }
+
+        /// The gaps between the beats heard from `from` on, in ms.
+        fn gaps(&self, from: f32) -> Vec<f32> {
+            let at: Vec<f32> = self.heard.iter().map(|h| h.ms).collect();
+            at.windows(2)
+                .filter(|pair| pair[0] >= from)
+                .map(|pair| pair[1] - pair[0])
+                .collect()
+        }
+
         /// One step to `ms`.
         fn jump(&mut self, ms: u64) -> Facts {
             self.ms = ms;
             let now = self.base + Duration::from_millis(ms);
             self.music.push(self.queue.take_due(now + LEAD));
             self.facts = self.music.step(now, true, &self.queue);
+            if let Some(next) = self.facts.next {
+                self.said.push((ms as f32, ms as f32 + next.ahead * 1000.0));
+            }
             let last = self.heard.last().map(|h| h.beat.id);
             for beat in self.facts.beats.iter().rev().flatten() {
                 if last.is_none_or(|last| beat.id > last) {
@@ -357,6 +498,9 @@ mod tests {
         fn run_to(&mut self, ms: u64) -> Facts {
             while self.ms + STEP_MS < ms {
                 self.jump(self.ms + STEP_MS);
+                if self.ms % 256 < STEP_MS {
+                    self.send_pulse();
+                }
             }
             self.jump(ms)
         }
@@ -381,7 +525,7 @@ mod tests {
             rig.beats(&part, 0);
             rig.run_to((second * 1_000).saturating_sub(2_000).max(rig.ms + 16));
         }
-        rig.run_to(10_400);
+        rig.run_to(10_300);
         let got: Vec<u64> = rig.heard.iter().map(|h| h.ms.round() as u64).collect();
         assert_eq!(got, want);
         for pair in rig.heard.windows(2) {
@@ -571,5 +715,224 @@ mod tests {
             rig.run_to(rig.ms + 250);
         }
         assert!(rig.music.hits.len() <= 6, "{}", rig.music.hits.len());
+    }
+
+    /// Every `gap` ms from `from` up to `to`.
+    fn every(gap: u64, from: u64, to: u64) -> Vec<u64> {
+        (0..)
+            .map(|k| from + k * gap)
+            .take_while(|at| *at < to)
+            .collect()
+    }
+
+    /// Every gap lies between `low` and `high` ms, give or take one.
+    fn assert_gaps(rig: &Rig, low: f32, high: f32, what: &str) {
+        let gaps = rig.gaps(0.0);
+        assert!(gaps.len() > 4, "{what}: {gaps:?}");
+        let off: Vec<_> = rig
+            .heard
+            .windows(2)
+            .filter(|p| !(low - 1.0..=high + 1.0).contains(&(p[1].ms - p[0].ms)))
+            .collect();
+        assert!(off.is_empty(), "{what}: {off:?}");
+    }
+
+    /// A pulse of 500 ms all the time; the server's beats at every offset to it.
+    const OFFSETS: [u64; 6] = [0, 60, 120, 250, 400, 490];
+
+    #[test]
+    fn a_locked_pulse_gives_beats_on_its_grid() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((300, 500, true));
+        let facts = rig.run_to(5_000);
+        assert_eq!(facts.source, Source::Pulse);
+        assert_eq!(facts.confidence, 0.85);
+        assert!(near(facts.next.expect("a next beat").ahead, 0.3));
+        assert!(!facts.next.unwrap().downbeat);
+        assert!(near(facts.beats[0].expect("a beat").age, 0.2));
+        // Locked from its first message at 256 ms on: the beats of 300 to 4800 ms.
+        let got: Vec<u64> = rig.heard.iter().map(|h| h.ms.round() as u64).collect();
+        assert_eq!(got, every(500, 300, 5_000));
+    }
+
+    #[test]
+    fn an_unlocked_pulse_leaves_the_onsets() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((300, 500, false));
+        for _ in 0..30 {
+            rig.send(r#"{"onsets":[{"in_ms":400,"strength":0.8,"band":"mid"}]}"#);
+            rig.run_to(rig.ms + 400);
+        }
+        assert_eq!(rig.facts.source, Source::Onsets);
+        assert!(rig.facts.confidence > 0.8, "{}", rig.facts.confidence);
+        assert_eq!((rig.facts.beats[0], rig.facts.next), (None, None));
+        // Weak onsets are no music with a pulse.
+        let mut rig = Rig::new();
+        for _ in 0..30 {
+            rig.send(r#"{"onsets":[{"in_ms":400,"strength":0.2,"band":"mid"}]}"#);
+            rig.run_to(rig.ms + 400);
+        }
+        assert_eq!(rig.facts.confidence, 0.0);
+    }
+
+    #[test]
+    fn a_lost_lock_ends_the_beats_and_keeps_those_that_sounded() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((300, 500, true));
+        let before = rig.run_to(3_000).beats[0].unwrap().id;
+        rig.pulse = Some((300, 500, false));
+        let facts = rig.run_to(5_000);
+        assert_eq!((facts.source, facts.next), (Source::Onsets, None));
+        assert_eq!(facts.beats[0].unwrap().id, before);
+        rig.pulse = Some((300, 500, true));
+        assert_eq!(rig.run_to(7_000).source, Source::Pulse);
+        // The beats of the time without a lock do not come late.
+        let late = rig
+            .heard
+            .iter()
+            .find(|h| (2_900.0..5_000.0).contains(&h.ms));
+        assert_eq!(late, None);
+    }
+
+    #[test]
+    fn server_beats_that_start_double_and_lose_nothing() {
+        for offset in OFFSETS {
+            let mut rig = Rig::new();
+            rig.pulse = Some((500, 500, true));
+            rig.run_to(5_000);
+            assert_eq!(rig.facts.source, Source::Pulse);
+            let server = every(500, 7_900 + offset, 12_000);
+            rig.beats(&server, 4);
+            rig.run_to(11_000);
+            assert_eq!(rig.facts.source, Source::Server);
+            assert_gaps(&rig, 250.0, 750.0, &format!("offset {offset}"));
+            // All of the server's beats sounded, with their ones.
+            let first = (7_890 + offset) as f32;
+            let got: Vec<_> = rig.heard.iter().filter(|h| h.ms > first).collect();
+            let ones = got.iter().filter(|h| h.beat.downbeat).count();
+            assert_eq!(got.len(), server.iter().filter(|at| **at <= 11_000).count());
+            assert_eq!(ones, got.len().div_ceil(4), "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn the_pulse_takes_over_when_the_server_beats_stop() {
+        for offset in OFFSETS {
+            let mut rig = Rig::new();
+            rig.pulse = Some((500, 500, true));
+            rig.beats(&every(500, 1_000 + offset, 4_000), 0);
+            rig.run_to(3_000);
+            assert_eq!(rig.facts.source, Source::Server);
+            // Four bars without a beat of the server, then it goes on.
+            rig.run_to(9_000);
+            assert_eq!(rig.facts.source, Source::Pulse);
+            rig.beats(&every(500, 11_900 + offset, 15_000), 0);
+            rig.run_to(14_000);
+            assert_eq!(rig.facts.source, Source::Server);
+            assert_gaps(&rig, 250.0, 875.0, &format!("offset {offset}"));
+            let after = rig.gaps(3_400.0)[0].min(rig.gaps(3_450.0)[0]);
+            assert!(after >= 374.0, "offset {offset}: {after}");
+        }
+    }
+
+    #[test]
+    fn a_gap_of_the_server_in_the_queue_ahead_is_filled_by_the_pulse() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        let mut server = every(500, 1_000, 3_000);
+        server.extend(every(500, 5_000, 8_000));
+        rig.beats(&server, 0);
+        rig.run_to(7_000);
+        assert_gaps(&rig, 490.0, 510.0, "a break");
+    }
+
+    #[test]
+    fn the_pulse_does_not_fill_slow_server_beats() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        rig.run_to(2_000);
+        rig.beats(&every(1_000, 4_500, 12_000), 0);
+        rig.run_to(11_000);
+        let late: Vec<f32> = rig.gaps(4_400.0);
+        assert!(late.iter().all(|gap| near(*gap / 1_000.0, 1.0)), "{late:?}");
+    }
+
+    #[test]
+    fn a_single_missing_server_beat_is_not_filled() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        rig.beats(&[1_000, 1_500, 2_000, 3_000, 3_500], 0);
+        rig.run_to(3_200);
+        let got: Vec<f32> = rig.gaps(900.0).iter().map(|gap| gap.round()).collect();
+        assert_eq!(got, vec![500.0, 500.0, 1_000.0]);
+    }
+
+    #[test]
+    fn a_late_server_beat_near_a_pulse_beat_is_the_same_beat() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        rig.run_to(5_050);
+        let id = rig.facts.beats[0].unwrap().id;
+        rig.beats(&every(500, 5_100, 8_000), 1);
+        let facts = rig.run_to(5_300);
+        assert_eq!(facts.beats[0].unwrap().id, id, "5000 and 5100 are one");
+        assert!(!facts.beats[0].unwrap().downbeat, "it does not change");
+        assert!(near(facts.next.unwrap().ahead, 0.3));
+        assert_eq!(facts.source, Source::Server);
+    }
+
+    #[test]
+    fn next_names_the_beat_that_sounds() {
+        for offset in OFFSETS {
+            let mut rig = Rig::new();
+            rig.pulse = Some((500, 500, true));
+            rig.run_to(1_000);
+            rig.beats(&every(500, 3_900 + offset, 8_000), 0);
+            rig.run_to(12_000);
+            for beat in rig.heard.iter().filter(|h| h.ms > 1_000.0) {
+                let &(_, said) = rig
+                    .said
+                    .iter()
+                    .rev()
+                    .find(|(ms, _)| *ms <= beat.ms - 100.0)
+                    .expect("a word before it");
+                assert!((said - beat.ms).abs() < 25.0, "{offset}: {said} {beat:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_source_never_moves_a_sounded_beat() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        rig.run_to(1_000);
+        rig.beats(&every(500, 3_120, 6_000), 4);
+        let mut known: Vec<(Beat, f32)> = Vec::new();
+        while rig.ms < 8_000 {
+            let facts = rig.run_to(rig.ms + STEP_MS + 1);
+            for beat in facts.beats.iter().flatten() {
+                let at = rig.ms as f32 - beat.age * 1000.0;
+                match known.iter().find(|(old, _)| old.id == beat.id) {
+                    Some((old, was)) => {
+                        assert!((at - was).abs() < 0.1, "{old:?} {beat:?}");
+                        assert_eq!((old.strength, old.downbeat), (beat.strength, beat.downbeat));
+                    }
+                    None => known.push((*beat, at)),
+                }
+            }
+        }
+        assert!(known.len() > 12);
+    }
+
+    #[test]
+    fn a_stall_gives_one_pulse_beat_not_a_burst() {
+        let mut rig = Rig::new();
+        rig.pulse = Some((500, 500, true));
+        let before = rig.run_to(2_100).beats[0].unwrap().id;
+        let facts = rig.jump(4_100);
+        let beat = facts.beats[0].unwrap();
+        assert_eq!(beat.id, before + 1);
+        assert!(near(beat.age, 0.1), "{beat:?}");
+        assert!(near(facts.next.unwrap().ahead, 0.4));
     }
 }
