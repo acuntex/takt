@@ -16,11 +16,6 @@ use crate::text::{Face, Fonts};
 use crate::wrap;
 use crate::{empty, shapes};
 
-/// The old playing screen's cover (side, top left corner at rest): the idle look's reference
-/// until idle goes.
-pub(crate) const COVER: f32 = 600.0;
-pub(crate) const COVER_X: f32 = 150.0;
-pub(crate) const COVER_Y: f32 = 190.0;
 /// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
 /// stroke ends at.
 pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
@@ -511,7 +506,7 @@ impl Stage {
         self.shown.as_ref().map(|e| e.since)
     }
 
-    /// The empty screen, its column moved by `block` (the idle look).
+    /// The empty screen, its column moved by `block` (behind the Settings panel).
     pub fn draw(&self, renderer: &Renderer, now: Instant, block: Option<Block>) {
         let Some(entry) = &self.shown else { return };
         let ms = Self::elapsed(entry, now);

@@ -17,7 +17,7 @@ use crate::music::Facts;
 use crate::react::Reaction;
 use crate::screen::{Screen, View};
 use crate::status::Status;
-use crate::{idle, pixels, progress, viz};
+use crate::{pixels, progress, viz};
 
 /// One line of a recording; `t_ms` counts from its first line, `number` is its line in the file
 /// (from 1), for the errors.
@@ -126,7 +126,6 @@ pub struct Player {
     dir: PathBuf,
     screen: Screen,
     line: progress::Line,
-    idle: idle::Idle,
     /// Whether the first status has come (it brings `Event::Online`).
     online: bool,
     /// The artwork revision of the last status.
@@ -155,7 +154,6 @@ impl Player {
             dir: dir.to_owned(),
             screen: Screen::starting(base),
             line: progress::Line::default(),
-            idle: idle::Idle::new(base),
             online: false,
             revision: None,
         })
@@ -172,7 +170,7 @@ impl Player {
     }
 
     /// Applies what is due by `now`, each line at its own time, and gives the view with its
-    /// progress line; idle follows as in the loop.
+    /// progress line.
     pub fn view(&mut self, now: Instant) -> Result<View, String> {
         while let Some(line) = self.events.pop_front() {
             let at = self.at(line.t_ms);
@@ -205,25 +203,17 @@ impl Player {
         self.screen.tick(now);
         let mut view = self.screen.view(now);
         self.line.apply(&mut view, now);
-        self.idle.update(now, idle::Kind::of(&view));
         Ok(view)
     }
 
-    /// The reaction, once the stage has been updated (`moving` while it changes); the idle
-    /// figure dances to it.
+    /// The reaction, once the stage has been updated (`moving` while it changes).
     pub fn react(&mut self, now: Instant, playing: bool, moving: bool) -> Reaction {
-        let reaction = self.screen.react(now, playing, moving);
-        self.idle.dance_to(now, &reaction);
-        reaction
+        self.screen.react(now, playing, moving)
     }
 
     /// What is known about the music since the last `react`, and the place of its newest beat.
     pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
         self.screen.facts()
-    }
-
-    pub fn idle(&self) -> &idle::Idle {
-        &self.idle
     }
 }
 
@@ -603,8 +593,6 @@ mod tests {
             let (a, b) = (one.at(ms), two.at(ms));
             let (view_a, view_b) = (one.view(a).expect("a view"), two.view(b).expect("a view"));
             assert_eq!(seen(&view_a), seen(&view_b), "{ms}");
-            let kind = idle::Kind::of(&view_a);
-            assert_eq!(one.idle().look(a, kind), two.idle().look(b, kind), "{ms}");
             let moving = (14_000.0..15_000.0).contains(&ms);
             let (r_a, r_b) = (
                 one.react(a, view_a.playing, moving),

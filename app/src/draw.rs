@@ -234,7 +234,7 @@ impl Drop for Texture {
 }
 
 /// A transform for what is drawn while it is set: scale about the centre of the screen, then a
-/// move, and an opacity. The idle look uses it for the cover and text block.
+/// move, and an opacity. The empty screen's column sits back with it behind the Settings panel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Block {
     pub scale: f32,
@@ -422,7 +422,7 @@ impl Renderer {
     /// circle).
     pub fn draw(&self, texture: &Texture, rect: Rect, tint: impl Into<Ink>) {
         let tint = tint.into();
-        // A rectangle off the pixel grid (the drifting idle block) is drawn with its edge faded
+        // A rectangle off the pixel grid (a moving block) is drawn with its edge faded
         // over a pixel: a hard edge moves in whole-pixel jumps, which at 14 to 48 px/s on a 50 Hz
         // screen is a stutter. On the grid nothing changes.
         if let Some(block) = self.block.get() {

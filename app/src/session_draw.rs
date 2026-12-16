@@ -64,7 +64,6 @@ pub fn shoot(
             view: &view,
             playing: &playing,
             stage: &stage,
-            idle: player.idle(),
             reaction: &reaction,
             opening: Opening::Done,
             beats_heard: false,

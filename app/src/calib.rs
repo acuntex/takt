@@ -1,6 +1,6 @@
 //! The calibration of the visualizer values to one look across servers (spec 7.4b): the stream's
 //! loudness range is learnt slowly, never per track; the quiet rule; a slow gain per spectrum
-//! band; and the dance's energy from the calibrated loudness. Pure numbers.
+//! band. Pure numbers.
 
 use crate::react::BANDS;
 
@@ -169,12 +169,6 @@ impl Default for Bands {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The dance's energy from the calibrated loudness: the loudness itself, which the range already
-/// places between 0 and 1 (a curve on top of it only pinned the energy at its ends).
-pub fn energy(level: f32) -> f32 {
-    level.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -401,17 +395,6 @@ mod tests {
             bands.step(&frame, 1.0 / 30.0);
         }
         assert!(bands.gain(0) > 0.9, "{}", bands.gain(0));
-    }
-
-    #[test]
-    fn the_dance_energy_is_the_calibrated_loudness_itself() {
-        assert_eq!(energy(0.0), 0.0);
-        assert_eq!(energy(0.12), 0.12, "no dead zone at the bottom");
-        assert_eq!(energy(0.3), 0.3);
-        assert_eq!(energy(0.9), 0.9, "no dead zone at the top");
-        assert_eq!(energy(1.0), 1.0);
-        assert_eq!(energy(1.5), 1.0, "clamped");
-        assert_eq!(energy(-0.2), 0.0, "clamped");
     }
 
     fn close(a: f32, b: f32) -> bool {

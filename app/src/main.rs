@@ -11,7 +11,6 @@ mod calib;
 mod client;
 mod colours;
 mod control;
-mod dance;
 mod dither;
 mod dock;
 mod dock_draw;
@@ -26,7 +25,6 @@ mod frame_draw;
 mod frames;
 mod handover;
 mod http;
-mod idle;
 mod inks;
 mod intro;
 mod label;
@@ -331,7 +329,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let began = Instant::now();
     let mut heard = false;
     let cursor = ffi::webos_cursor();
-    let mut idle = idle::Idle::new(Instant::now());
     // Its own fonts: the thread that makes the pictures of a track needs them too.
     let prep = prep::Worker::spawn(
         move || Fonts::open(sdl, ttf),
@@ -379,15 +376,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         };
         // A sent Play or Pause shows before the daemon has confirmed it.
         playing.playing = dock.settle(view.playing, started);
-        // An open layer keeps normal idle off; it dims and closes itself instead (see `Settings`).
-        if overlay::top(hint.visible(), settings.is_open()) != overlay::Layer::Controls {
-            idle.hold(started);
-        } else {
-            idle.update(started, idle::Kind::of(&view));
-        }
-        if idle.is_idle() {
-            dock.close();
-        }
         if std::mem::replace(&mut last_track, view.track) != view.track {
             dock.new_track();
         }
@@ -399,10 +387,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if input.is_some_and(event::quits) {
                     return Ok(());
                 }
-                // Activity restarts the idle timer; the input that wakes an idle screen may have
-                // nothing else to do (OK, Back, a click).
+                // Activity restarts the long pause's clock; the input that wakes a resting screen
+                // may have nothing else to do (OK, Back, a click).
                 if let Some(passes) = input.and_then(event::wakes) {
-                    if idle.touch(started, idle::Kind::of(&view)) && !passes {
+                    if plane.touch() && !passes {
                         continue;
                     }
                 }
@@ -420,7 +408,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                             event::Window::Hidden => hidden = true,
                             event::Window::Shown => {
                                 hidden = false;
-                                idle.touch(started, idle::Kind::of(&view));
+                                plane.touch();
                             }
                             // Home or an overlay took the focus: no dock, no focus look, the music
                             // and the picture go on.
@@ -472,7 +460,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                             &mut settings,
                             &mut dock,
                             &playing,
-                            idle.is_idle(),
+                            plane.asleep(),
                             started,
                             &mut luna,
                         );
@@ -491,8 +479,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         dock.sync(&playing);
         let layer = settings.update(started);
         if layer == Act::TimedOut {
-            // The layer closed itself: no dock, straight into idle.
-            idle.start(started);
+            // The layer closed itself: no dock comes back.
             dock.close();
             pin_answer = None;
         }
@@ -545,7 +532,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
         plane.step(started, &view, screen.facts());
-        idle.dance_to(started, &reaction);
 
         if let Some(still) = &still {
             // A still of a track waits for its pictures.
@@ -559,7 +545,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 continue;
             };
             let (dock_amount, behind) =
-                still.pose(at, &view, &playing, &mut dock, &mut settings, &mut idle);
+                still.pose(at, &view, &playing, &mut dock, &mut settings, &mut plane);
             if let Some(ms) = still.flight_ms {
                 stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
             }
@@ -568,7 +554,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 view: &view,
                 playing: &playing,
                 stage: &stage,
-                idle: &idle,
                 reaction: &react::Reaction::REST,
                 opening: still
                     .flight_ms
@@ -657,7 +642,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             view: &view,
             playing: &playing,
             stage: &stage,
-            idle: &idle,
             reaction: &reaction,
             opening: match hand {
                 Hand::Waiting(landed) | Hand::Armed(landed, _) => Opening::Waiting {

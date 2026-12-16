@@ -148,10 +148,10 @@ pub fn key(scancode: i32) -> Option<Key> {
     })
 }
 
-/// Whether an input counts as activity for the idle timer: `None` if not (media keys act without
-/// waking the screen), `Some(true)` if, when it wakes an idle screen, it goes on to act (an arrow
-/// opens the dock, pointer motion shows it), `Some(false)` if the waking input does nothing else
-/// (OK, Back, a click).
+/// Whether an input counts as activity for the long pause's clock: `None` if not (media keys act
+/// without waking the screen), `Some(true)` if, when it wakes a resting screen, it goes on to act
+/// (an arrow opens the dock, pointer motion shows it), `Some(false)` if the waking input does
+/// nothing else (OK, Back, a click).
 pub fn wakes(input: Input) -> Option<bool> {
     match input {
         Input::Motion { .. } => Some(true),

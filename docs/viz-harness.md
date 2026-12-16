@@ -268,9 +268,8 @@ session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SET
 
 An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
 hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
-shows the sleeve). Nobody presses a key in a recording, so after 30 s (15 s when not playing) the
-screen goes idle as it does on the TV. Keep own recordings and their pictures outside the
-repository: real covers and titles never go into it.
+shows the sleeve). Keep own recordings and their pictures outside the repository: real covers and
+titles never go into it.
 
 ## The picture test
 
@@ -331,10 +330,9 @@ frame cost is in the GPU or the compositor and not in the app's CPU.
 ## The empty screens' room
 
 The empty screens draw Takt's own room through a pass of its own: worked out at half the frame's
-size (960x540) into a texture and stretched by one quad, and only when its picture or its dim (the
-idle veil) changes. Its noise is laid in that field, before the field rounds to 8 bits, so that the
-gradient does not step in whole levels. `TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV)
-picks how:
+size (960x540) into a texture and stretched by one quad, and only when its picture or its dim
+changes. Its noise is laid in that field, before the field rounds to 8 bits, so that the gradient
+does not step in whole levels. `TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV) picks how:
 
 | Mode    | Noise (triangular)   | Field                                     |
 | ------- | -------------------- | ----------------------------------------- |
