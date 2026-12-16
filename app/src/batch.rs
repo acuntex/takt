@@ -32,6 +32,10 @@ pub struct Vertex {
 #[derive(Debug, Default)]
 pub struct Batch {
     vertices: Vec<Vertex>,
+    /// A polygon's points without repeated and collinear ones, and the corners not yet cut off
+    /// while it is cut into triangles: kept, so that a polygon needs no new memory either.
+    outline: Vec<(f32, f32)>,
+    ring: Vec<usize>,
 }
 
 impl Batch {
@@ -78,6 +82,96 @@ impl Batch {
         self.rounded(centre, axis, [length / 2.0 + r, r, r], bytes(colour));
     }
 
+    /// A simple polygon in either winding; `grow` moves its outline outwards (corners round).
+    /// Repeated and collinear points are dropped; fewer than three others draw nothing, and so
+    /// does an outline that crosses itself into no area.
+    ///
+    /// Every edge gets a strip one pixel wide across it that the shader fades, between the
+    /// outline moved in and out by half a pixel (mitred corners); the inside of the inner outline
+    /// is cut into triangles drawn full. The strips and the inside meet without a gap or an
+    /// overlap. A grown polygon adds a capsule of radius `grow` along every edge, which is
+    /// exactly the outline moved out.
+    pub fn polygon(&mut self, points: &[(f32, f32)], grow: f32, colour: [f32; 4]) {
+        let mut outline = std::mem::take(&mut self.outline);
+        let mut ring = std::mem::take(&mut self.ring);
+        outline.clear();
+        outline.extend_from_slice(points);
+        drop_flat(&mut outline);
+        let area = twice_area(&outline);
+        if outline.len() >= 3 && area != 0.0 {
+            let (turn, ink) = (area.signum(), bytes(colour));
+            self.fill(&outline, &mut ring, turn, ink);
+            self.fringe(&outline, turn, ink);
+            if grow > 0.0 {
+                for (i, &a) in outline.iter().enumerate() {
+                    self.capsule(a, outline[(i + 1) % outline.len()], grow, 0.0, colour);
+                }
+            }
+        }
+        self.outline = outline;
+        self.ring = ring;
+    }
+
+    /// Cuts the polygon into triangles by cutting off ears: a convex corner with no other point
+    /// in its triangle. A flat corner left by an earlier cut is dropped. `turn` is the sign of the
+    /// area: a convex corner turns the same way.
+    fn fill(&mut self, points: &[(f32, f32)], ring: &mut Vec<usize>, turn: f32, ink: [u8; 4]) {
+        ring.clear();
+        ring.extend(0..points.len());
+        while ring.len() >= 3 {
+            let m = ring.len();
+            let corner = |k: usize| {
+                let [a, b, c] = [(k + m - 1) % m, k, (k + 1) % m].map(|i| ring[i]);
+                (a, b, c)
+            };
+            let cut = (0..m).find_map(|k| {
+                let (a, b, c) = corner(k);
+                let [pa, pb, pc] = [a, b, c].map(|i| points[i]);
+                if flat(pa, pb, pc) {
+                    return Some((k, false));
+                }
+                let convex = cross(pa, pb, pc) * turn > 0.0;
+                let empty = ring
+                    .iter()
+                    .filter(|&&j| j != a && j != b && j != c)
+                    .all(|&j| !inside(points[j], (pa, pb, pc), turn));
+                (convex && empty).then_some((k, true))
+            });
+            // Only an outline that crosses itself has no ear: what is left stays open.
+            let Some((k, ear)) = cut else { break };
+            if ear {
+                let (a, b, c) = corner(k);
+                let full = |i: usize| Vertex {
+                    pos: shifted(points, i, turn, -EDGE),
+                    local: [0.0, 0.0],
+                    shape: FULL,
+                    old: ink,
+                    new: ink,
+                };
+                self.vertices
+                    .extend_from_slice(&[full(a), full(b), full(c)]);
+            }
+            ring.remove(k);
+        }
+    }
+
+    /// The soft strip across every edge, from the outline moved in by `EDGE` to the one moved
+    /// out by it: `local` runs over the distance to the edge (shifted by the half size of `FULL`),
+    /// which is what the shader then measures.
+    fn fringe(&mut self, points: &[(f32, f32)], turn: f32, ink: [u8; 4]) {
+        for i in 0..points.len() {
+            let j = (i + 1) % points.len();
+            let at = |k: usize, side: f32| Vertex {
+                pos: shifted(points, k, turn, side),
+                local: [FULL[0] + side, 0.0],
+                shape: FULL,
+                old: ink,
+                new: ink,
+            };
+            self.quad([at(i, -EDGE), at(i, EDGE), at(j, -EDGE), at(j, EDGE)]);
+        }
+    }
+
     /// A rectangle; `grow` moves its outline outwards, so its corners get that radius.
     pub fn rect(&mut self, rect: Rect, grow: f32, colour: [f32; 4]) {
         if !(positive(rect.w) && positive(rect.h)) {
@@ -117,6 +211,84 @@ impl Batch {
     fn quad(&mut self, [a, b, c, d]: [Vertex; 4]) {
         self.vertices.extend_from_slice(&[a, b, c, c, b, d]);
     }
+}
+
+/// Half the soft edge: the shader fades from full to nothing over one pixel across the outline.
+const EDGE: f32 = 0.5;
+
+/// The shape of a polygon's vertices: a box one pixel in half size, whose `local` (0, 0) is fully
+/// inside it, and whose `local` (1 + d, 0) lies `d` from its outline.
+const FULL: [f32; 3] = [1.0, 1.0, 0.0];
+
+/// The longest mitre, in multiples of the shift: a sharper corner is cut off there.
+const MITRE: f32 = 4.0;
+
+/// Point `i` of the outline when every edge is moved `by` outwards (inwards below 0): where the
+/// two moved edges meet, at most `MITRE` times `by` away.
+fn shifted(points: &[(f32, f32)], i: usize, turn: f32, by: f32) -> [f32; 2] {
+    let n = points.len();
+    let out = |from: (f32, f32), to: (f32, f32)| {
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        (
+            turn * (to.1 - from.1) / length,
+            -turn * (to.0 - from.0) / length,
+        )
+    };
+    let (p, before, after) = (points[i], points[(i + n - 1) % n], points[(i + 1) % n]);
+    let (a, b) = (out(before, p), out(p, after));
+    // Along the bisector a + b, 1 / cos(half the turn) = sqrt(2 / (1 + a.b)) times the shift.
+    let across = (1.0 + a.0 * b.0 + a.1 * b.1).max(1e-6);
+    let mitre = ((a.0 + b.0) / across, (a.1 + b.1) / across);
+    let scale = by * (MITRE / mitre.0.hypot(mitre.1)).min(1.0);
+    [p.0 + mitre.0 * scale, p.1 + mitre.1 * scale]
+}
+
+/// Drops repeated points and the middle one of three on a line, the outline's last point too if
+/// it repeats the first, until none is left.
+fn drop_flat(points: &mut Vec<(f32, f32)>) {
+    let (mut i, mut kept) = (0, 0);
+    while points.len() >= 3 && kept < points.len() {
+        let n = points.len();
+        let at = i % n;
+        if flat(points[(at + n - 1) % n], points[at], points[(at + 1) % n]) {
+            points.remove(at);
+            (i, kept) = (at, 0);
+        } else {
+            (i, kept) = (at + 1, kept + 1);
+        }
+    }
+}
+
+/// How far `b` turns from the way `a` to `b` to the way `b` to `c`: the cross product, above 0
+/// for a left turn in a y-up frame.
+fn cross(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0)
+}
+
+/// Whether `b` lies on the line through `a` and `c` (or repeats one of them): it turns by less
+/// than 1e-4 radians.
+fn flat(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let turn = cross(a, b, c);
+    let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+    turn * turn <= 1e-8 * (u.0 * u.0 + u.1 * u.1) * (v.0 * v.0 + v.1 * v.1)
+}
+
+/// Whether `p` lies in the triangle or on its edge; `turn` is the triangle's winding.
+fn inside(p: (f32, f32), (a, b, c): ((f32, f32), (f32, f32), (f32, f32)), turn: f32) -> bool {
+    [(a, b), (b, c), (c, a)]
+        .into_iter()
+        .all(|(from, to)| cross(from, to, p) * turn >= 0.0)
+}
+
+/// Twice the polygon's signed area (shoelace).
+fn twice_area(points: &[(f32, f32)]) -> f32 {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum()
 }
 
 /// Whether a size is above zero: not zero, negative or unknown (NaN).
@@ -442,6 +614,190 @@ pub(crate) mod tests {
         disc.disc((50.0, 50.0), 12.0, 2.0, RED);
         for p in grid((50.0, 50.0), 20.0, 0.5) {
             assert_eq!(coverage(&capsule, p), coverage(&disc, p), "at {p:?}");
+        }
+    }
+
+    /// The signed distance from `p` to the outline of `points`: below 0 inside.
+    fn to_polygon(p: (f32, f32), points: &[(f32, f32)]) -> f32 {
+        let n = points.len();
+        let mut inside = false;
+        let mut nearest = f32::MAX;
+        for i in 0..n {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            nearest = nearest.min(to_segment(p, a, b));
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                inside = !inside;
+            }
+        }
+        if inside {
+            -nearest
+        } else {
+            nearest
+        }
+    }
+
+    /// A skyline like the ridge's: plateaus with slanted flanks over a flat base.
+    const SKYLINE: [(f32, f32); 10] = [
+        (0.0, 600.0),
+        (0.0, 500.0),
+        (49.0, 500.0),
+        (71.0, 400.0),
+        (109.0, 400.0),
+        (131.0, 540.0),
+        (169.0, 540.0),
+        (191.0, 450.0),
+        (240.0, 450.0),
+        (240.0, 600.0),
+    ];
+
+    /// Checks `batch` against the true distance to `points` grown by `grow`, on a grid over
+    /// `points`; with `corners` the points within 1.5 px of a corner are left out (a sharp corner
+    /// is a little blunt).
+    fn matches(batch: &Batch, points: &[(f32, f32)], grow: f32, corners: bool) {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in points {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let centre = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let reach = (x1 - x0).max(y1 - y0) / 2.0 + grow + 4.0;
+        let mut edges = 0;
+        for p in grid(centre, reach, 0.83) {
+            if corners && points.iter().any(|c| (p.0 - c.0).hypot(p.1 - c.1) < 1.5) {
+                continue;
+            }
+            let want = (0.5 - to_polygon(p, points) + grow).clamp(0.0, 1.0);
+            let got = coverage(batch, p);
+            assert!((got - want).abs() < 0.02, "at {p:?}: {got} for {want}");
+            edges += usize::from(want > 0.0 && want < 1.0);
+        }
+        assert!(edges > 20, "the grid met the outline");
+    }
+
+    #[test]
+    fn a_concave_polygon_fills_only_its_inside() {
+        let mut batch = Batch::default();
+        batch.polygon(&SKYLINE, 0.0, RED);
+        matches(&batch, &SKYLINE, 0.0, true);
+        // In the notch between two plateaus nothing is drawn.
+        assert_eq!(coverage(&batch, (150.0, 470.0)), 0.0);
+        assert_eq!(coverage(&batch, (150.0, 560.0)), 1.0);
+    }
+
+    #[test]
+    fn both_windings_give_the_same_picture() {
+        let mut forward = Batch::default();
+        forward.polygon(&SKYLINE, 0.0, RED);
+        let mut back = Batch::default();
+        let reversed: Vec<_> = SKYLINE.iter().rev().copied().collect();
+        back.polygon(&reversed, 0.0, RED);
+        matches(&back, &SKYLINE, 0.0, true);
+        let mut grown = Batch::default();
+        grown.polygon(&reversed, 5.0, RED);
+        matches(&grown, &SKYLINE, 5.0, false);
+    }
+
+    #[test]
+    fn repeated_and_collinear_points_leave_no_hole() {
+        let square = [(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0)];
+        let messy = [
+            (10.0, 10.0),
+            (10.0, 10.0),
+            (35.0, 10.0),
+            (60.0, 10.0),
+            (60.0, 35.0),
+            (60.0, 60.0),
+            (60.0, 60.0),
+            (10.0, 60.0),
+            (10.0, 30.0),
+            (10.0, 10.0),
+        ];
+        let mut batch = Batch::default();
+        batch.polygon(&messy, 0.0, RED);
+        matches(&batch, &square, 0.0, true);
+        // The ridge meets itself at the centre: the mirrored halves share a point there.
+        let mut ridge = Batch::default();
+        let mut mirrored: Vec<_> = SKYLINE.to_vec();
+        mirrored.extend(SKYLINE.iter().map(|&(x, y)| (480.0 - x, y)).rev());
+        ridge.polygon(&mirrored, 0.0, RED);
+        assert_eq!(coverage(&ridge, (240.0, 590.0)), 1.0);
+        assert_eq!(coverage(&ridge, (300.0, 560.0)), 1.0);
+    }
+
+    #[test]
+    fn a_grown_polygon_keeps_its_distance() {
+        // A square turned by 45 degrees, and the skyline.
+        let diamond = [(100.0, 40.0), (160.0, 100.0), (100.0, 160.0), (40.0, 100.0)];
+        for points in [&diamond[..], &SKYLINE[..]] {
+            for grow in [1.0, 8.0] {
+                let mut batch = Batch::default();
+                batch.polygon(points, grow, RED);
+                matches(&batch, points, grow, false);
+            }
+        }
+    }
+
+    #[test]
+    fn fewer_than_three_points_draw_nothing() {
+        let mut batch = Batch::default();
+        let p = (10.0, 10.0);
+        batch.polygon(&[], 0.0, RED);
+        batch.polygon(&[p], 0.0, RED);
+        batch.polygon(&[p, (20.0, 10.0)], 0.0, RED);
+        batch.polygon(&[p, p, p], 0.0, RED);
+        batch.polygon(&[p, (20.0, 10.0), (30.0, 10.0)], 0.0, RED);
+        assert!(batch.vertices().is_empty());
+    }
+
+    #[test]
+    fn a_self_crossing_outline_ends() {
+        // A bow tie is no simple polygon: it may be drawn wrong, but it is drawn and returns.
+        let mut batch = Batch::default();
+        batch.polygon(
+            &[(0.0, 0.0), (50.0, 50.0), (50.0, 0.0), (0.0, 50.0)],
+            0.0,
+            RED,
+        );
+        batch.disc((10.0, 10.0), 3.0, 0.0, RED);
+        assert!(batch.vertices().len() >= 6);
+    }
+
+    #[test]
+    fn a_polygon_keeps_the_memory() {
+        let mut batch = Batch::default();
+        batch.polygon(&SKYLINE, 4.0, RED);
+        let at = batch.vertices().as_ptr();
+        let count = batch.vertices().len();
+        batch.clear();
+        batch.polygon(&SKYLINE, 4.0, RED);
+        assert_eq!(batch.vertices().as_ptr(), at);
+        assert_eq!(batch.vertices().len(), count);
+    }
+
+    /// How many triangles hold `p` strictly inside.
+    fn layers(batch: &Batch, (x, y): (f32, f32)) -> usize {
+        batch
+            .vertices()
+            .chunks_exact(3)
+            .filter(|t| {
+                let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos];
+                let side = |p: [f32; 2], q: [f32; 2]| {
+                    (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+                };
+                let s = [side(a, b), side(b, c), side(c, a)];
+                s.iter().all(|v| *v > 1e-3) || s.iter().all(|v| *v < -1e-3)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_polygon_covers_every_point_once_so_it_may_be_translucent() {
+        let mut batch = Batch::default();
+        batch.polygon(&SKYLINE, 0.0, RED);
+        for p in grid((120.0, 500.0), 125.0, 0.61) {
+            assert!(layers(&batch, p) <= 1, "{p:?} is drawn twice");
+            if to_polygon(p, &SKYLINE) < -0.6 {
+                assert_eq!(layers(&batch, p), 1, "{p:?} is not drawn");
+            }
         }
     }
 }
