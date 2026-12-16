@@ -64,15 +64,7 @@ pub struct Words {
 pub fn copy(kind: Empty, server: &str, player: &str) -> Words {
     let (title, hint, dots) = match kind {
         Empty::Waiting => ("WAITING FOR TAKT", "Starting up".to_owned(), true),
-        Empty::Connecting => (
-            "CONNECTING",
-            if server.is_empty() {
-                "Looking for Music Assistant".to_owned()
-            } else {
-                format!("Looking for Music Assistant at {server}")
-            },
-            true,
-        ),
+        Empty::Connecting => ("CONNECTING", "Looking for Music Assistant".to_owned(), true),
         Empty::Nothing => (
             "NOTHING PLAYING",
             "Start something from Music Assistant on your phone".to_owned(),
@@ -151,7 +143,10 @@ mod tests {
     fn each_kind_has_its_words() {
         let c = copy(Empty::Connecting, "192.0.2.10:8927", "Living Room");
         assert_eq!(c.title, "CONNECTING");
-        assert_eq!(c.hint, "Looking for Music Assistant at 192.0.2.10:8927");
+        assert_eq!(
+            c.hint, "Looking for Music Assistant",
+            "the server is in the identity line"
+        );
         assert_eq!(c.identity.as_deref(), Some("Living Room · 192.0.2.10:8927"));
         assert!(c.dots && !c.neon);
         let c = copy(Empty::Nothing, "192.0.2.10:8927", "Living Room");
