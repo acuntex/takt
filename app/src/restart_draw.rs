@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::batch::Batch;
-use crate::button::{button_scale, Feel, FOCUS_MS};
+use crate::button::{self, Feel, Rest, Shape, FOCUS_MS};
 use crate::colours::{BRAND_DUSK, CREAM, INK, SAND};
 use crate::draw::{tint, Rect, Renderer};
 use crate::label::Label;
@@ -18,10 +18,6 @@ use crate::wrap;
 
 const NOTE: &str = "Could not reboot. Unplug the TV for a moment, then switch it on again.";
 const TEXT_SIZE: i32 = 30;
-/// The focused button grows by this share, and its ring lies this far outside, this wide.
-const FOCUS_GROW: f32 = 0.04;
-const RING_GAP: f32 = 8.0;
-const RING: f32 = 4.0;
 /// The other button's outline: its width, and its way from the floor to cream.
 const OUTLINE: f32 = 2.0;
 const OUTLINE_MIX: f32 = 0.4;
@@ -31,7 +27,7 @@ pub fn hit(x: f32, y: f32, layout: Layout) -> Option<Button> {
     [Button::Reboot, Button::NotNow]
         .into_iter()
         .zip(empty::buttons(layout))
-        .find_map(|(button, rect)| rect.contains(x, y).then_some(button))
+        .find_map(|(button, rect)| Shape::pill(rect).contains(x, y).then_some(button))
 }
 
 pub struct HintArt {
@@ -51,7 +47,7 @@ impl HintArt {
         }
     }
 
-    /// The buttons (and the note after a failed call) at `alpha`.
+    /// The buttons, grown in by `alpha` from their middles, and the note after a failed call.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
@@ -80,22 +76,26 @@ impl HintArt {
             .enumerate()
         {
             let focused = self.feel[i].focused(now);
-            let scale = button_scale(focused, self.feel[i].held(now), FOCUS_GROW);
-            let rect = rect.scaled(scale);
+            let held = self.feel[i].held(now);
             self.batch.clear();
-            pill(&mut self.batch, rect, focused, alpha, dim);
+            let shape = Shape::pill(rect).scaled(alpha);
+            let light = mix(BRAND_DUSK, CREAM, dim);
+            let drawn = button::draw(&mut self.batch, shape, rest(dim), light, (focused, held));
             renderer.batch(&self.batch);
             let label = &mut self.words[i];
             label.set(renderer, fonts, TEXT_SIZE, word, mix(CREAM, INK, focused))?;
             if let Some(t) = &label.texture {
-                let (w, h) = (t.width as f32, t.height as f32);
+                let scale = drawn.radius / (rect.h / 2.0);
+                let (w, h) = (t.width as f32 * scale, t.height as f32 * scale);
+                let (mx, my) = drawn.middle();
                 let at = Rect {
-                    x: (rect.x + (rect.w - w) / 2.0).round(),
-                    y: (rect.y + (rect.h - h) / 2.0).round(),
+                    x: (mx - w / 2.0).round(),
+                    y: (my - h / 2.0).round(),
                     w,
                     h,
                 };
-                renderer.draw(t, at, tint(label.color(), alpha * dim));
+                let ink = mix(BRAND_DUSK, button::content(focused, CREAM), dim);
+                renderer.draw(t, at, tint(ink, 1.0));
             }
         }
         if view.failed {
@@ -132,23 +132,13 @@ impl HintArt {
     }
 }
 
-/// A button's pill: filled and ringed by as much as it has the focus, else outlined. `dim` takes
-/// its colours towards the floor: its capsules lie on each other, so their alphas would add up.
-fn pill(batch: &mut Batch, rect: Rect, focused: f32, alpha: f32, dim: f32) {
-    let r = rect.h / 2.0;
-    let y = rect.y + r;
-    let ends = ((rect.x + r, y), (rect.x + rect.w - r, y));
-    let mut capsule = |radius: f32, colour: [u8; 3]| {
-        let colour = mix(BRAND_DUSK, colour, dim);
-        batch.capsule(ends.0, ends.1, radius, 0.0, tint(colour, alpha));
-    };
-    let fill = mix(BRAND_DUSK, CREAM, focused);
-    if focused > 0.0 {
-        capsule(r + RING_GAP, mix(BRAND_DUSK, CREAM, focused));
-        capsule(r + RING_GAP - RING, BRAND_DUSK);
+/// A button at rest; `dim` takes its colours towards the floor while the reboot call is out.
+fn rest(dim: f32) -> Rest {
+    Rest {
+        fill: BRAND_DUSK,
+        outline: mix(BRAND_DUSK, mix(BRAND_DUSK, CREAM, OUTLINE_MIX), dim),
+        width: OUTLINE,
     }
-    capsule(r, mix(mix(BRAND_DUSK, CREAM, OUTLINE_MIX), fill, focused));
-    capsule(r - OUTLINE, fill);
 }
 
 #[cfg(test)]
@@ -160,13 +150,20 @@ mod tests {
         use crate::batch::tests::top;
         let rect = empty::buttons(Layout { dx: 0.0, dy: 0.0 })[0];
         let mut batch = Batch::default();
-        pill(&mut batch, rect, 1.0, 1.0, 0.5);
+        let light = mix(BRAND_DUSK, CREAM, 0.5);
+        let shape = button::draw(&mut batch, Shape::pill(rect), rest(0.5), light, (1.0, 0.0));
+        let rect = Rect {
+            x: shape.a.0 - shape.radius,
+            y: shape.a.1 - shape.radius,
+            w: shape.b.0 - shape.a.0 + 2.0 * shape.radius,
+            h: 2.0 * shape.radius,
+        };
         let at = |x: f32, y: f32| top(&batch, (x, y)).unwrap();
         let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
         let half = opaque(mix(BRAND_DUSK, CREAM, 0.5));
         assert_eq!(at(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), half);
-        // The gap between fill and ring stays the floor, the ring is dimmed with the fill.
-        assert_eq!(at(rect.x + rect.w / 2.0, rect.y - 2.0), opaque(BRAND_DUSK));
+        // The gap between fill and ring is the floor itself, the ring is dimmed with the fill.
+        assert_eq!(top(&batch, (rect.x + rect.w / 2.0, rect.y - 2.0)), None);
         assert_eq!(at(rect.x + rect.w / 2.0, rect.y - 6.0), half);
     }
 

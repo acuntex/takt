@@ -8,6 +8,8 @@
 //! wherever it lies, and an edge on the pixel grid is hard. A disc is a box whose corner radius is
 //! its half size; a capsule is one turned along its axis.
 
+use std::f32::consts::{FRAC_PI_2, PI};
+
 use crate::draw::Rect;
 
 /// How far a shape's quad reaches past its outline, in pixels: the soft edge needs half a pixel.
@@ -130,6 +132,48 @@ impl Batch {
         };
         let centre = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         self.rounded(centre, axis, [length / 2.0 + r, r, r], paint(ink.into()));
+    }
+
+    /// The outline of the capsule from `a` to `b` (a disc when they are equal): its outer edge at
+    /// `radius`, `width` wide inwards. Drawn as short capsules around the outline, whose ends lie
+    /// on each other: only for an opaque colour.
+    pub fn ring(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        radius: f32,
+        width: f32,
+        ink: impl Into<Ink>,
+    ) {
+        if !(positive(radius) && positive(width)) {
+            return;
+        }
+        let ink = ink.into();
+        let half = width.min(radius) / 2.0;
+        let middle = radius - half;
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx.hypot(dy);
+        let axis = if length > 0.0 { dx.atan2(dy) } else { 0.0 };
+        // Half a turn around each end, from one side to the other; the straight sides are the
+        // chords between the two halves. Short enough that a chord strays less than 0.1 px.
+        let steps = ((PI * middle / RING_STEP).ceil() as usize).max(4);
+        let point = |centre: (f32, f32), turn: f32| {
+            let angle = axis + turn;
+            (
+                centre.0 + middle * angle.sin(),
+                centre.1 + middle * angle.cos(),
+            )
+        };
+        let mut last = point(b, -FRAC_PI_2);
+        for (centre, from) in [(b, -FRAC_PI_2), (a, FRAC_PI_2)] {
+            for k in 1..=steps {
+                let next = point(centre, from + PI * k as f32 / steps as f32);
+                self.capsule(last, next, half, 0.0, ink);
+                last = next;
+            }
+        }
+        // Back to where it began: the straight side from `a` to `b`.
+        self.capsule(last, point(b, -FRAC_PI_2), half, 0.0, ink);
     }
 
     /// A simple polygon in either winding; `grow` moves its outline outwards (corners round).
@@ -274,6 +318,9 @@ impl Batch {
 }
 
 /// Half the soft edge: the shader fades from full to nothing over one pixel across the outline.
+/// The length of one piece of a ring's round end, in px.
+const RING_STEP: f32 = 3.0;
+
 const EDGE: f32 = 0.5;
 
 /// The shape of a polygon's vertices: a box one pixel in half size, whose `local` (0, 0) is fully
@@ -426,6 +473,36 @@ pub(crate) mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_ring_covers_its_line_and_leaves_its_inside() {
+        // A disc's ring: 40 out, 4 wide.
+        let mut ring = Batch::default();
+        ring.ring((100.0, 100.0), (100.0, 100.0), 40.0, 4.0, RED);
+        for angle in (0..36).map(|i| i as f32 * std::f32::consts::TAU / 36.0) {
+            let at = |r: f32| (100.0 + r * angle.cos(), 100.0 + r * angle.sin());
+            assert_eq!(coverage(&ring, at(38.0)), 1.0, "on the line at {angle}");
+            assert_eq!(coverage(&ring, at(35.0)), 0.0, "inside at {angle}");
+            assert_eq!(coverage(&ring, at(41.0)), 0.0, "outside at {angle}");
+        }
+        assert_eq!(
+            coverage(&ring, (100.0, 100.0)),
+            0.0,
+            "the middle stays open"
+        );
+        // A pill's ring: the straight sides and the round ends.
+        let mut pill = Batch::default();
+        pill.ring((200.0, 300.0), (400.0, 300.0), 30.0, 2.0, RED);
+        for x in [200.0, 300.0, 400.0] {
+            assert_eq!(coverage(&pill, (x, 271.0)), 1.0, "top at {x}");
+            assert_eq!(coverage(&pill, (x, 329.0)), 1.0, "bottom at {x}");
+            assert_eq!(coverage(&pill, (x, 300.0)), 0.0, "inside at {x}");
+        }
+        assert_eq!(coverage(&pill, (171.0, 300.0)), 1.0, "left end");
+        assert_eq!(coverage(&pill, (429.0, 300.0)), 1.0, "right end");
+        assert_eq!(coverage(&pill, (175.0, 300.0)), 0.0);
+        assert_eq!(coverage(&pill, (168.5, 300.0)), 0.0);
     }
 
     #[test]
