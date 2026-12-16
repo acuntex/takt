@@ -165,7 +165,7 @@ impl AboutArt {
                     w: t.width as f32,
                     h: t.height as f32,
                 });
-                renderer.draw(t, r, tint(ink, a));
+                renderer.draw(t, r, tint(label.color(), a));
             }
         };
         centred(renderer, &self.title, TITLE_Y, 1.0);
@@ -205,7 +205,7 @@ impl AboutArt {
                     w,
                     h,
                 },
-                tint([255, 255, 255], 1.0),
+                tint(self.close_ink.color(), 1.0),
             );
         }
         Ok(())

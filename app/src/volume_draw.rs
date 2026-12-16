@@ -120,7 +120,7 @@ impl VolumeArt {
                     w,
                     h,
                 },
-                tint([255, 255, 255], 1.0),
+                tint(label.color(), 1.0),
             );
         }
         if !muted {

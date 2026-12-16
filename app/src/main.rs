@@ -62,6 +62,7 @@ mod volume;
 mod volume_draw;
 mod wrap;
 
+use std::collections::HashSet;
 use std::ffi::{c_void, CStr};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -331,11 +332,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // Its own fonts: the thread that makes the playing scene's pictures needs them too.
     let prep = prep::Worker::spawn(
         move || Fonts::open(sdl, ttf),
-        |fonts: &Result<Fonts, String>, (revision, spec): (u64, plan::Spec)| {
+        |fonts: &Result<Fonts, String>, (revision, spec, known): (u64, plan::Spec, HashSet<_>)| {
             let made = fonts
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|fonts| plan::make(fonts, &spec));
+                .and_then(|fonts| plan::make(fonts, &spec, &known));
             (revision, made)
         },
     );
@@ -523,8 +524,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             // A playing track's pictures take a few hundred milliseconds on the TV: a worker makes
             // them while the loop keeps drawing the scene that is shown.
             Some(spec) if stage.stale(&view) => {
+                // The lines the shown scene has are not rasterised again; the plan's scene takes
+                // their textures. Only a plan for the newest revision is taken, and the shown scene
+                // changes only by taking one or by a revision without a plan, so the lines a plan
+                // left out are still there when it comes.
+                let lines = stage.lines();
                 if preparing != Some(view.revision) {
-                    prep.submit((view.revision, spec.clone()));
+                    let known = lines.keys().cloned().collect();
+                    prep.submit((view.revision, spec.clone(), known));
                     preparing = Some(view.revision);
                 }
                 // The first scene waits for the pictures made ahead instead of freezing the intro.
@@ -533,7 +540,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         let uploading = Instant::now();
                         stage.update(
                             &view,
-                            || Scene::from_plan(&renderer, &fixed, &spec, plan?),
+                            || Scene::from_plan(&renderer, &fixed, &spec, plan?, &lines),
                             started,
                         )?;
                         preparing = None;

@@ -8,8 +8,9 @@ use crate::art;
 use crate::colours::{CREAM, DANGER, NEON, NIGHT, SAND, SPLASH};
 use crate::memo::Memo;
 use crate::pixels::Rgba;
-use crate::plan::{self, Plan, Spec};
+use crate::plan::{self, Line, Plan, Spec, Text};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver};
 use std::thread;
@@ -187,7 +188,28 @@ impl Fixed {
 struct Part {
     texture: Rc<Texture>,
     rect: Rect,
+    /// What the texture is multiplied by where the part is drawn in its own colour: text and the
+    /// triangle are white pictures; a picture that has its colours is drawn in white.
+    color: [u8; 3],
 }
+
+/// The lines of text a scene shows, by what identifies their picture.
+pub type Lines = HashMap<Line, Rc<Texture>>;
+
+/// The texture of `text`: uploaded when the plan made a picture, else the one of the scene on
+/// screen.
+fn texture_of(renderer: &Renderer, lines: &Lines, text: &Text) -> Result<Rc<Texture>, String> {
+    match &text.image {
+        Some(image) => Ok(Rc::new(renderer.upload(image))),
+        None => lines
+            .get(&text.line)
+            .cloned()
+            .ok_or_else(|| "the plan reuses a line the scene on screen does not have".into()),
+    }
+}
+
+/// White: a part drawn as its picture is.
+const PLAIN: [u8; 3] = [255, 255, 255];
 
 /// The pieces of an empty screen's centre column.
 struct Brand {
@@ -233,6 +255,8 @@ pub struct Scene {
     cover: Vec<Part>,
     /// Text parts with their group: 0 state line, 1 title, 2 artist, 3 album.
     texts: Vec<(usize, Part)>,
+    /// The textures of the playing scene's lines, for the next scene to take what it shares.
+    lines: Lines,
     /// The state glyph: a triangle texture for playing, `None` for the two bars of paused.
     glyph: Option<Part>,
     glyph_at: Rect,
@@ -311,10 +335,6 @@ fn figure_look(text: [u8; 3], acc: [u8; 3]) -> ([f32; 4], [f32; 4]) {
     (unit(text, FIGURE_STROKE), unit(acc, 1.0))
 }
 
-pub(crate) fn rgba([r, g, b]: [u8; 3]) -> [u8; 4] {
-    [r, g, b, 255]
-}
-
 impl Scene {
     pub fn build(
         renderer: &Renderer,
@@ -328,7 +348,8 @@ impl Scene {
                 // Made here, on the calling thread: the loop prefers `from_plan` with a plan a
                 // worker made.
                 let spec = Spec::of(view).ok_or("not a playing view")?;
-                Self::from_plan(renderer, fixed, &spec, plan::make(fonts, &spec)?)
+                let plan = plan::make(fonts, &spec, &HashSet::new())?;
+                Self::from_plan(renderer, fixed, &spec, plan, &Lines::new())
             }
         }
     }
@@ -346,6 +367,7 @@ impl Scene {
             shadow: false,
             cover: Vec::new(),
             texts: Vec::new(),
+            lines: Lines::new(),
             glyph: None,
             glyph_at: Rect {
                 x: 0.0,
@@ -376,7 +398,7 @@ impl Scene {
             let w = |s: &str| fonts.width(Face::Sans, size, s);
             wrap::ellipsize(text, max, &w)
         };
-        let title = fonts.line(Face::Display, 110, words.title, rgba(CREAM))?;
+        let title = fonts.line(Face::Display, 110, words.title)?;
         let restart = kind == Empty::Restart;
         // The restart screen's body is a paragraph: wrapped, one picture per line.
         let hint_lines: Vec<String> = if restart {
@@ -387,10 +409,10 @@ impl Scene {
         };
         let mut hint = Vec::new();
         for line in &hint_lines {
-            hint.extend(fonts.line(Face::Sans, 38, line, rgba(SAND))?);
+            hint.extend(fonts.line(Face::Sans, 38, line)?);
         }
         let identity = match &words.identity {
-            Some(text) => fonts.line(Face::Sans, 30, &sans(30, text), rgba(SAND))?,
+            Some(text) => fonts.line(Face::Sans, 30, &sans(30, text))?,
             None => None,
         };
         let size = |image: &Option<crate::pixels::Rgba>| {
@@ -411,10 +433,11 @@ impl Scene {
                 identity.as_ref().map(|i| (i.width as f32, i.height as f32)),
             )
         };
-        let part = |image: Option<crate::pixels::Rgba>, rect: Rect| {
+        let part = |image: Option<crate::pixels::Rgba>, rect: Rect, color| {
             image.map(|image| Part {
                 texture: renderer.upload(&image).into(),
                 rect,
+                color,
             })
         };
         let symbol = empty::SYMBOL as u32;
@@ -422,6 +445,7 @@ impl Scene {
             symbol: Part {
                 texture: renderer.upload(&shapes::symbol(symbol)).into(),
                 rect: column.symbol,
+                color: PLAIN,
             },
             symbol_dot: Part {
                 texture: renderer.upload(&shapes::disc(19 * symbol / 100)).into(),
@@ -431,22 +455,25 @@ impl Scene {
                     w: column.symbol.w * 0.19,
                     h: column.symbol.h * 0.19,
                 },
+                color: PLAIN,
             },
-            title: part(title, column.title),
+            title: part(title, column.title, CREAM),
             hint: hint
                 .into_iter()
                 .zip(column.body.iter().copied())
                 .map(|(image, rect)| Part {
                     texture: renderer.upload(&image).into(),
                     rect,
+                    color: SAND,
                 })
                 .collect(),
-            identity: part(identity, column.identity),
+            identity: part(identity, column.identity, SAND),
             identity_dot: Part {
                 texture: renderer
                     .upload(&shapes::disc(empty::IDENTITY_DOT as u32))
                     .into(),
                 rect: column.identity_dot,
+                color: PLAIN,
             },
             neon: words.neon,
             dots: words.dots.then(|| {
@@ -480,7 +507,7 @@ impl Scene {
             .chain(&brand.hint)
             .chain(brand.identity.iter())
         {
-            renderer.draw(&part.texture, part.rect, [1.0, 1.0, 1.0, fade]);
+            renderer.draw(&part.texture, part.rect, tint(part.color, 1.0));
         }
         if brand.identity.is_some() {
             let colour = if brand.neon { NEON } else { SAND };
@@ -500,13 +527,15 @@ impl Scene {
     }
 
     /// The scene of a playing track from its prepared pictures; the GL work (the uploads) only.
+    /// The lines the plan did not rasterise are taken from `lines`, those of the scene on screen.
     pub fn from_plan(
         renderer: &Renderer,
         fixed: &Fixed,
         spec: &Spec,
         plan: Plan,
+        lines: &Lines,
     ) -> Result<Self, String> {
-        Self::playing(renderer, fixed, spec, plan)
+        Self::playing(renderer, fixed, spec, plan, lines)
     }
 
     fn playing(
@@ -514,6 +543,7 @@ impl Scene {
         fixed: &Fixed,
         spec: &Spec,
         plan: Plan,
+        lines: &Lines,
     ) -> Result<Self, String> {
         let p = &spec.palette;
         let mut scene = Self::empty(p.bg);
@@ -530,7 +560,7 @@ impl Scene {
         }
         let mut y = CAPTION_GAP;
         for line in &plan.caption {
-            let texture = renderer.upload(line);
+            let texture = scene.line(renderer, lines, line)?;
             let (w, h) = (texture.width as f32, texture.height as f32);
             let rect = Rect {
                 x: -w / 2.0,
@@ -540,8 +570,9 @@ impl Scene {
             };
             y += h + CAPTION_LINE_GAP;
             scene.caption.push(Part {
-                texture: Rc::new(texture),
+                texture,
                 rect,
+                color: line.color,
             });
         }
         let cover_rect = Rect {
@@ -553,10 +584,13 @@ impl Scene {
 
         scene.room = plan.room.as_ref().map(|room| renderer.upload(room));
         match (&spec.cover, plan.cover.as_slice()) {
-            (Cover::Sleeve, [base, triangle]) => scene.sleeve(renderer, base, triangle, cover_rect),
+            (Cover::Sleeve, [base, triangle]) => {
+                scene.sleeve(renderer, base, (triangle, p.acc), cover_rect);
+            }
             (_, [square]) => scene.cover.push(Part {
                 texture: renderer.upload(square).into(),
                 rect: cover_rect,
+                color: PLAIN,
             }),
             _ => return Err("the plan does not match its cover".into()),
         }
@@ -570,20 +604,41 @@ impl Scene {
                 w: COVER + 2.0 * margin,
                 h: COVER + 2.0 * margin,
             },
+            color: PLAIN,
         });
         scene.sheen = Some(Part {
             texture: fixed.sheen(renderer),
             rect: cover_rect,
+            color: PLAIN,
         });
-        scene.column(renderer, fixed, spec, plan);
+        scene.column(renderer, fixed, plan, lines)?;
         Ok(scene)
     }
 
-    /// The sleeve: a palette-tinted gradient and a play triangle, no text.
-    fn sleeve(&mut self, renderer: &Renderer, base: &Rgba, triangle: &Rgba, rect: Rect) {
+    /// The texture of a line of text, kept for the next scene to take.
+    fn line(
+        &mut self,
+        renderer: &Renderer,
+        lines: &Lines,
+        text: &Text,
+    ) -> Result<Rc<Texture>, String> {
+        let texture = texture_of(renderer, lines, text)?;
+        self.lines.insert(text.line.clone(), Rc::clone(&texture));
+        Ok(texture)
+    }
+
+    /// The sleeve: a palette-tinted gradient and a play triangle in `color`, no text.
+    fn sleeve(
+        &mut self,
+        renderer: &Renderer,
+        base: &Rgba,
+        (triangle, color): (&Rgba, [u8; 3]),
+        rect: Rect,
+    ) {
         self.cover.push(Part {
             texture: renderer.upload(base).into(),
             rect,
+            color: PLAIN,
         });
         let triangle = renderer.upload(triangle);
         self.cover.push(Part {
@@ -594,18 +649,24 @@ impl Scene {
                 h: triangle.height as f32,
             },
             texture: triangle.into(),
+            color,
         });
     }
 
     /// State line, title, artist and album, stacked upward from the bottom of the column.
-    fn column(&mut self, renderer: &Renderer, fixed: &Fixed, spec: &Spec, plan: Plan) {
-        let p = &spec.palette;
+    fn column(
+        &mut self,
+        renderer: &Renderer,
+        fixed: &Fixed,
+        plan: Plan,
+        lines: &Lines,
+    ) -> Result<(), String> {
         let slot = plan.slot;
-        let lines = plan.title.len();
+        let count = plan.title.len();
         let mut y = COLUMN_BOTTOM;
-        let mut place = |scene: &mut Self, group: usize, image: Option<Rgba>, x: f32, gap: f32| {
-            let Some(image) = image else { return };
-            let texture = renderer.upload(&image);
+        let mut place = |scene: &mut Self, group: usize, text: Option<Text>, x: f32, gap: f32| {
+            let Some(text) = text else { return Ok(()) };
+            let texture = scene.line(renderer, lines, &text)?;
             y -= texture.height as f32;
             let rect = Rect {
                 x,
@@ -616,20 +677,22 @@ impl Scene {
             scene.texts.push((
                 group,
                 Part {
-                    texture: Rc::new(texture),
+                    texture,
                     rect,
+                    color: text.color,
                 },
             ));
             y -= gap;
+            Ok::<(), String>(())
         };
-        place(self, 3, plan.album, COLUMN_X, 6.0);
-        place(self, 2, plan.artist, COLUMN_X, GAP);
+        place(self, 3, plan.album, COLUMN_X, 6.0)?;
+        place(self, 2, plan.artist, COLUMN_X, GAP)?;
 
-        y -= slot * lines as f32;
+        y -= slot * count as f32;
         let top = y;
-        for (i, image) in plan.title.iter().enumerate() {
-            let Some(image) = image else { continue };
-            let texture = renderer.upload(image);
+        for (i, text) in plan.title.iter().enumerate() {
+            let Some(text) = text else { continue };
+            let texture = self.line(renderer, lines, text)?;
             let rect = Rect {
                 x: COLUMN_X,
                 y: top + slot * i as f32 + (slot - texture.height as f32) / 2.0,
@@ -639,8 +702,9 @@ impl Scene {
             self.texts.push((
                 1,
                 Part {
-                    texture: Rc::new(texture),
+                    texture,
                     rect,
+                    color: text.color,
                 },
             ));
         }
@@ -648,15 +712,15 @@ impl Scene {
 
         // The state line: a glyph, then the word.
         let glyph_w = 26.0;
-        if let Some(image) = plan.state {
-            y -= image.height as f32;
+        if let Some(text) = plan.state {
+            let texture = self.line(renderer, lines, &text)?;
+            y -= texture.height as f32;
             self.glyph_at = Rect {
                 x: COLUMN_X,
-                y: y + (image.height as f32 - 26.0) / 2.0,
+                y: y + (texture.height as f32 - 26.0) / 2.0,
                 w: glyph_w,
                 h: 26.0,
             };
-            let texture = renderer.upload(&image);
             let rect = Rect {
                 x: COLUMN_X + glyph_w + 14.0,
                 y,
@@ -669,8 +733,9 @@ impl Scene {
             self.texts.push((
                 0,
                 Part {
-                    texture: Rc::new(texture),
+                    texture,
                     rect,
+                    color: text.color,
                 },
             ));
             if self.offline {
@@ -686,14 +751,17 @@ impl Scene {
                         w: 18.0,
                         h: 18.0,
                     },
+                    color: PLAIN,
                 });
             } else if !self.paused {
                 self.glyph = Some(Part {
-                    texture: renderer.upload(&art::triangle(26, 26, p.acc)).into(),
+                    texture: renderer.upload(&art::triangle(26, 26)).into(),
                     rect: self.glyph_at,
+                    color: self.acc,
                 });
             }
         }
+        Ok(())
     }
 
     /// The room: the cover blurred, tinted, with the vignette. `base` clears the frame first;
@@ -865,7 +933,7 @@ impl Scene {
                 w: part.rect.w * pose.scale,
                 h: part.rect.h * pose.scale,
             };
-            let tint = [1.0, 1.0, 1.0, alpha];
+            let tint = tint(part.color, alpha);
             if tilt == 0.0 {
                 renderer.draw(&part.texture, rect, tint);
             } else {
@@ -896,7 +964,7 @@ impl Scene {
                 y: part.rect.y + pose.dy,
                 ..part.rect
             };
-            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, pose.alpha]);
+            renderer.draw(&part.texture, rect, tint(part.color, pose.alpha));
         }
         let pose = poses[0];
         let [r, g, b] = self.acc.map(|c| f32::from(c) / 255.0);
@@ -905,7 +973,7 @@ impl Scene {
                 y: glyph.rect.y + pose.dy,
                 ..glyph.rect
             };
-            renderer.draw(&glyph.texture, rect, [1.0, 1.0, 1.0, pose.alpha]);
+            renderer.draw(&glyph.texture, rect, tint(glyph.color, pose.alpha));
         } else if self.paused && self.track {
             let bar = Rect {
                 w: 8.0,
@@ -1005,7 +1073,7 @@ impl Scene {
                 y: y + part.rect.y,
                 ..part.rect
             };
-            renderer.draw(&part.texture, rect, [1.0, 1.0, 1.0, alpha]);
+            renderer.draw(&part.texture, rect, tint(part.color, alpha));
         }
         renderer.set_block(block);
     }
@@ -1252,6 +1320,14 @@ impl Stage {
         self.art
             .get_or_init(|| HandOverArt::new(renderer))
             .light(renderer, alpha, radius);
+    }
+
+    /// The lines of text of the shown scene: a plan does not rasterise them again, and the scene
+    /// made from it takes their textures.
+    pub fn lines(&self) -> Lines {
+        self.shown
+            .as_ref()
+            .map_or_else(Lines::new, |e| e.scene.lines.clone())
     }
 
     /// Whether the shown scene is not the one `view` asks for.
