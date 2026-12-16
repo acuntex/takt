@@ -1285,7 +1285,7 @@ impl Stage {
             cover_id: view.cover_id,
             brand: match view.mode {
                 Mode::Brand(kind) => 1 + kind as u8,
-                _ => 0,
+                Mode::Playing | Mode::Paused | Mode::Offline => 0,
             },
         };
         let scene = build()?;
