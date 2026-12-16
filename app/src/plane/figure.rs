@@ -1,0 +1,934 @@
+//! The figure: a T whose bar is the plane of the beat and whose stem is the fall of the one, and the
+//! [`Hand`] that conducts above it. Each beat tips the bar, each kick presses the stem, a known one
+//! flashes, and the beats of a known bar leave their marks in the bar. Pure: it puts flat shapes
+//! into a [`Batch`]; sizes are in units of the logo's 100 x 100 frame, y pointing down.
+
+// The figure is drawn by the still of a session.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::time::Instant;
+
+use super::colours::Scene;
+use super::hand::{neighbour, smooth, Hand, Landing, Point, AXIS, CROSSING, RADIUS};
+use crate::bar::Place;
+use crate::batch::Batch;
+use crate::colours::{CREAM, NEON};
+use crate::draw::tint;
+use crate::music::Facts;
+use crate::palette::mix;
+use crate::viz::Band;
+
+type Rgb = [u8; 3];
+
+/// The bar's top edge: the plane the beats land on.
+pub const PLANE: f32 = CROSSING.1 - STROKE;
+/// Half the width of bar and stem, half the bar's length, and where the stem's round end is centred.
+const STROKE: f32 = 7.0;
+const BAR: f32 = 30.0;
+const FOOT: f32 = 86.0;
+/// The stem's upper end lies this far under the crossing, so that its round cap stays in the bar.
+const STEM_IN: f32 = STROKE / 2.0;
+
+/// The logo's and the rest pose's tilt in degrees (the right end higher), and the way there.
+const REST_TILT: f32 = -8.0;
+const REST_SECS: f32 = 0.4;
+
+/// All amounts of the T's springs times this: the one value to tune on the device.
+const SPRINGS: f32 = 1.0;
+/// The bar's spring: hertz and damping ratio; degrees of tilt at a beat far off the axis (and more
+/// by its strength), units of dip on a one.
+const BAR_SPRING: (f32, f32) = (6.0, 0.45);
+const TILT: f32 = 4.0;
+const TILT_HARD: f32 = 3.4;
+const ONE_DIP: f32 = 2.0;
+/// How far off the axis a beat tips the bar fully.
+const SIDE: f32 = 24.0;
+/// The stem's spring, its units of dip on a kick, less on beat one, and how long it is followed.
+const STEM_SPRING: (f32, f32) = (8.0, 0.5);
+const KICK_DIP: f32 = 1.9;
+const KICK_DIP_ONE: f32 = 1.3;
+/// The share of an amount that the softest hit still has.
+const SOFT: f32 = 0.4;
+
+/// A known one lights the whole bar this long, and it takes this long back to its colour.
+const FLASH_SECS: f32 = 0.12;
+const FLASH_BACK_SECS: f32 = 0.25;
+
+/// How much wider and flatter the landing presses the hand at middle strength, and how long: on
+/// beat one and on the others.
+const SQUASH_ONE: f32 = 0.30;
+const SQUASH: f32 = 0.15;
+const LAND_ONE_SECS: f32 = 0.12;
+const LAND_SECS: f32 = 0.08;
+/// The landing's extra light: brightness of a soft and more of a hard beat, and how long.
+const LIGHT: f32 = 5.0;
+const LIGHT_HARD: f32 = 10.0;
+const LIGHT_SECS: f32 = 0.12;
+/// How much longer the hand is at its fastest flight, and the speed (units a beat) that counts as it.
+const STRETCH: f32 = 0.35;
+const STRETCH_AT: f32 = 170.0;
+/// How much the waiting hand swells with the loudness.
+const BREATH: f32 = 0.12;
+const BREATH_TAU: f32 = 0.1;
+
+/// The marks' radius by strength, the least for a one, the gap between two, the least
+/// where they stand close, and how long they grow.
+const MARK: f32 = 2.5;
+const MARK_HARD: f32 = 1.5;
+const MARK_ONE: f32 = 3.5;
+const MARK_GAP: f32 = 3.0;
+const MARK_LEAST: f32 = 1.0;
+const MARK_SECS: f32 = 0.1;
+/// Two landings closer than this are on the same spot.
+const SAME_SPOT: f32 = 1.0;
+/// More beats than this in a bar leave no further mark.
+const MARKS: usize = 16;
+
+/// An onset is another one if it is at least this many seconds younger than the last would be.
+const SAME_ONSET: f32 = 0.001;
+
+/// How the ribbon tapers, and the largest step from one of its discs to the next, in pixels: of the
+/// place and of the radius.
+const TAPER: f32 = 0.6;
+const DISC_EVERY: f32 = 2.0;
+const RADIUS_EVERY: f32 = 0.5;
+/// The corners of the pressed hand.
+const CORNERS: usize = 48;
+
+/// What the figure shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pose {
+    /// It conducts, or waits for a beat.
+    Live,
+    /// The logo's pose in the track's colours.
+    Rest,
+    /// The logo in the brand's colours.
+    Logo,
+}
+
+/// Where the figure stands on the screen, in pixels: its axis, its plane and one unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Field {
+    pub x: f32,
+    pub plane: f32,
+    pub unit: f32,
+}
+
+impl Field {
+    fn at(&self, (x, y): Point) -> (f32, f32) {
+        (
+            self.x + (x - AXIS) * self.unit,
+            self.plane + (y - PLANE) * self.unit,
+        )
+    }
+}
+
+/// The beat the hand landed on last.
+#[derive(Debug, Clone, Copy)]
+struct Hit {
+    age: f32,
+    /// Its strength, and the amounts' share (beat reaction and loudness gate) at that moment.
+    strength: f32,
+    share: f32,
+    /// How far off the axis, -1 to 1.
+    side: f32,
+    /// Beat one of the bar, and whether it is known to be.
+    one: bool,
+    known: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Kick {
+    age: f32,
+    /// Units of dip at its start.
+    dip: f32,
+}
+
+/// A beat of the known bar, where the hand landed.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    x: f32,
+    radius: f32,
+    /// Seconds since it began to grow; below 0 while it waits.
+    age: f32,
+}
+
+pub struct Figure {
+    hand: Hand,
+    pose: Pose,
+    /// How far it is in the rest pose, 0 to 1.
+    rest: f32,
+    hit: Option<Hit>,
+    kick: Option<Kick>,
+    /// Seconds since the last low onset.
+    heard: f32,
+    marks: Vec<Mark>,
+    /// The bar began with a flagged one: its beats leave marks.
+    earning: bool,
+    energy: f32,
+    breath: f32,
+    last: Option<Instant>,
+}
+
+/// A spring of `(hertz, damping ratio)` let go at 1, `age` seconds later.
+fn spring((hz, damping): (f32, f32), age: f32) -> f32 {
+    let turn = std::f32::consts::TAU * hz * age;
+    (-damping * turn).exp() * ((1.0 - damping * damping).sqrt() * turn).cos()
+}
+
+/// The share of an amount at a hit of `strength`.
+fn hard(strength: f32) -> f32 {
+    SOFT + (1.0 - SOFT) * strength
+}
+
+impl Figure {
+    /// In the rest pose.
+    pub fn new() -> Self {
+        Self {
+            hand: Hand::new(),
+            pose: Pose::Rest,
+            rest: 1.0,
+            hit: None,
+            kick: None,
+            heard: f32::INFINITY,
+            marks: Vec::with_capacity(MARKS),
+            earning: false,
+            energy: 0.0,
+            breath: 0.0,
+            last: None,
+        }
+    }
+
+    /// On to `now`, the moment of `facts`; `place` is that of their newest beat. `gain` is the beat
+    /// reaction's share of every amount; at 0 the figure rests.
+    pub fn step(
+        &mut self,
+        now: Instant,
+        facts: &Facts,
+        place: Option<Place>,
+        gain: f32,
+        pose: Pose,
+    ) {
+        let since = self
+            .last
+            .map(|last| now.saturating_duration_since(last).as_secs_f32());
+        let dt = since.unwrap_or(0.0);
+        self.last = Some(now);
+        self.pose = if pose == Pose::Live && gain <= 0.0 {
+            Pose::Rest
+        } else {
+            pose
+        };
+        let live = self.pose == Pose::Live;
+        let way = if live { -dt } else { dt };
+        self.rest = (self.rest + way / REST_SECS).clamp(0.0, 1.0);
+        self.energy = facts.energy;
+        for age in [
+            self.hit.as_mut().map(|hit| &mut hit.age),
+            self.kick.as_mut().map(|kick| &mut kick.age),
+            Some(&mut self.heard),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *age += dt;
+        }
+        for mark in &mut self.marks {
+            mark.age += dt;
+        }
+
+        let landing = self.hand.step(dt, facts, place, live);
+        let share = if facts.gate { gain } else { 0.0 };
+        if let Some(landing) = landing {
+            self.land(landing, facts, place, share);
+        } else if !self.hand.conducting() {
+            self.marks.clear();
+            self.earning = false;
+        }
+        if let Some(low) = facts.onsets[Band::Low as usize] {
+            // Younger than the last one can be by now: another one.
+            let fresh = low.age + SAME_ONSET < self.heard;
+            self.heard = low.age;
+            if live && fresh {
+                let one = self.hand.conducting() && self.hit.is_some_and(|hit| hit.one);
+                let dip = if one { KICK_DIP_ONE } else { KICK_DIP };
+                self.kick = Some(Kick {
+                    age: low.age,
+                    dip: SPRINGS * share * dip * hard(low.strength),
+                });
+            }
+        }
+        let breath = if self.hand.conducting() {
+            0.0
+        } else {
+            BREATH * facts.loudness
+        };
+        self.breath += (breath - self.breath) * (1.0 - (-dt / BREATH_TAU).exp());
+    }
+
+    /// The hand has met the plane.
+    fn land(&mut self, landing: Landing, facts: &Facts, place: Option<Place>, share: f32) {
+        let Some(beat) = facts.beats[0] else {
+            return;
+        };
+        let one = place.is_none_or(|place| place.beat == 1);
+        self.hit = Some(Hit {
+            age: landing.age,
+            strength: beat.strength,
+            share,
+            side: ((landing.x - AXIS) / SIDE).clamp(-1.0, 1.0),
+            one,
+            known: beat.downbeat,
+        });
+        // The marks count a bar that a flagged one began, up to where the next one is expected.
+        if beat.downbeat || one || !place.is_some_and(|place| place.known) {
+            self.marks.clear();
+            self.earning = beat.downbeat;
+        }
+        if !self.earning {
+            return;
+        }
+        let full = MARK + MARK_HARD * beat.strength;
+        let full = if beat.downbeat {
+            full.max(MARK_ONE)
+        } else {
+            full
+        };
+        let gap = place.map_or(f32::INFINITY, |place| neighbour(place.beat, place.w));
+        let radius = full.min(((gap - MARK_GAP) / 2.0).max(MARK_LEAST));
+        let same = |mark: &&mut Mark| (mark.x - landing.x).abs() < SAME_SPOT;
+        if let Some(mark) = self.marks.iter_mut().find(same) {
+            mark.radius = mark.radius.max(radius);
+        } else if self.marks.len() < MARKS {
+            // The one's mark waits until its flash is over.
+            let wait = if beat.downbeat {
+                FLASH_SECS + FLASH_BACK_SECS
+            } else {
+                0.0
+            };
+            self.marks.push(Mark {
+                x: landing.x,
+                radius,
+                age: landing.age - wait,
+            });
+        }
+    }
+
+    /// The bar's tilt in degrees (the right end down) and how far bar and stem's end are pressed
+    /// down.
+    fn tee(&self) -> (f32, f32) {
+        let mut tilt = REST_TILT * smooth(self.rest);
+        let mut dip = 0.0;
+        if let Some(hit) = self.hit {
+            let amount = SPRINGS * hit.share * spring(BAR_SPRING, hit.age);
+            tilt += amount * (TILT + TILT_HARD * hit.strength) * hard(hit.strength) * hit.side;
+            if hit.one {
+                dip += amount * ONE_DIP * hit.strength;
+            }
+        }
+        if let Some(kick) = self.kick {
+            dip += kick.dip * spring(STEM_SPRING, kick.age);
+        }
+        (tilt, dip)
+    }
+
+    /// Puts the figure's shapes into `batch`, back to front.
+    pub fn draw(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+        let ink = |colour: Rgb| tint(colour, 1.0);
+        let (bar, stem) = match self.pose {
+            Pose::Logo => (NEON, CREAM),
+            _ => (self.bar_colour(scene), scene.t),
+        };
+        let (tilt, dip) = self.tee();
+        let (sin, cos) = tilt.to_radians().sin_cos();
+        let middle = CROSSING.1 + dip;
+        let stroke = STROKE * field.unit;
+        let on_bar = |x: f32| field.at((AXIS + x * cos, middle + x * sin));
+        let neck = field.at((AXIS, middle + STEM_IN));
+        batch.capsule(neck, field.at((AXIS, FOOT)), stroke, 0.0, ink(stem));
+        batch.capsule(on_bar(-BAR), on_bar(BAR), stroke, 0.0, ink(bar));
+        for mark in &self.marks {
+            let radius = mark.radius * smooth(mark.age / MARK_SECS) * field.unit;
+            batch.disc(on_bar(mark.x - AXIS), radius, 0.0, ink(scene.mark));
+        }
+        self.ribbon(batch, field, scene);
+        self.head(batch, field, scene);
+    }
+
+    fn bar_colour(&self, scene: &Scene) -> Rgb {
+        match self.hit.filter(|hit| hit.known) {
+            Some(hit) => {
+                let back = (hit.age - FLASH_SECS) / FLASH_BACK_SECS;
+                mix(scene.known, scene.t, back.clamp(0.0, 1.0))
+            }
+            None => scene.t,
+        }
+    }
+
+    /// The hand's radius in pixels where it neither flies nor lands.
+    fn radius(&self, field: Field) -> f32 {
+        RADIUS * self.hand.size() * (1.0 + self.breath) * field.unit
+    }
+
+    /// The way flown, as discs that shrink towards its end and lie close enough to be one shape.
+    fn ribbon(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+        let (span, root) = (self.hand.span(), self.radius(field));
+        let plain = scene.hand(self.energy);
+        let mut drawn: Option<((f32, f32), f32)> = None;
+        for sample in self.hand.trail().rev().filter(|s| s.age < span) {
+            let (x, y) = field.at(sample.at);
+            let radius = root * (1.0 - sample.age / span).powf(TAPER);
+            let colour = if sample.known { scene.known } else { plain };
+            let (from, before) = drawn.unwrap_or(((x, y), radius));
+            let way = (x - from.0).hypot(y - from.1);
+            if drawn.is_some() && way < DISC_EVERY && radius - before < RADIUS_EVERY {
+                continue;
+            }
+            let discs = (way / DISC_EVERY).ceil().max(1.0);
+            for i in 1..=discs as u32 {
+                let k = i as f32 / discs;
+                let at = (from.0 + (x - from.0) * k, from.1 + (y - from.1) * k);
+                batch.disc(at, before + (radius - before) * k, 0.0, tint(colour, 1.0));
+            }
+            drawn = Some(((x, y), radius));
+        }
+    }
+
+    /// The hand itself: pressed flat on the plane when it lands, stretched along its way in flight.
+    fn head(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+        let radius = self.radius(field);
+        let at = self.hand.at();
+        let plain = scene.hand(self.energy);
+        let falls = self.hand.trail().next().is_some_and(|s| s.known);
+        let hit = self.hit.filter(|_| self.hand.conducting());
+        let lit = hit.filter(|hit| hit.age < LIGHT_SECS);
+        let colour = match lit {
+            _ if falls => scene.known,
+            Some(hit) if hit.known => scene.known,
+            Some(hit) => scene.landed(plain, hit.share * (LIGHT + LIGHT_HARD * hit.strength)),
+            None => plain,
+        };
+        let ink = tint(colour, 1.0);
+        let Some(hit) = hit else {
+            batch.disc(field.at(at), radius, 0.0, ink);
+            return;
+        };
+        let (squash, secs) = if hit.one {
+            (SQUASH_ONE, LAND_ONE_SECS)
+        } else {
+            (SQUASH, LAND_SECS)
+        };
+        if hit.age < secs {
+            let flat = hit.share * squash * (0.5 + hit.strength) * (1.0 - hit.age / secs);
+            // Its lower edge stays where it is.
+            let (x, y) = field.at((at.0, at.1 + RADIUS * flat));
+            let corners: [(f32, f32); CORNERS] = std::array::from_fn(|i| {
+                let turn = i as f32 / CORNERS as f32 * std::f32::consts::TAU;
+                let (sin, cos) = turn.sin_cos();
+                (
+                    x + radius * (1.0 + flat) * cos,
+                    y + radius * (1.0 - flat) * sin,
+                )
+            });
+            batch.polygon(&corners, 0.0, ink);
+            return;
+        }
+        let ((dx, dy), speed) = self.hand.speed();
+        let long = 1.0 + STRETCH * (speed / STRETCH_AT).min(1.0);
+        let thin = radius / long.sqrt();
+        let half = radius * long - thin;
+        let (x, y) = field.at(at);
+        let end = |by: f32| (x + dx * by, y + dy * by);
+        batch.capsule(end(-half), end(half), thin, 0.0, ink);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bar::Bar;
+    use crate::batch::tests::{coverage, top};
+    use crate::music::{Beat, FPeak, Hit as Heard, Next, Source};
+    use crate::plane::colours::derive;
+    use crate::plane::hand::ICTUS;
+    use crate::react::BANDS;
+    use std::time::Duration;
+
+    const PERIOD: f32 = 0.6;
+    const FIELD: Field = Field {
+        x: 960.0,
+        plane: 600.0,
+        unit: 4.0,
+    };
+
+    /// A figure that hears steady beats from 2 s on, at 50 frames a second.
+    struct Play {
+        figure: Figure,
+        bar: Bar,
+        base: Instant,
+        frame: u32,
+        /// Which beats are flagged, and from which on.
+        ones: fn(usize) -> bool,
+        strength: f32,
+        gain: f32,
+        gate: bool,
+        pose: Pose,
+        /// Beats sound at all; a kick on each, or alone every beat's length.
+        beats: bool,
+        kicks: bool,
+    }
+
+    fn four(i: usize) -> bool {
+        i.is_multiple_of(4)
+    }
+
+    impl Play {
+        fn new(ones: fn(usize) -> bool) -> Self {
+            Self {
+                figure: Figure::new(),
+                bar: Bar::new(),
+                base: Instant::now(),
+                frame: 0,
+                ones,
+                strength: 0.5,
+                gain: 1.0,
+                gate: true,
+                pose: Pose::Live,
+                beats: true,
+                kicks: false,
+            }
+        }
+
+        fn t(&self) -> f32 {
+            self.frame as f32 * 0.02
+        }
+
+        fn step(&mut self) {
+            self.frame += 1;
+            let since = self.t() - 2.0;
+            let sounded = if since < -1e-4 {
+                0
+            } else {
+                ((since + 1e-4) / PERIOD) as usize + 1
+            };
+            let age = |i: usize| (since - i as f32 * PERIOD).max(0.0);
+            let last = sounded.checked_sub(1);
+            let heard = Heard {
+                age: last.map_or(0.0, age),
+                strength: 1.0,
+            };
+            let facts = Facts {
+                source: Source::Server,
+                confidence: 1.0,
+                downbeats: true,
+                beats: [1, 2, 3].map(|back| {
+                    let i = sounded.checked_sub(back).filter(|_| self.beats)?;
+                    Some(Beat {
+                        id: i as u64,
+                        age: age(i),
+                        strength: self.strength,
+                        downbeat: (self.ones)(i),
+                    })
+                }),
+                next: self.beats.then(|| Next {
+                    ahead: sounded as f32 * PERIOD - since,
+                    strength: self.strength,
+                    downbeat: (self.ones)(sounded),
+                }),
+                onsets: [last.filter(|_| self.kicks).map(|_| heard), None, None],
+                levels: [0.0; BANDS],
+                f_peak: FPeak {
+                    hz: 0.0,
+                    amplitude: 0.0,
+                },
+                loudness: 0.0,
+                gate: self.gate,
+                energy: 0.5,
+            };
+            let place = self.bar.step(&facts);
+            let now = self.base + Duration::from_millis(u64::from(self.frame) * 20);
+            self.figure.step(now, &facts, place, self.gain, self.pose);
+        }
+
+        /// To `after` seconds after beat `i`.
+        fn to(&mut self, i: usize, after: f32) -> &mut Self {
+            while self.t() + 0.01 < 2.0 + i as f32 * PERIOD + after {
+                self.step();
+            }
+            self
+        }
+
+        fn drawn(&self) -> Batch {
+            drawn(&self.figure)
+        }
+
+        fn marks(&self) -> Vec<f32> {
+            let grown = self.figure.marks.iter().filter(|m| m.age > 0.0);
+            grown.map(|m| m.x).collect()
+        }
+
+        /// The largest tilt and dip over the beat that has just landed.
+        fn most(&mut self) -> (f32, f32) {
+            let mut most = (0.0_f32, 0.0_f32);
+            for _ in 0..20 {
+                let (tilt, dip) = self.figure.tee();
+                if tilt.abs() > most.0.abs() {
+                    most.0 = tilt;
+                }
+                most.1 = most.1.max(dip.abs());
+                self.step();
+            }
+            most
+        }
+    }
+
+    fn scene() -> Scene {
+        derive(None)
+    }
+
+    fn drawn(figure: &Figure) -> Batch {
+        let mut batch = Batch::default();
+        figure.draw(&mut batch, FIELD, &scene());
+        batch
+    }
+
+    fn has(batch: &Batch, colour: Rgb) -> bool {
+        batch.vertices().iter().any(|v| v.old == solid(colour))
+    }
+
+    fn solid([r, g, b]: Rgb) -> [u8; 4] {
+        [r, g, b, 255]
+    }
+
+    /// The colour on top at a point in the figure's units.
+    fn on_top(batch: &Batch, at: Point) -> Option<[u8; 4]> {
+        top(batch, FIELD.at(at))
+    }
+
+    fn settled(pose: Pose) -> Figure {
+        let mut play = Play::new(four);
+        (play.pose, play.beats) = (pose, false);
+        (0..100).for_each(|_| play.step());
+        play.figure
+    }
+
+    #[test]
+    fn the_logo_is_a_tilted_t_in_the_brand_s_two_colours() {
+        let batch = drawn(&settled(Pose::Logo));
+        let colours = [solid(NEON), solid(CREAM)];
+        assert!(batch.vertices().iter().all(|v| colours.contains(&v.old)));
+        assert_eq!(on_top(&batch, CROSSING), Some(solid(NEON)), "no hand on it");
+        assert_eq!(on_top(&batch, (AXIS, 80.0)), Some(solid(CREAM)));
+        let lift = BAR * REST_TILT.to_radians().sin();
+        for (side, sign) in [(BAR, 1.0), (-BAR, -1.0)] {
+            let end = (AXIS + side, CROSSING.1 + sign * lift);
+            assert_eq!(on_top(&batch, end), Some(solid(NEON)));
+            assert_eq!(on_top(&batch, (end.0, end.1 - sign * 2.2 * lift)), None);
+        }
+    }
+
+    #[test]
+    fn the_rest_pose_is_the_logo_in_the_track_s_colours() {
+        let (logo, rest) = (settled(Pose::Logo), settled(Pose::Rest));
+        let (a, b) = (drawn(&logo), drawn(&rest));
+        let places = |batch: &Batch| -> Vec<_> { batch.vertices().iter().map(|v| v.pos).collect() };
+        assert!(!places(&a).is_empty());
+        assert_eq!(places(&a), places(&b));
+        assert!(b.vertices().iter().all(|v| v.old == solid(scene().t)));
+    }
+
+    #[test]
+    fn nothing_of_the_stem_shows_above_the_bar() {
+        for tilt in [0.0, 8.0, -8.0] {
+            let mut figure = settled(Pose::Logo);
+            figure.rest = 0.0;
+            figure.hit = Some(Hit {
+                age: 0.0,
+                strength: 0.0,
+                share: tilt / (TILT * SOFT * SPRINGS),
+                side: 1.0,
+                one: false,
+                known: false,
+            });
+            assert!((figure.tee().0 - tilt).abs() < 1e-3);
+            let batch = drawn(&figure);
+            for x in -90..=90 {
+                let x = AXIS + x as f32 * 0.1;
+                let first = (0..600)
+                    .map(|y| y as f32 * 0.1)
+                    .find_map(|y| on_top(&batch, (x, y)));
+                assert_eq!(first, Some(solid(NEON)), "{tilt} at {x}");
+                // Nor is there a gap between the two.
+                if (x - AXIS).abs() < STROKE - 0.3 {
+                    let down = CROSSING.1 + (x - AXIS) * tilt.to_radians().tan();
+                    let solid = (0..100)
+                        .all(|y| coverage(&batch, FIELD.at((x, down + y as f32 * 0.1))) > 0.5);
+                    assert!(solid, "{tilt} at {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_flash_and_no_marks_without_a_known_one() {
+        let mut play = Play::new(|_| false);
+        while play.figure.hit.is_none() || play.t() < 2.0 + 16.0 * PERIOD {
+            play.step();
+            let batch = play.drawn();
+            assert!(has(&batch, scene().t));
+            assert!(!has(&batch, scene().known) && !has(&batch, scene().mark));
+        }
+    }
+
+    #[test]
+    fn a_known_one_flashes_and_the_bar_fills() {
+        let mut play = Play::new(four);
+        // The third bar: its fall is known, then the whole bar is lit and empty.
+        play.to(12, -0.1);
+        assert_eq!(play.marks().len(), 4, "the bar before is full");
+        let hand = play.figure.hand.at();
+        assert_eq!(on_top(&play.drawn(), hand), Some(solid(scene().known)));
+        play.to(12, 0.06);
+        let batch = play.drawn();
+        assert!(!has(&batch, scene().mark));
+        for x in [-BAR, 0.0, BAR] {
+            let seen = on_top(&batch, (AXIS + x, CROSSING.1 + play.figure.tee().1));
+            assert_eq!(seen, Some(solid(scene().known)));
+        }
+        for (i, marks) in [1, 2, 3, 4].into_iter().enumerate() {
+            play.to(12 + i, 0.5);
+            assert_eq!(play.marks().len(), marks);
+            let batch = play.drawn();
+            // Beat four falls into the next one by then.
+            assert_eq!(has(&batch, scene().known), i == 3);
+            let last = play.marks()[marks - 1];
+            let (tilt, dip) = play.figure.tee();
+            let y = CROSSING.1 + dip + (last - AXIS) * tilt.to_radians().sin();
+            assert_eq!(on_top(&batch, (last, y)), Some(solid(scene().mark)));
+        }
+    }
+
+    #[test]
+    fn a_one_nobody_expected_flashes_and_begins_the_marks() {
+        // Bars of four, then one after two beats.
+        let mut play = Play::new(|i| i < 13 && four(i) || i == 14);
+        play.to(14, 0.04);
+        assert!(has(&play.drawn(), scene().known));
+        assert_eq!(play.marks().len(), 0);
+        play.to(14, 0.5);
+        assert_eq!(play.marks().len(), 1);
+    }
+
+    #[test]
+    fn an_expected_one_without_a_flag_clears_the_marks() {
+        let mut play = Play::new(four);
+        play.to(12, 0.5);
+        // As if the bar's count ended here without the flag.
+        let place = Place {
+            beat: 1,
+            count: 4,
+            metre: Some(4),
+            w: 1.0,
+            known: true,
+            last: false,
+        };
+        assert_eq!(play.marks().len(), 1);
+        let mut facts = music(false);
+        play.figure
+            .land(Landing { x: AXIS, age: 0.0 }, &facts, Some(place), 1.0);
+        assert!(play.figure.marks.is_empty());
+        assert!(!has(&play.drawn(), scene().mark));
+        facts = music(false);
+        let next = Place { beat: 2, ..place };
+        play.figure
+            .land(Landing { x: 32.0, age: 0.0 }, &facts, Some(next), 1.0);
+        assert!(play.figure.marks.is_empty(), "until the next flagged one");
+    }
+
+    fn music(downbeat: bool) -> Facts {
+        Facts {
+            source: Source::Server,
+            confidence: 1.0,
+            downbeats: true,
+            beats: [
+                Some(Beat {
+                    id: 99,
+                    age: 0.0,
+                    strength: 1.0,
+                    downbeat,
+                }),
+                None,
+                None,
+            ],
+            next: None,
+            onsets: [None; 3],
+            levels: [0.0; BANDS],
+            f_peak: FPeak {
+                hz: 0.0,
+                amplitude: 0.0,
+            },
+            loudness: 0.0,
+            gate: true,
+            energy: 0.5,
+        }
+    }
+
+    #[test]
+    fn the_bar_tips_to_the_side_of_the_beat_and_dips_on_the_one() {
+        let mut play = Play::new(four);
+        let one = play.to(16, 0.0).most();
+        assert_eq!(one.0, 0.0);
+        assert!(one.1 > 0.5 * ONE_DIP * 0.5, "{one:?}");
+        let left = play.to(17, 0.0).most();
+        let right = play.to(18, 0.0).most();
+        assert!(left.0 < -1.0 && right.0 > 1.0, "{left:?} {right:?}");
+        assert_eq!((left.1, right.1), (0.0, 0.0));
+        assert!(play.figure.tee().0.abs() < 0.2, "settled after 400 ms");
+    }
+
+    #[test]
+    fn subtle_is_half_and_quiet_music_moves_nothing() {
+        let most = |gain: f32, gate: bool, strength: f32| {
+            let mut play = Play::new(four);
+            (play.gain, play.gate, play.strength) = (gain, gate, strength);
+            play.kicks = true;
+            let tilt = play.to(18, 0.0).most();
+            (tilt.0, tilt.1)
+        };
+        let lively = most(1.0, true, 0.5);
+        let subtle = most(0.5, true, 0.5);
+        assert!(
+            (subtle.0 * 2.0 - lively.0).abs() < 1e-3,
+            "{subtle:?} {lively:?}"
+        );
+        assert!((subtle.1 * 2.0 - lively.1).abs() < 1e-3);
+        assert!(lively.1 > 1.0, "the kick: {lively:?}");
+        assert_eq!(most(1.0, false, 0.5), (0.0, 0.0));
+        assert!(
+            most(1.0, true, 1.0).0 > lively.0,
+            "a hard beat tips it more"
+        );
+    }
+
+    #[test]
+    fn off_is_the_rest_pose() {
+        let mut play = Play::new(four);
+        (play.gain, play.kicks) = (0.0, true);
+        play.to(12, 0.06);
+        let rest = settled(Pose::Rest);
+        assert_eq!(play.drawn().vertices(), drawn(&rest).vertices());
+        // Switched on, it conducts again.
+        play.gain = 1.0;
+        play.to(20, 0.3);
+        assert!(play.figure.hand.conducting());
+        assert_eq!(play.figure.rest, 0.0);
+    }
+
+    #[test]
+    fn the_stem_answers_kicks_before_the_lock() {
+        let mut play = Play::new(|_| false);
+        (play.beats, play.kicks) = (false, true);
+        let most = play.to(4, 0.0).most();
+        assert_eq!(most.0, 0.0, "only the stem");
+        assert!(most.1 > 0.8 * KICK_DIP, "{most:?}");
+        assert!(!play.figure.hand.conducting());
+    }
+
+    #[test]
+    fn the_landed_hand_is_pressed_flat_on_the_plane() {
+        let mut play = Play::new(four);
+        play.to(16, 0.0);
+        assert!(play.figure.hit.is_some_and(|hit| hit.age < 0.011));
+        play.figure.hit = play.figure.hit.map(|hit| Hit { age: 0.0, ..hit });
+        let at = play.figure.hand.at();
+        let batch = play.drawn();
+        let seen = |x: f32, y: f32| on_top(&batch, (at.0 + x, at.1 + y));
+        let (wide, flat) = (RADIUS * 1.3, RADIUS * 0.7);
+        let middle = RADIUS - flat;
+        let known = Some(solid(scene().known));
+        assert_eq!(seen(wide - 0.3, middle), known);
+        assert_ne!(seen(wide + 0.3, middle), known);
+        assert!((at.1 - ICTUS).abs() < 3.0);
+    }
+
+    #[test]
+    fn the_flying_head_is_no_wider_than_the_ribbon_s_root() {
+        let mut play = Play::new(four);
+        play.to(16, -0.04);
+        let ((dx, dy), speed) = play.figure.hand.speed();
+        assert!(speed > 100.0);
+        let mut head = Batch::default();
+        play.figure.head(&mut head, FIELD, &scene());
+        let at = play.figure.hand.at();
+        let covers = |along: f32, across: f32| {
+            let p = (
+                at.0 + dx * along - dy * across,
+                at.1 + dy * along + dx * across,
+            );
+            coverage(&head, FIELD.at(p)) > 0.5
+        };
+        assert!(covers(RADIUS + 0.8, 0.0), "longer than at rest");
+        assert!(!covers(0.0, RADIUS), "and thinner");
+    }
+
+    #[test]
+    fn the_ribbon_tapers_without_gaps() {
+        let mut play = Play::new(four);
+        play.to(17, 0.25);
+        let batch = play.drawn();
+        let span = play.figure.hand.span();
+        let trail: Vec<_> = play.figure.hand.trail().collect();
+        for s in trail.iter().filter(|s| s.age < 0.9 * span) {
+            assert!(coverage(&batch, FIELD.at(s.at)) > 0.9, "{s:?}");
+        }
+        let mut ribbon = Batch::default();
+        play.figure.ribbon(&mut ribbon, FIELD, &scene());
+        let radii: Vec<f32> = ribbon.vertices().iter().map(|v| v.shape[0]).collect();
+        assert!(
+            radii.windows(2).all(|r| r[0] <= r[1] + 1e-3),
+            "towards the hand"
+        );
+        assert!(radii[0] < 0.2 * RADIUS * FIELD.unit);
+        assert!(
+            ribbon.vertices().len() < 6 * 500,
+            "{}",
+            ribbon.vertices().len()
+        );
+    }
+
+    #[test]
+    fn marks_keep_apart() {
+        let mut play = Play::new(four);
+        play.strength = 1.0;
+        for i in [7, 19] {
+            play.to(i, 0.3);
+            let marks = &play.figure.marks;
+            assert_eq!(marks.len(), 4);
+            for (n, a) in marks.iter().enumerate() {
+                for b in &marks[n + 1..] {
+                    let gap = (a.x - b.x).abs() - a.radius - b.radius;
+                    assert!(gap > 2.0, "{a:?} {b:?}");
+                }
+            }
+        }
+        assert!(play.figure.marks[0].radius >= MARK_ONE);
+    }
+
+    #[test]
+    fn more_beats_on_one_spot_are_one_mark() {
+        // A bar of seven: the last ones stay at the pattern's last place.
+        let mut play = Play::new(|i| i == 0 || i == 4 || i == 8 || i == 15);
+        play.to(14, 0.3);
+        assert_eq!(play.marks().len(), 4);
+    }
+
+    #[test]
+    fn it_needs_no_new_memory_after_the_first_bars() {
+        let mut play = Play::new(four);
+        play.to(9, 0.0);
+        let room = play.figure.marks.capacity();
+        play.to(30, 0.3);
+        assert_eq!(play.marks().len(), 3);
+        assert_eq!(play.figure.marks.capacity(), room);
+    }
+}

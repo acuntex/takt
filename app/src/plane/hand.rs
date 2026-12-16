@@ -148,6 +148,13 @@ fn slot(beat: u32) -> f32 {
     FOUR[(beat.max(1) as usize - 1).min(FOUR.len() - 1)]
 }
 
+/// How far the nearest other landing of the pattern lies from that of beat `beat`.
+pub fn neighbour(beat: u32, w: f32) -> f32 {
+    let x = slot(beat);
+    let others = FOUR.iter().filter(|other| **other != x);
+    others.fold(f32::INFINITY, |least, other| least.min((other - x).abs())) * w
+}
+
 /// The speed the hand never passes, in units a second, at a beat of `period` seconds.
 fn limit(period: f32) -> f32 {
     (HURRY * FASTEST / period).max(HURRY_SECS)
@@ -429,7 +436,7 @@ impl Hand {
     }
 
     /// The way flown, newest first.
-    pub fn trail(&self) -> impl Iterator<Item = Sample> + '_ {
+    pub fn trail(&self) -> impl DoubleEndedIterator<Item = Sample> + '_ {
         self.way.iter().map(|&(when, at, known)| Sample {
             at,
             age: (self.clock - when) as f32,
