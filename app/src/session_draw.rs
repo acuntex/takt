@@ -11,7 +11,6 @@ use crate::draw::Renderer;
 use crate::frame_draw::{Art, Moment, Opening};
 use crate::pixels;
 use crate::scene::{Fixed, Scene, Stage};
-use crate::screen::Mode;
 use crate::session::{Player, Span};
 use crate::settings::Settings;
 use crate::still::Still;
@@ -45,7 +44,7 @@ pub fn shoot(
             continue;
         };
         let playing = Playing {
-            active: matches!(view.mode, Mode::Playing | Mode::Paused),
+            active: view.mode.has_track(),
             playing: view.playing,
             position_ms: view.position_ms,
             duration_ms: view.duration_ms,

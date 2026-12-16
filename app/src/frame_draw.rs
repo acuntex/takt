@@ -10,7 +10,7 @@ use crate::draw::{self, Renderer, Texture};
 use crate::figure_draw::{self, FigureArt};
 use crate::restart_draw::HintArt;
 use crate::scene::{self, Stage};
-use crate::screen::{self, Mode};
+use crate::screen;
 use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
@@ -383,11 +383,7 @@ fn draw_settings(
             pin: settings.shown_pin(),
             revealed: settings.revealed(),
             server: &view.server,
-            link: match view.mode {
-                Mode::Offline => settings_draw::Link::Unreachable,
-                Mode::Brand(screen::Empty::Connecting) => settings_draw::Link::Connecting,
-                _ => settings_draw::Link::Connected,
-            },
+            link: view.mode.link(),
             player: &view.player,
             draft: settings.draft(),
             saved: settings.saved_note(now),
@@ -434,7 +430,7 @@ fn draw_dock(
         &Show {
             amount,
             now,
-            active: matches!(view.mode, Mode::Playing | Mode::Paused),
+            active: view.mode.has_track(),
             focus: dock.focus(),
             pressed: dock.pressed(),
             pending: dock.pending(),
