@@ -180,6 +180,38 @@ fn hard(strength: f32) -> f32 {
     SOFT + (1.0 - SOFT) * strength
 }
 
+/// One disc of the ribbon, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Disc {
+    at: (f32, f32),
+    radius: f32,
+    colour: Rgb,
+}
+
+/// Puts `discs` close enough to be one shape: leaves out those that add nothing to the last one and
+/// fills the gaps between the others.
+fn strung(discs: impl Iterator<Item = Disc>, mut put: impl FnMut(Disc)) {
+    let mut last: Option<Disc> = None;
+    for disc in discs {
+        let from = last.unwrap_or(disc);
+        let (dx, dy) = (disc.at.0 - from.at.0, disc.at.1 - from.at.1);
+        let (way, grown) = (dx.hypot(dy), disc.radius - from.radius);
+        if last.is_some() && way < DISC_EVERY && grown < RADIUS_EVERY {
+            continue;
+        }
+        let steps = (way / DISC_EVERY).ceil().max(1.0);
+        for i in 1..=steps as u32 {
+            let k = i as f32 / steps;
+            put(Disc {
+                at: (from.at.0 + dx * k, from.at.1 + dy * k),
+                radius: from.radius + grown * k,
+                colour: disc.colour,
+            });
+        }
+        last = Some(disc);
+    }
+}
+
 impl Figure {
     /// In the rest pose.
     pub fn new() -> Self {
@@ -374,24 +406,15 @@ impl Figure {
     fn ribbon(&self, batch: &mut Batch, field: Field, scene: &Scene) {
         let (span, root) = (self.hand.span(), self.radius(field));
         let plain = scene.hand(self.energy);
-        let mut drawn: Option<((f32, f32), f32)> = None;
-        for sample in self.hand.trail().rev().filter(|s| s.age < span) {
-            let (x, y) = field.at(sample.at);
-            let radius = root * (1.0 - sample.age / span).powf(TAPER);
-            let colour = if sample.known { scene.known } else { plain };
-            let (from, before) = drawn.unwrap_or(((x, y), radius));
-            let way = (x - from.0).hypot(y - from.1);
-            if drawn.is_some() && way < DISC_EVERY && radius - before < RADIUS_EVERY {
-                continue;
-            }
-            let discs = (way / DISC_EVERY).ceil().max(1.0);
-            for i in 1..=discs as u32 {
-                let k = i as f32 / discs;
-                let at = (from.0 + (x - from.0) * k, from.1 + (y - from.1) * k);
-                batch.disc(at, before + (radius - before) * k, 0.0, tint(colour, 1.0));
-            }
-            drawn = Some(((x, y), radius));
-        }
+        let way = self.hand.trail().rev().filter(|s| s.age < span);
+        let discs = way.map(|sample| Disc {
+            at: field.at(sample.at),
+            radius: root * (1.0 - sample.age / span).powf(TAPER),
+            colour: if sample.known { scene.known } else { plain },
+        });
+        strung(discs, |disc| {
+            batch.disc(disc.at, disc.radius, 0.0, tint(disc.colour, 1.0));
+        });
     }
 
     /// The hand itself: pressed flat on the plane when it lands, stretched along its way in flight.
@@ -676,12 +699,13 @@ mod tests {
     #[test]
     fn no_flash_and_no_marks_without_a_known_one() {
         let mut play = Play::new(|_| false);
-        while play.figure.hit.is_none() || play.t() < 2.0 + 16.0 * PERIOD {
+        while play.t() < 2.0 + 16.0 * PERIOD {
             play.step();
             let batch = play.drawn();
             assert!(has(&batch, scene().t));
             assert!(!has(&batch, scene().known) && !has(&batch, scene().mark));
         }
+        assert!(play.figure.hit.is_some(), "beats have landed");
     }
 
     #[test]
@@ -923,6 +947,181 @@ mod tests {
         assert_eq!(on_top(&ribbon, fall.at), Some(solid(scene().known)));
         let plain = scene().hand(0.5);
         assert_eq!(on_top(&ribbon, trail[0].at), Some(solid(plain)));
+    }
+
+    /// The shapes of a batch, two triangles each: centre, axis times half its length, shape.
+    type Shape = ((f32, f32), (f32, f32), [f32; 3]);
+    fn shapes(batch: &Batch) -> Vec<Shape> {
+        let quads = batch.vertices().as_chunks::<6>().0;
+        quads
+            .iter()
+            .map(|quad| {
+                let [a, b, .., d] = quad;
+                let centre = ((a.pos[0] + d.pos[0]) / 2.0, (a.pos[1] + d.pos[1]) / 2.0);
+                let axis = (b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]);
+                let k = a.shape[0] / (b.local[0] - a.local[0]);
+                (centre, (axis.0 * k, axis.1 * k), a.shape)
+            })
+            .collect()
+    }
+
+    fn is(got: (f32, f32), wanted: (f32, f32)) -> bool {
+        (got.0 - wanted.0).hypot(got.1 - wanted.1) < 0.02
+    }
+
+    const A_HIT: Hit = Hit {
+        age: 0.0,
+        strength: 0.8,
+        share: 0.9,
+        side: 0.5,
+        touched: true,
+        one: false,
+        known: false,
+    };
+
+    #[test]
+    fn a_kick_swings_out() {
+        let mut figure = settled(Pose::Live);
+        figure.kick = Some(Kick {
+            age: 0.03,
+            dip: 2.0,
+        });
+        let (tilt, dip) = figure.tee();
+        assert_eq!(tilt, 0.0);
+        assert!((dip - 0.2463).abs() < 1e-3, "{dip}");
+    }
+
+    #[test]
+    fn the_flash_goes_back_to_the_t_s_colour() {
+        let mut figure = settled(Pose::Live);
+        for (age, back) in [(0.1, 0.0), (0.17, 0.2), (0.245, 0.5), (0.4, 1.0)] {
+            figure.hit = Some(Hit {
+                age,
+                known: true,
+                ..A_HIT
+            });
+            let wanted = mix(scene().known, scene().t, back);
+            assert_eq!(figure.bar_colour(&scene()), wanted, "{age}");
+        }
+    }
+
+    #[test]
+    fn the_t_and_its_marks_stand_where_the_springs_put_them() {
+        let mut figure = settled(Pose::Live);
+        figure.hit = Some(Hit { one: true, ..A_HIT });
+        figure.marks.push(Mark {
+            x: 74.0,
+            radius: 3.5,
+            age: 0.05,
+        });
+        // (4 + 3.4 x 0.8) x (0.4 + 0.6 x 0.8) x 0.9 x 0.5 and 0.9 x 2 x 0.8.
+        let (tilt, dip) = (2.6611_f32, 1.44);
+        let (sin, cos) = tilt.to_radians().sin_cos();
+        let got = shapes(&drawn(&figure));
+        let (_, foot, _) = got[0];
+        assert!(foot.0.abs() < 0.01, "the stem stands straight");
+        let (bar, axis, [half, stroke, _]) = got[1];
+        assert!(is(bar, FIELD.at((AXIS, 32.0 + dip))), "{bar:?}");
+        assert!((half - 37.0 * 4.0).abs() < 0.01 && stroke == 7.0 * 4.0);
+        assert!(is(axis, (half * cos, half * sin)), "{axis:?}");
+        // Half grown.
+        let (mark, _, [radius, ..]) = got[2];
+        let on_bar = (AXIS + 24.0 * cos, 32.0 + dip + 24.0 * sin);
+        assert!(is(mark, FIELD.at(on_bar)), "{mark:?}");
+        assert!((radius - 1.75 * 4.0).abs() < 0.01, "{radius}");
+    }
+
+    #[test]
+    fn the_ribbon_s_discs_are_strung_without_gaps_and_without_waste() {
+        let disc = |x: f32, y: f32, radius: f32| Disc {
+            at: (x, y),
+            radius,
+            colour: NEON,
+        };
+        let strung = |discs: &[Disc]| {
+            let mut put = Vec::new();
+            super::strung(discs.iter().copied(), |disc| put.push(disc));
+            put
+        };
+        let first = disc(10.0, 20.0, 4.0);
+        assert_eq!(strung(&[first]), [first]);
+        // Five pixels on and three larger: in three steps.
+        let got = strung(&[first, disc(13.0, 24.0, 7.0)]);
+        let wanted = [
+            first,
+            disc(11.0, 21.3333, 5.0),
+            disc(12.0, 22.6667, 6.0),
+            disc(13.0, 24.0, 7.0),
+        ];
+        assert_eq!(got.len(), 4);
+        for (a, b) in got.iter().zip(wanted) {
+            assert!(
+                is(a.at, b.at) && (a.radius - b.radius).abs() < 1e-3,
+                "{a:?}"
+            );
+        }
+        // Near and hardly larger: left out, and the next is measured from the last one put.
+        let (near, next) = (disc(11.5, 20.0, 4.1), disc(12.0, 20.0, 4.2));
+        assert_eq!(strung(&[first, near]), [first]);
+        assert_eq!(strung(&[first, near, next]), [first, next]);
+        // On the spot, but larger by the whole step.
+        let (none, grown) = (disc(0.0, 0.0, 0.0), disc(0.0, 0.0, RADIUS_EVERY));
+        assert_eq!(strung(&[none, grown]), [none, grown]);
+    }
+
+    #[test]
+    fn the_pressed_hand_has_its_exact_shape() {
+        let mut play = Play::new(|_| false);
+        play.to(6, 0.3);
+        play.figure.hit = Some(Hit { age: 0.02, ..A_HIT });
+        let mut head = Batch::default();
+        play.figure.head(&mut head, FIELD, &scene());
+        // 0.15 x 0.9 x 1.3 x (1 - 0.02 / 0.08).
+        let flat = 0.131_625;
+        let (x, y) = FIELD.at(play.figure.hand.at());
+        let corners: [(f32, f32); CORNERS] = std::array::from_fn(|i| {
+            let (sin, cos) = (i as f32 / CORNERS as f32 * std::f32::consts::TAU).sin_cos();
+            (
+                x + 22.0 * (1.0 + flat) * cos,
+                y + 22.0 * flat + 22.0 * (1.0 - flat) * sin,
+            )
+        });
+        let mut wanted = Batch::default();
+        wanted.polygon(&corners, 0.0, tint(NEON, 1.0));
+        assert_eq!(head.vertices().len(), wanted.vertices().len());
+        for (a, b) in head.vertices().iter().zip(wanted.vertices()) {
+            assert!(
+                is((a.pos[0], a.pos[1]), (b.pos[0], b.pos[1])),
+                "{a:?} {b:?}"
+            );
+        }
+        // The light is out when its time is over, not a frame later.
+        let mut colour = |age: f32| {
+            play.figure.hit = Some(Hit { age, ..A_HIT });
+            let mut head = Batch::default();
+            play.figure.head(&mut head, FIELD, &scene());
+            head.vertices()[0].old
+        };
+        let plain = solid(scene().hand(0.5));
+        assert_ne!(colour(LIGHT_SECS - 0.001), plain);
+        assert_eq!(colour(LIGHT_SECS), plain);
+    }
+
+    #[test]
+    fn the_flying_hand_is_stretched_along_its_way() {
+        let mut play = Play::new(four);
+        // On the way down into the second beat, aslant and not at its fastest.
+        play.to(17, -0.1);
+        let ((dx, dy), speed) = play.figure.hand.speed();
+        assert!(dx < -0.2 && dy > 0.2 && speed > 30.0 && speed < 150.0);
+        let mut head = Batch::default();
+        play.figure.head(&mut head, FIELD, &scene());
+        let long = 1.0 + 0.35 * speed / 170.0;
+        let (centre, axis, [half, thin, _]) = shapes(&head)[0];
+        assert!(is(centre, FIELD.at(play.figure.hand.at())), "{centre:?}");
+        assert!((half - 22.0 * long).abs() < 0.01, "{half}");
+        assert!((thin - 22.0 / long.sqrt()).abs() < 0.01, "{thin}");
+        assert!(is(axis, (half * dx, half * dy)), "{axis:?}");
     }
 
     #[test]

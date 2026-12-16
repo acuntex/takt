@@ -124,4 +124,7 @@ exclude_re = [
   '^src/music\.rs:\d+:21: replace \+ with - in Music::pulse_beat',
   '^src/music\.rs:\d+:18: replace \+= with (-=|\*=) in Music::pulse_beat',
   '^src/music\.rs:\d+:56: replace / with \* in Music::half_period',
+  # `sample.age < span` in `Figure::ribbon` against `<=`: a sample exactly as old as the ribbon is long
+  # has the radius 0, which draws nothing.
+  '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::ribbon',
 ]

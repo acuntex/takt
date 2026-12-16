@@ -804,6 +804,11 @@ mod tests {
         let mut play = Play::new(beats);
         play.until(6.0, 0.02);
         assert!(matches!(play.hand.state, State::Circle { .. }));
+        while matches!(play.hand.state, State::Circle { .. }) {
+            play.step(0.02, true);
+        }
+        let ahead = (8.0 - play.t) / 0.5;
+        assert!((0.5..=0.541).contains(&ahead), "it waits: {ahead}");
         let met = play.until(9.0, 0.02);
         assert!(near(met[0], 8.0, 1e-4), "{met:?}");
     }
