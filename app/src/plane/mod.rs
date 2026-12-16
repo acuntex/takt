@@ -2,6 +2,7 @@
 
 pub mod change;
 pub mod colours;
+pub mod controls;
 pub mod cover;
 pub mod cutout;
 pub mod dim;
