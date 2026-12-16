@@ -6,3 +6,4 @@ pub mod figure;
 pub mod floor;
 pub mod hand;
 pub mod layout;
+pub mod title;

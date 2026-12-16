@@ -1,0 +1,136 @@
+#![allow(dead_code)] // until the stage draws it (this branch, task 6)
+//! The title: Anton in upper case, in a column right of the figure, its last baseline on the
+//! plane. It takes the largest size at which it fits in three lines; at the smallest the rest is
+//! cut with an ellipsis.
+
+use super::layout::Layout;
+use crate::wrap;
+
+/// The sizes tried, largest first.
+pub const SIZES: [i32; 7] = [140, 132, 120, 108, 96, 84, 72];
+/// The column: its width and its left edge at rest.
+pub const COLUMN: i32 = 560;
+pub const X: f32 = 1264.0;
+/// At most this many lines.
+pub const LINES: usize = 3;
+/// Anton's cap height per size (H spans 317 to 1177 at 1000 px), and the gap between two lines
+/// per size: one line's pitch is both.
+pub const CAP_HEIGHT: f32 = 0.860;
+pub const LEADING: f32 = 0.17;
+
+/// The size and the lines of a title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fitted {
+    pub size: i32,
+    pub lines: Vec<String>,
+}
+
+/// `title` in upper case, fitted to the column; `width` measures a string at a size.
+pub fn fit(title: &str, width: &dyn Fn(i32, &str) -> i32) -> Fitted {
+    let text = title.to_uppercase();
+    let wrapped = |size: i32| wrap::wrap_lines(&text, COLUMN, &|s| width(size, s));
+    for &size in &SIZES[..SIZES.len() - 1] {
+        let lines = wrapped(size);
+        if lines.len() <= LINES {
+            return Fitted { size, lines };
+        }
+    }
+    let size = SIZES[SIZES.len() - 1];
+    let mut lines = wrapped(size);
+    if lines.len() > LINES {
+        let rest = lines.split_off(LINES - 1).join(" ");
+        lines.push(wrap::ellipsize(&rest, COLUMN, &|s| width(size, s)));
+    }
+    Fitted { size, lines }
+}
+
+/// From one baseline to the next.
+pub fn pitch(size: i32) -> f32 {
+    size as f32 * (CAP_HEIGHT + LEADING)
+}
+
+/// Each line's baseline, top first; the last lies on the plane.
+pub fn baselines(layout: Layout, fitted: &Fitted) -> impl Iterator<Item = f32> + '_ {
+    let n = fitted.lines.len();
+    let pitch = pitch(fitted.size);
+    (0..n).map(move |j| layout.plane() - (n - 1 - j) as f32 * pitch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fixed-width stand-in for a font: half the size per character.
+    fn width(size: i32, text: &str) -> i32 {
+        text.chars().count() as i32 * size / 2
+    }
+
+    #[test]
+    fn a_short_title_keeps_the_largest_size() {
+        let fitted = fit("Neon", &width);
+        assert_eq!(fitted.size, SIZES[0]);
+        assert_eq!(fitted.lines, ["NEON"]);
+    }
+
+    #[test]
+    fn every_line_fits_its_column_at_every_size() {
+        let words = "harbour lights over the quay at night ";
+        for n in 1..=300 {
+            let spaced: String = words.chars().cycle().take(n).collect();
+            let solid: String = "x".repeat(n);
+            for title in [spaced, solid] {
+                let fitted = fit(&title, &width);
+                assert!(SIZES.contains(&fitted.size));
+                assert!(
+                    (1..=LINES).contains(&fitted.lines.len()) || title.trim().is_empty(),
+                    "{title:?}: {:?}",
+                    fitted.lines
+                );
+                for line in &fitted.lines {
+                    assert!(
+                        width(fitted.size, line) <= COLUMN,
+                        "{line:?} at {}",
+                        fitted.size
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_that_fits_at_a_larger_size_is_not_shrunk() {
+        // Three lines at the largest size: it stays there.
+        let fitted = fit("aaaaaaa bbbbbbb ccccccc", &width);
+        assert_eq!((fitted.size, fitted.lines.len()), (SIZES[0], LINES));
+    }
+
+    #[test]
+    fn a_title_too_long_for_the_smallest_size_ends_with_an_ellipsis() {
+        let long = "word ".repeat(80);
+        let fitted = fit(&long, &width);
+        assert_eq!(fitted.size, *SIZES.last().unwrap());
+        assert_eq!(fitted.lines.len(), LINES);
+        assert!(fitted.lines[LINES - 1].ends_with('…'));
+        let solid = fit(&"x".repeat(300), &width);
+        assert!(solid.lines[LINES - 1].ends_with('…'));
+    }
+
+    #[test]
+    fn the_title_is_upper_case() {
+        assert_eq!(fit("Straße", &width).lines, ["STRASSE"]);
+    }
+
+    #[test]
+    fn the_last_baseline_lies_on_the_plane_and_lines_keep_their_pitch() {
+        let layout = Layout { dx: 0.0, dy: 9.0 };
+        let fitted = fit("aaaaaaa bbbbbbb ccccccc", &width);
+        let lines: Vec<f32> = baselines(layout, &fitted).collect();
+        assert_eq!(lines.len(), fitted.lines.len());
+        assert_eq!(*lines.last().unwrap(), layout.plane());
+        for pair in lines.windows(2) {
+            assert!((pair[1] - pair[0] - pitch(fitted.size)).abs() < 1e-3);
+        }
+        // The gap between lines is more than the letters' height: they never touch.
+        assert!(pitch(SIZES[0]) > CAP_HEIGHT * SIZES[0] as f32);
+    }
+}
