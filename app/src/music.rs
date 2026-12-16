@@ -9,6 +9,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::calib;
 use crate::onsets::{Confidence, MIN_STRENGTH};
 use crate::react::{BANDS, BEAT_LEAD_MS};
 use crate::tempo::Tempo;
@@ -102,6 +103,57 @@ const SERVER_GAP: f32 = 2.5;
 /// With none of its beats in sight, the server's are over this many intervals after the last.
 const SERVER_OVER: f32 = 0.75;
 
+/// A signal that has sent nothing for this long is silent.
+const SILENT: Duration = Duration::from_millis(300);
+/// A signal's frame counts as at most this many seconds long, and a step of the clock as this many.
+const FRAME_MAX: f32 = 0.2;
+const STEP_MAX: f32 = 0.1;
+/// The energy's time constants in seconds: it is there after three of them, 4 s up and 12 s down.
+const ENERGY_UP: f32 = 4.0 / 3.0;
+const ENERGY_DOWN: f32 = 4.0;
+
+/// The newest frame of a signal, and when it was heard.
+#[derive(Debug, Clone, Copy)]
+struct Signal<T> {
+    value: T,
+    at: Option<Instant>,
+}
+
+impl<T: Copy> Signal<T> {
+    fn new(rest: T) -> Self {
+        Self {
+            value: rest,
+            at: None,
+        }
+    }
+
+    /// The time since the frame before the one at `at`, in seconds; 0 for the first.
+    fn lasted(&self, at: Instant) -> f32 {
+        self.at.map_or(0.0, |last| secs(last, at).min(FRAME_MAX))
+    }
+
+    fn hear(&mut self, value: T, at: Instant) {
+        *self = Self {
+            value,
+            at: Some(at),
+        };
+    }
+
+    /// The value, unless it has gone silent.
+    fn fresh(&self, now: Instant) -> Option<T> {
+        self.at
+            .filter(|at| now.saturating_duration_since(*at) <= SILENT)
+            .map(|_| self.value)
+    }
+}
+
+/// What a stream's values are worth: learnt slowly and kept over tracks.
+#[derive(Default)]
+struct Calibration {
+    range: calib::Loudness,
+    bands: calib::Bands,
+}
+
 /// A beat still to come.
 #[derive(Debug, Clone, Copy)]
 struct Coming {
@@ -136,10 +188,20 @@ pub struct Music {
     /// The pulse's phase at the last step: a whole number passed since is a beat.
     walked: Option<f32>,
     regular: Confidence,
+    /// The last onset of each band: when and how strong.
+    onsets: [Option<(Instant, f32)>; 3],
+    /// As sent and in the stream's range.
+    loudness: Signal<(f32, f32)>,
+    levels: Signal<[f32; BANDS]>,
+    f_peak: Signal<FPeak>,
+    calibration: Calibration,
+    quiet: calib::Quiet,
+    energy: f32,
+    last: Instant,
 }
 
 impl Music {
-    pub fn new(_now: Instant) -> Self {
+    pub fn new(now: Instant) -> Self {
         Self {
             held: Vec::new(),
             beats: [None; 3],
@@ -150,6 +212,17 @@ impl Music {
             tempo: Tempo::new(),
             walked: None,
             regular: Confidence::new(),
+            onsets: [None; 3],
+            loudness: Signal::new((0.0, 0.0)),
+            levels: Signal::new([0.0; BANDS]),
+            f_peak: Signal::new(FPeak {
+                hz: 0.0,
+                amplitude: 0.0,
+            }),
+            calibration: Calibration::default(),
+            quiet: calib::Quiet::default(),
+            energy: 0.0,
+            last: now,
         }
     }
 
@@ -177,7 +250,20 @@ impl Music {
 
     /// The facts at `now`; `queue` is looked at for what is further ahead.
     pub fn step(&mut self, now: Instant, _playing: bool, queue: &Queue) -> Facts {
+        let dt = secs(self.last, now).min(STEP_MAX);
+        self.last = now;
         self.hear(now);
+        if self.loudness.at.is_some() {
+            let range = self.calibration.range.bounds();
+            self.quiet.step(self.loudness.value.0, range, dt);
+        }
+        let loudness = self.loudness.fresh(now).map_or(0.0, |(_, level)| level);
+        let tau = if loudness > self.energy {
+            ENERGY_UP
+        } else {
+            ENERGY_DOWN
+        };
+        self.energy += (loudness - self.energy) * (1.0 - (-dt / tau).exp());
         self.tempo.step(now, 0.0);
         let regular = self.regular.step(now);
         let (source, next) = loop {
@@ -215,15 +301,20 @@ impl Music {
                 strength: self.strength(beat.at, queue),
                 downbeat: beat.downbeat,
             }),
-            onsets: [None; 3],
-            levels: [0.0; BANDS],
-            f_peak: FPeak {
-                hz: 0.0,
+            onsets: self.onsets.map(|onset| {
+                onset.map(|(at, strength)| Hit {
+                    age: secs(at, now),
+                    strength,
+                })
+            }),
+            levels: self.levels.fresh(now).unwrap_or([0.0; BANDS]),
+            f_peak: self.f_peak.fresh(now).unwrap_or(FPeak {
                 amplitude: 0.0,
-            },
-            loudness: 0.0,
-            gate: true,
-            energy: 0.0,
+                ..self.f_peak.value
+            }),
+            loudness,
+            gate: !self.quiet.is_quiet(),
+            energy: self.energy,
         }
     }
 
@@ -232,8 +323,42 @@ impl Music {
         self.pending.sort_by_key(|frame| frame.at);
         let due = self.pending.partition_point(|frame| frame.at <= now);
         for frame in self.pending.drain(..due) {
-            if let Some(Struck::Onset(..)) = hit(&frame) {
+            if let Some(Struck::Onset(strength, band)) = hit(&frame) {
                 self.regular.note(frame.at);
+                self.onsets[band as usize] = Some((frame.at, strength));
+            }
+            match frame.data {
+                Data::Loudness(level) => {
+                    let raw = share(level);
+                    let dt = self.loudness.lasted(frame.at);
+                    let level = self.calibration.range.step(raw, dt);
+                    self.loudness.hear((raw, level), frame.at);
+                }
+                Data::Spectrum(bins) => {
+                    let raw = std::array::from_fn(|band| {
+                        bins.get(band * bins.len() / BANDS)
+                            .map_or(0.0, |bin| share(*bin))
+                    });
+                    let bands = &mut self.calibration.bands;
+                    bands.step(&raw, self.levels.lasted(frame.at));
+                    let levels = bands.apply(&raw).map(|level| level.min(1.0));
+                    self.levels.hear(levels, frame.at);
+                }
+                Data::FPeak { hz, amp } => {
+                    // Without a frequency the place of the last one stays.
+                    let f_peak = match hz {
+                        0 => FPeak {
+                            amplitude: 0.0,
+                            ..self.f_peak.value
+                        },
+                        _ => FPeak {
+                            hz: f32::from(hz),
+                            amplitude: share(amp),
+                        },
+                    };
+                    self.f_peak.hear(f_peak, frame.at);
+                }
+                _ => {}
             }
         }
     }
@@ -376,6 +501,11 @@ fn hit(frame: &Frame) -> Option<Struck> {
         }
         _ => None,
     }
+}
+
+/// A level of the wire, 0 to 1.
+fn share(level: u16) -> f32 {
+    f32::from(level) / 65_535.0
 }
 
 /// The seconds from `from` to `to`, 0 if `to` is earlier.
@@ -830,8 +960,13 @@ mod tests {
             rig.run_to(14_000);
             assert_eq!(rig.facts.source, Source::Server);
             assert_gaps(&rig, 250.0, 875.0, &format!("offset {offset}"));
-            let after = rig.gaps(3_400.0)[0].min(rig.gaps(3_450.0)[0]);
-            assert!(after >= 374.0, "offset {offset}: {after}");
+            let handed = rig
+                .heard
+                .windows(2)
+                .filter(|p| (p[0].source, p[1].source) == (Source::Server, Source::Pulse))
+                .map(|p| p[1].ms - p[0].ms);
+            assert!(handed.clone().count() == 1, "offset {offset}");
+            assert!(handed.min_by(f32::total_cmp) >= Some(374.0), "{offset}");
         }
     }
 
@@ -934,5 +1069,135 @@ mod tests {
         assert_eq!(beat.id, before + 1);
         assert!(near(beat.age, 0.1), "{beat:?}");
         assert!(near(facts.next.unwrap().ahead, 0.4));
+    }
+
+    /// Sends the same `frames` (their `in_ms` is 0) every 32 ms up to `ms`.
+    fn stream(rig: &mut Rig, frames: &str, ms: u64) -> Facts {
+        while rig.ms < ms {
+            rig.send(frames);
+            rig.run_to(rig.ms + 32);
+        }
+        rig.facts
+    }
+
+    fn loud(level: f32) -> String {
+        let level = (level * 65_535.0) as u16;
+        format!(r#"{{"loudness":[{{"in_ms":0,"level":{level}}}]}}"#)
+    }
+
+    #[test]
+    fn each_band_keeps_its_last_onset_and_its_age() {
+        let mut rig = Rig::new();
+        rig.send(
+            r#"{"onsets":[{"in_ms":400,"strength":0.9,"band":"low"},
+                {"in_ms":600,"strength":0.5,"band":"low"},
+                {"in_ms":700,"strength":0.7,"band":"high"},
+                {"in_ms":800,"strength":0.1,"band":"mid"}]}"#,
+        );
+        assert_eq!(rig.run_to(399).onsets, [None; 3]);
+        let low = rig.run_to(500).onsets[0].expect("a low one");
+        assert!(near(low.age, 0.1) && low.strength == 0.9, "{low:?}");
+        let [low, mid, high] = rig.run_to(1_000).onsets;
+        assert!(near(low.unwrap().age, 0.4) && low.unwrap().strength == 0.5);
+        assert_eq!(mid, None, "too weak");
+        assert!(near(high.unwrap().age, 0.3) && high.unwrap().strength == 0.7);
+    }
+
+    #[test]
+    fn the_levels_are_the_newest_spectrum_and_fall_when_it_stops() {
+        let mut rig = Rig::new();
+        let bins: Vec<String> = (0..BANDS).map(|b| (b * 3_000).to_string()).collect();
+        let frame = format!(
+            r#"{{"spectrum":[{{"in_ms":500,"bins":[{}]}}]}}"#,
+            bins.join(",")
+        );
+        rig.send(&frame);
+        assert_eq!(rig.run_to(499).levels, [0.0; BANDS], "not yet heard");
+        let levels = rig.run_to(501).levels;
+        for (band, level) in levels.iter().enumerate() {
+            let want = band as f32 * 3_000.0 / 65_535.0;
+            assert!((level - want).abs() < 0.001, "{band}: {level}");
+        }
+        assert_eq!(rig.run_to(800).levels, levels, "300 ms are no silence");
+        assert_eq!(rig.run_to(801).levels, [0.0; BANDS]);
+        // A server with half as many bins fills the bands in pairs, the top one never over 1.
+        rig.send(r#"{"spectrum":[{"in_ms":0,"bins":[0,65535,0,0,0,0,0,65535]}]}"#);
+        let levels = rig.run_to(820).levels;
+        assert!(levels[2] > 0.9 && levels[3] > 0.9 && levels[4] == 0.0);
+        assert!(levels[15] > 0.9 && levels.iter().all(|level| *level <= 1.0));
+        // No bins at all are silence.
+        rig.send(r#"{"spectrum":[{"in_ms":0,"bins":[]}]}"#);
+        assert_eq!(rig.run_to(840).levels, [0.0; BANDS]);
+    }
+
+    #[test]
+    fn a_server_that_is_too_loud_in_a_band_is_calibrated() {
+        let mut rig = Rig::new();
+        let frame = r#"{"spectrum":[{"in_ms":0,"bins":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,60000]}]}"#;
+        let first = stream(&mut rig, frame, 64).levels[15];
+        let later = stream(&mut rig, frame, 60_000).levels[15];
+        assert!(later < first * 0.8, "{first} {later}");
+    }
+
+    #[test]
+    fn the_dominant_frequency_is_heard_and_goes() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.facts.f_peak.amplitude, 0.0);
+        rig.send(r#"{"f_peak":[{"in_ms":100,"hz":440,"amp":32768}]}"#);
+        let f_peak = rig.run_to(100).f_peak;
+        assert_eq!(f_peak.hz, 440.0);
+        assert!((f_peak.amplitude - 0.5).abs() < 0.001);
+        assert_eq!(rig.run_to(400).f_peak, f_peak);
+        // Its place stays, so what is drawn there can go where it is.
+        let f_peak = rig.run_to(401).f_peak;
+        assert_eq!((f_peak.hz, f_peak.amplitude), (440.0, 0.0));
+        rig.send(r#"{"f_peak":[{"in_ms":0,"hz":0,"amp":32768}]}"#);
+        let f_peak = rig.run_to(420).f_peak;
+        assert_eq!((f_peak.hz, f_peak.amplitude), (440.0, 0.0), "none");
+    }
+
+    #[test]
+    fn the_loudness_sits_in_the_streams_range() {
+        let mut rig = Rig::new();
+        let range = calib::Loudness::new();
+        rig.send(&loud(0.63));
+        let loudness = rig.run_to(16).loudness;
+        assert!((loudness - range.level(0.63)).abs() < 0.01, "{loudness}");
+        assert_eq!(rig.run_to(400).loudness, 0.0, "silent");
+        // The range closes in on a stream that keeps one level, over minutes.
+        let first = stream(&mut rig, &loud(0.75), 500).loudness;
+        let later = stream(&mut rig, &loud(0.75), 120_000).loudness;
+        assert!(later > first + 0.05, "{first} {later}");
+    }
+
+    #[test]
+    fn a_second_of_quiet_closes_the_gate() {
+        let mut rig = Rig::new();
+        assert!(rig.facts.gate, "open before anything is known");
+        assert!(stream(&mut rig, &loud(0.6), 1_000).gate);
+        assert!(stream(&mut rig, &loud(0.1), 1_900).gate, "not yet");
+        assert!(!stream(&mut rig, &loud(0.1), 2_200).gate);
+        assert!(stream(&mut rig, &loud(0.6), 2_250).gate, "at once");
+    }
+
+    #[test]
+    fn the_energy_rises_faster_than_it_falls() {
+        let mut rig = Rig::new();
+        let full = loud(1.0);
+        let one = stream(&mut rig, &full, 1_000).energy;
+        assert!((0.4..0.65).contains(&one), "{one}");
+        let four = stream(&mut rig, &full, 4_000).energy;
+        assert!((0.93..0.97).contains(&four), "{four}");
+        let full = stream(&mut rig, &full, 12_000).energy;
+        assert!(full > 0.99);
+        let falling = rig.run_to(16_300).energy;
+        assert!((0.3..0.45).contains(&falling), "{falling}");
+        let gone = rig.run_to(24_300).energy;
+        assert!((0.03..0.07).contains(&gone), "{gone}");
+        // A frame that comes late does not make it jump.
+        let before = stream(&mut rig, &loud(1.0), 24_400).energy;
+        rig.send(&loud(1.0));
+        let after = rig.jump(34_400).energy;
+        assert!(after - before < 0.1, "{before} {after}");
     }
 }
