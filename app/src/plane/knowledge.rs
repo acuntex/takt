@@ -210,6 +210,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_beat_on_this_very_moment_gives_no_tempo() {
+        let mut f = facts(Source::Server, 120.0, true);
+        assert_eq!(tempo(&f), Some(120.0));
+        f.beats[0].as_mut().unwrap().age = 0.0;
+        f.next.as_mut().unwrap().ahead = 0.0;
+        assert_eq!(tempo(&f), None);
+    }
+
     fn place(metre: Option<u32>, known: bool) -> Option<Place> {
         Some(Place {
             beat: 1,
