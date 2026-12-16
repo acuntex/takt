@@ -60,13 +60,8 @@ const SHOT_WAIT: Duration = Duration::from_secs(3);
 const CHANGE_WAIT: Duration = Duration::from_secs(15);
 
 impl Still {
-    /// `None` without `TAKT_SHOT`.
-    pub fn from_env() -> Option<Self> {
-        Self::from(|name| std::env::var(name).ok())
-    }
-
-    /// The same from any source of values, for the tests.
-    fn from(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+    /// `None` without `TAKT_SHOT`. `get` gives a switch's value: the environment's, or a test's.
+    pub fn read(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let path = PathBuf::from(get("TAKT_SHOT")?);
         let number = |name: &str| get(name).and_then(|v| v.parse::<u64>().ok());
         let float = |name: &str| get(name).and_then(|v| v.parse::<f32>().ok());
@@ -245,7 +240,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        Still::from(move |name| {
+        Still::read(move |name| {
             switches
                 .iter()
                 .find(|(k, _)| k == name)
@@ -272,14 +267,28 @@ mod tests {
         }
     }
 
-    /// Poses a still and gives back the dock, Settings and what `pose` returned.
-    fn posed(switches: &[(&str, &str)], playing: &Playing) -> (Dock, Settings, (f32, f32)) {
+    /// What a posed still leaves behind, and when it is drawn.
+    struct Posed {
+        at: Instant,
+        dock: Dock,
+        settings: Settings,
+        idle: idle::Idle,
+        amounts: (f32, f32),
+    }
+
+    fn posed(switches: &[(&str, &str)], playing: &Playing) -> Posed {
         let at = Instant::now() + Duration::from_secs(100);
         let view = crate::screen::Screen::new().view(at);
         let (mut dock, mut settings) = (Dock::new(), Settings::default());
         let mut idle = idle::Idle::new(at);
         let amounts = shot(switches).pose(at, &view, playing, &mut dock, &mut settings, &mut idle);
-        (dock, settings, amounts)
+        Posed {
+            at,
+            dock,
+            settings,
+            idle,
+            amounts,
+        }
     }
 
     #[test]
@@ -299,6 +308,9 @@ mod tests {
             Some(ms(began, 3_000))
         );
         assert_eq!(plain.due(began, began, true, None), Some(began));
+        // Not while a transition runs: the still shows the settled screen.
+        let t = ms(began, 50);
+        assert_eq!(plain.due(ms(began, 100), began, true, Some(t)), None);
         let held = shot(&[("TAKT_SHOT_MIN_MS", "5000")]);
         assert_eq!(held.due(ms(began, 4_900), began, true, None), None);
         assert_eq!(
@@ -359,17 +371,18 @@ mod tests {
             ("about", Row::About),
             ("done", Row::Done),
         ] {
-            let (_, settings, _) = posed(&[("TAKT_SETTINGS", name)], &track());
+            let Posed { settings, .. } = posed(&[("TAKT_SETTINGS", name)], &track());
             assert!(settings.is_open(), "{name}");
             assert_eq!(settings.focus(), row, "{name}");
         }
-        let (_, settings, _) = posed(&[("TAKT_SETTINGS", "name")], &track());
+        let Posed { settings, .. } = posed(&[("TAKT_SETTINGS", "name")], &track());
         assert_eq!(settings.focus(), Row::Name);
         assert!(settings.draft().is_some_and(|d| d.ends_with('s')));
-        let (_, settings, _) = posed(&[("TAKT_SETTINGS", "longname")], &track());
+        let Posed { settings, .. } = posed(&[("TAKT_SETTINGS", "longname")], &track());
         assert!(settings.draft().is_some_and(|d| d.ends_with('W')));
-        let (_, settings, _) = posed(&[("TAKT_SETTINGS", "about")], &track());
+        let Posed { at, settings, .. } = posed(&[("TAKT_SETTINGS", "about")], &track());
         assert!(settings.about_open());
+        assert_eq!(settings.about_amount(at), 1.0, "the card has come in");
     }
 
     #[test]
@@ -377,33 +390,22 @@ mod tests {
         for row in FOCUS_ORDER {
             let named = ROWS.iter().find(|(_, r)| *r == row);
             let (name, _) = named.unwrap_or_else(|| panic!("{row:?} has no name"));
-            let (_, settings, _) = posed(&[("TAKT_SETTINGS", name)], &track());
+            let Posed { settings, .. } = posed(&[("TAKT_SETTINGS", name)], &track());
             assert_eq!(settings.focus(), row, "{name}");
         }
     }
 
     #[test]
     fn reveal_shows_a_pin_and_dim_is_dimmed() {
-        let (_, settings, _) = posed(&[("TAKT_SETTINGS", "reveal")], &track());
+        let Posed { settings, .. } = posed(&[("TAKT_SETTINGS", "reveal")], &track());
         assert_eq!(settings.shown_pin(), Some("4821"));
-        let at = Instant::now() + Duration::from_secs(100);
-        let view = crate::screen::Screen::new().view(at);
-        let (mut dock, mut settings) = (Dock::new(), Settings::default());
-        let mut idle = idle::Idle::new(at);
-        shot(&[("TAKT_SETTINGS", "dim")]).pose(
-            at,
-            &view,
-            &track(),
-            &mut dock,
-            &mut settings,
-            &mut idle,
-        );
+        let Posed { at, settings, .. } = posed(&[("TAKT_SETTINGS", "dim")], &track());
         assert!(settings.dim(at) > 0.0);
     }
 
     #[test]
     fn settings_closes_the_dock() {
-        let (dock, _, amounts) =
+        let Posed { dock, amounts, .. } =
             posed(&[("TAKT_DOCK", "play"), ("TAKT_SETTINGS", "pin")], &track());
         assert_eq!(amounts, (0.0, 1.0));
         assert!(!dock.visible());
@@ -418,18 +420,18 @@ mod tests {
             ("settings", Focus::Settings),
             ("seek", Focus::Seek),
         ] {
-            let (dock, _, amounts) = posed(&[("TAKT_DOCK", name)], &track());
+            let Posed { dock, amounts, .. } = posed(&[("TAKT_DOCK", name)], &track());
             assert_eq!(dock.focus(), focus, "{name}");
             assert_eq!(amounts, (1.0, 0.0), "{name}");
         }
-        let (dock, _, amounts) = posed(&[("TAKT_POINTER", "960, 900")], &track());
+        let Posed { dock, amounts, .. } = posed(&[("TAKT_POINTER", "960, 900")], &track());
         assert!(dock.visible());
         assert_eq!(amounts, (1.0, 0.0));
         let nothing = Playing {
             active: false,
             ..track()
         };
-        let (dock, _, amounts) = posed(&[("TAKT_POINTER", "960, 900")], &nothing);
+        let Posed { dock, amounts, .. } = posed(&[("TAKT_POINTER", "960, 900")], &nothing);
         assert!(!dock.visible());
         assert_eq!(amounts, (0.0, 0.0));
     }
@@ -441,5 +443,42 @@ mod tests {
         assert_eq!(chip("250"), Some((100, false)));
         assert_eq!(chip("muted"), Some((30, true)));
         assert_eq!(shot(&[]).volume(), None);
+    }
+
+    #[test]
+    fn the_restart_hint_is_shown_ready_or_failed() {
+        let hint = |what| shot(&[("TAKT_SHOT_RESTART", what)]).restart();
+        let ready = hint("ready").expect("the hint");
+        assert_eq!(ready.focus, restart::Button::Reboot);
+        assert!(!ready.failed && !ready.pending);
+        assert!(hint("failed").expect("the hint").failed);
+        assert!(shot(&[]).restart().is_none());
+    }
+
+    #[test]
+    fn a_still_without_input_is_idle_and_has_drifted() {
+        let look = |secs| {
+            let Posed { at, idle, .. } = posed(&[("TAKT_SHOT_IDLE_S", secs)], &track());
+            let view = crate::screen::Screen::new().view(at);
+            (idle.is_idle(), idle.look(at, idle::Kind::of(&view)))
+        };
+        assert!(!posed(&[], &track()).idle.is_idle());
+        assert!(!look("5").0);
+        let (idle, early) = look("40");
+        assert!(idle);
+        let (_, late) = look("60");
+        assert_ne!((early.dx, early.dy), (late.dx, late.dy));
+        // The same place as after 40 s of frames, 20 ms apart.
+        let began = Instant::now();
+        let view = crate::screen::Screen::new().view(began);
+        let at = ms(began, 40_000);
+        let mut run = idle::Idle::new(began);
+        run.update(at, idle::Kind::of(&view));
+        for step in 1..=2_000 {
+            run.dance(ms(began, step * 20), 0.0, 0.5);
+        }
+        let want = run.look(at, idle::Kind::of(&view));
+        let off = (early.dx - want.dx).hypot(early.dy - want.dy);
+        assert!(off < 0.5, "{off} px beside the run of frames");
     }
 }

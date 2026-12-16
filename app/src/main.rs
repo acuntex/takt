@@ -243,7 +243,7 @@ fn run() -> Result<(), String> {
 
 /// Draws until a quit event, or once into a still when the switches ask for one (see `still`).
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
-    let still = Still::from_env();
+    let still = Still::read(|name| std::env::var(name).ok());
     let renderer = Renderer::new(gl)?;
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
