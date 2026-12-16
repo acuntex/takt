@@ -152,7 +152,7 @@ pub fn position(hz: f32) -> Option<f32> {
 /// that frequency; `None` while it is weak, unheard, or the beat reaction is off.
 pub fn markers(layout: Layout, f_peak: FPeak, share: f32) -> Option<[Rect; 2]> {
     let amplitude = f_peak.amplitude.min(1.0) * share;
-    if !(amplitude > MARKER_LEAST) {
+    if amplitude.is_nan() || amplitude <= MARKER_LEAST {
         return None;
     }
     let off = position(f_peak.hz)? * MARKER_SPAN;

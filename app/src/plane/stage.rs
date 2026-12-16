@@ -1,17 +1,19 @@
 //! The stage of a track: what its elements need made ahead (the cover and the lines of text, on
 //! the worker), the textures of the track on screen, the figure and the knowledge line, and the
-//! frame in the order of the design: sky with its cut-outs, cover, title, floor, texts, figure.
+//! frame in the order of the design: sky with its cut-outs, ridge, cover, title, floor with what
+//! moves on it, texts, figure.
 
 use std::time::Instant;
 
 use super::colours::Scene;
 use super::cutout::{self, CutOut};
 use super::figure::{Figure, Pose};
+use super::floor::Kicks;
 use super::knowledge::Knowledge;
 use super::layout::{Layout, PLANE};
 use super::sky::Sky;
 use super::title::{self, Fitted};
-use super::{cover, floor, texts};
+use super::{cover, floor, ridge, texts};
 use crate::art;
 use crate::bar::Place;
 use crate::batch::Batch;
@@ -21,6 +23,7 @@ use crate::layers::Layer;
 use crate::music::Facts;
 use crate::palette::{mix, set_luma};
 use crate::pixels::Rgba;
+use crate::react::BANDS;
 use crate::scene::FigureTarget;
 use crate::screen::{Cover, Mode, View};
 use crate::text::{Face, Fonts};
@@ -147,6 +150,27 @@ fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, Strin
     })
 }
 
+/// What the music does to the floor in this frame, worked out in `step` for `draw`.
+struct Reacting {
+    heights: [f32; BANDS],
+    markers: Option<[Rect; 2]>,
+    line: Option<Rect>,
+    /// The music's slow energy, for the markers' hand colour.
+    energy: f32,
+}
+
+impl Reacting {
+    /// Nothing moves: the ridge lies flat.
+    fn still() -> Self {
+        Self {
+            heights: [ridge::MIN; BANDS],
+            markers: None,
+            line: None,
+            energy: 0.0,
+        }
+    }
+}
+
 /// A line of text on the GPU.
 struct Text {
     texture: Texture,
@@ -221,10 +245,14 @@ pub struct Stage {
     settled: f32,
     last: Option<Instant>,
     labels: Labels,
+    kicks: Kicks,
+    reacting: Reacting,
     /// The sleeve's dots and the two colours they were made for.
     sleeve: Option<([[u8; 3]; 2], Sky)>,
-    /// The sky, the sleeve, the floor and the figure: one batch each, kept for their memory.
+    /// The sky, the ridge, the sleeve, the floor and the figure: one batch each, kept for their
+    /// memory.
     sky: Batch,
+    ridge: Batch,
     back: Batch,
     floor: Batch,
     front: Batch,
@@ -248,8 +276,11 @@ impl Stage {
                 words: Default::default(),
                 ascents: [None; 3],
             },
+            kicks: Kicks::new(),
+            reacting: Reacting::still(),
             sleeve: None,
             sky: Batch::default(),
+            ridge: Batch::default(),
             back: Batch::default(),
             floor: Batch::default(),
             front: Batch::default(),
@@ -316,10 +347,25 @@ impl Stage {
         });
         self.last = Some(now);
         self.layout = Layout::at(now.saturating_duration_since(self.origin).as_secs_f32());
+        let gain = view.beat_reaction.gain();
         if let Some((facts, place)) = &facts {
-            let gain = view.beat_reaction.gain();
             self.figure.step(now, facts, *place, gain, pose(view.mode));
         }
+        let music = facts.as_ref().map(|(facts, place)| {
+            let share = if facts.gate { gain } else { 0.0 };
+            (facts, *place, share)
+        });
+        self.kicks.step(
+            dt,
+            music.map(|(facts, ..)| facts),
+            music.map_or(0.0, |m| m.2),
+        );
+        self.reacting = music.map_or_else(Reacting::still, |(facts, place, share)| Reacting {
+            heights: ridge::heights(&facts.levels, share),
+            markers: floor::markers(self.layout, facts.f_peak, share),
+            line: floor::line(self.layout, facts, place, share),
+            energy: facts.energy,
+        });
         self.settled = self.knowledge.step(dt, view.mode, facts.as_ref()).1;
     }
 
@@ -358,6 +404,14 @@ impl Stage {
             };
             renderer.draw(texture, rect, tint(scene.sky, 1.0));
         }
+        let kick = self.kicks.level();
+        if renderer.layer(Layer::Ridge) {
+            let outline = ridge::outline(layout, &self.reacting.heights);
+            self.ridge.clear();
+            self.ridge
+                .polygon(&outline, 0.0, tint(ridge::colour(scene, kick), 1.0));
+            renderer.batch(&self.ridge);
+        }
         self.draw_cover(renderer, view);
         let shown = self.shown.as_ref().filter(|s| s.content.words_of(view));
         if let (Some(shown), true) = (shown, renderer.layer(Layer::Title)) {
@@ -371,10 +425,25 @@ impl Stage {
         }
         if renderer.layer(Layer::Floor) {
             let (whole, played) = floor::rects(layout, view.progress);
+            let (flat, lit) = floor::colours(scene, kick);
             self.floor.clear();
-            self.floor.rect(whole, 0.0, tint(scene.floor, 1.0));
+            self.floor.rect(whole, 0.0, tint(flat, 1.0));
             if played.w > 0.0 {
-                self.floor.rect(played, 0.0, tint(scene.floor_played, 1.0));
+                self.floor.rect(played, 0.0, tint(lit, 1.0));
+            }
+            for runner in self.kicks.runners(layout) {
+                self.floor.rect(runner, 0.0, tint(scene.t, 1.0));
+            }
+            let reacting = &self.reacting;
+            let hand = tint(scene.hand(reacting.energy), 1.0);
+            for marker in reacting.markers.iter().flatten() {
+                let r = marker.h / 2.0;
+                let y = marker.y + r;
+                let (a, b) = ((marker.x + r, y), (marker.x + marker.w - r, y));
+                self.floor.capsule(a, b, r, 0.0, hand);
+            }
+            if let Some(line) = reacting.line {
+                self.floor.rect(line, 0.0, tint(scene.known, 1.0));
             }
             renderer.batch(&self.floor);
         }
@@ -817,6 +886,33 @@ mod tests {
             "{}",
             stage.knowledge.text()
         );
+    }
+
+    #[test]
+    fn a_recorded_session_kicks_the_floor_and_lights_a_known_one() {
+        use crate::react::Intensity;
+        use crate::session::Player;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/session");
+        for (reaction, reacts) in [(Intensity::Lively, true), (Intensity::Off, false)] {
+            let mut player = Player::open(&dir, Instant::now()).unwrap();
+            let mut stage = Stage::new(player.at(0.0));
+            let (mut kicked, mut lit, mut rose) = (false, false, false);
+            for ms in (0..21_000_u32).step_by(20) {
+                let now = player.at(f64::from(ms));
+                let mut v = player.view(now).unwrap();
+                v.beat_reaction = reaction;
+                player.react(now, v.playing, false);
+                stage.step(now, &v, player.facts());
+                kicked |= stage.kicks.level() > 0.0;
+                lit |= stage.reacting.line.is_some();
+                rose |= stage.reacting.heights.iter().any(|&h| h > ridge::MIN);
+            }
+            assert_eq!(
+                (kicked, lit, rose),
+                (reacts, reacts, reacts),
+                "{reaction:?}"
+            );
+        }
     }
 
     #[test]
