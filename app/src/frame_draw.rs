@@ -71,10 +71,8 @@ impl Art {
         plane.draw(renderer, fonts, view, hints, seek.as_ref())?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
-            let art = self
-                .volume
-                .get_or_insert_with(|| VolumeArt::build(renderer));
-            art.draw(renderer, fonts, shown, amount, &view.palette)?;
+            let art = self.volume.get_or_insert_with(VolumeArt::build);
+            art.draw(renderer, fonts, shown, amount)?;
         }
         draw_layer_dimmer(renderer, settings.dim(now));
         Ok(())
