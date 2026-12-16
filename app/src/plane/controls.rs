@@ -5,7 +5,7 @@
 use super::cover;
 use super::layout::{Layout, CENTRE};
 use crate::anim::Curve;
-use crate::button::{self, Shape};
+use crate::button::Shape;
 use crate::dock::{Focus, Hit};
 use crate::draw::{Rect, WIDTH};
 
@@ -287,14 +287,10 @@ pub fn disc_centre(layout: Layout) -> (f32, f32) {
     (layout.x(cover::X + half), layout.plane() - half)
 }
 
-/// The tallest part of the row with the focus on it reaches this high above the row's middle.
-fn reach() -> f32 {
-    PLAY.1 * (1.0 + button::GROW) + button::RING_GAP
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::button;
     use crate::draw::HEIGHT;
     use crate::plane::layout::DRIFT;
 
@@ -305,6 +301,11 @@ mod tests {
         (DRIFT.0, -DRIFT.1),
         (-DRIFT.0, DRIFT.1),
     ];
+    /// The tallest part of the row with the focus on it reaches this high above the row's middle.
+    fn reach() -> f32 {
+        PLAY.1 * (1.0 + button::GROW) + button::RING_GAP
+    }
+
     const ROW: [Focus; 4] = [Focus::Prev, Focus::Play, Focus::Next, Focus::Settings];
 
     #[test]
@@ -472,6 +473,20 @@ mod tests {
                 );
             }
         }
+        // Previous is next mirrored: the same points, in any order.
+        let points = |parts: Vec<Vec<(f32, f32)>>, flip: f32| {
+            let mut all: Vec<(i32, i32)> = parts
+                .into_iter()
+                .flatten()
+                .map(|(x, y)| ((flip * x * 10.0) as i32, (y * 10.0) as i32))
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(
+            points(glyph(Glyph::Prev, (0.0, 0.0), 10.0), 1.0),
+            points(glyph(Glyph::Next, (0.0, 0.0), 10.0), -1.0)
+        );
         // An arrow points its way.
         let tip = |kind| glyph(kind, (0.0, 0.0), 10.0)[0][0];
         assert_eq!(tip(Glyph::Right), (10.0, 0.0));

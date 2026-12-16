@@ -92,13 +92,10 @@ impl Art {
         let (settings, behind) = moment.settings;
         draw_dock(
             &mut self.dock,
-            renderer,
-            fonts,
-            dock,
-            dock_amount,
-            moment.view,
-            moment.playing,
-            moment.now,
+            (renderer, fonts),
+            (dock, dock_amount),
+            moment,
+            plane,
         )?;
         draw_settings(
             &mut self.layer,
@@ -183,36 +180,37 @@ fn draw_settings(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments, reason = "one call site per frame")]
+/// The controls at `amount` (0 hidden, 1 shown) and the disc on the cover after a command.
 fn draw_dock(
     art: &mut Option<DockArt>,
-    renderer: &Renderer,
-    fonts: &Fonts,
-    dock: &Dock,
-    amount: f32,
-    view: &screen::View,
-    playing: &Playing,
-    now: Instant,
+    (renderer, fonts): (&Renderer, &Fonts),
+    (dock, amount): (&Dock, f32),
+    moment: &Moment,
+    plane: &Plane,
 ) -> Result<(), String> {
-    if amount <= 0.0 {
+    let (now, playing) = (moment.now, moment.playing);
+    let sent = dock.last_sent();
+    let disc = sent.is_some_and(|(_, at)| {
+        now.saturating_duration_since(at).as_secs_f32() * 1000.0 < controls::DISC_MS
+    });
+    if amount <= 0.0 && !disc {
         return Ok(());
     }
-    let art = art.get_or_insert_with(|| DockArt::build(renderer, now));
+    let art = art.get_or_insert_with(|| DockArt::build(now));
     art.draw(
         renderer,
         fonts,
         &Show {
             amount,
             now,
-            active: view.mode.has_track(),
+            active: moment.view.mode.has_track(),
+            seekable: playing.position_ms.is_some() && playing.duration_ms.is_some(),
             focus: dock.focus(),
             pressed: dock.pressed(),
-            pending: dock.pending(),
             playing: playing.playing,
-            position_ms: playing.position_ms,
-            duration_ms: playing.duration_ms,
-            seek_ms: dock.seek_target(),
-            palette: &view.palette,
+            sent,
+            floor: plane.ground(moment.view),
+            layout: plane.layout(),
         },
     )
 }

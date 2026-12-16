@@ -7,10 +7,6 @@ use crate::pixels::Rgba;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Play,
-    Pause,
-    Next,
-    Prev,
     /// The TV volume chip: a speaker with sound waves, and the same crossed out.
     Speaker,
     SpeakerMuted,
@@ -174,17 +170,7 @@ pub fn icon(icon: Icon, side: u32) -> Rgba {
     let s = side as f32;
     render(side, side, |x, y| {
         let (u, v) = (x / s, y / s);
-        // A triangle from the flat edge `from` to the apex `to`, 0.7 high at its base.
-        let triangle = |from: f32, to: f32| {
-            let along = (u - from) / (to - from);
-            (0.0..=1.0).contains(&along) && (v - 0.5).abs() <= 0.35 * (1.0 - along)
-        };
-        let bar = |left: f32, right: f32| u >= left && u <= right && (0.15..=0.85).contains(&v);
         match icon {
-            Icon::Play => triangle(0.2, 0.85),
-            Icon::Pause => bar(0.2, 0.42) || bar(0.58, 0.8),
-            Icon::Next => triangle(0.12, 0.7) || bar(0.74, 0.88),
-            Icon::Prev => triangle(0.88, 0.3) || bar(0.12, 0.26),
             Icon::Speaker | Icon::SpeakerMuted => {
                 // The body and the cone open to the right; waves or a cross follow it.
                 let body = (0.08..=0.28).contains(&u) && (0.38..=0.62).contains(&v);
@@ -269,34 +255,6 @@ mod tests {
             .filter(|i| on.data[i * 4 + 3].abs_diff(off.data[i * 4 + 3]) > 100)
             .count();
         assert!(differing > 60, "{differing}");
-    }
-
-    #[test]
-    fn previous_mirrors_next() {
-        let (next, prev) = (icon(Icon::Next, 40), icon(Icon::Prev, 40));
-        for y in 0..40 {
-            for x in 0..40 {
-                let a = i32::from(alpha(&next, x, y));
-                let b = i32::from(alpha(&prev, 39 - x, y));
-                assert!((a - b).abs() <= 40, "({x},{y}) {a} {b}");
-            }
-        }
-    }
-
-    #[test]
-    fn pause_has_two_bars_with_a_gap_and_play_points_right() {
-        let pause = icon(Icon::Pause, 40);
-        assert_eq!(alpha(&pause, 12, 20), 255);
-        assert_eq!(alpha(&pause, 20, 20), 0);
-        assert_eq!(alpha(&pause, 28, 20), 255);
-        let play = icon(Icon::Play, 40);
-        assert_eq!(alpha(&play, 12, 20), 255);
-        assert_eq!(
-            alpha(&play, 12, 3),
-            0,
-            "narrow at the top near the apex side"
-        );
-        assert!(alpha(&play, 32, 20) > 0 && alpha(&play, 32, 8) == 0);
     }
 
     #[test]

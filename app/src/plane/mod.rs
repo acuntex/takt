@@ -15,6 +15,7 @@ pub mod icon;
 pub mod knowledge;
 pub mod layout;
 pub mod legend;
+pub mod legend_draw;
 pub mod mist;
 pub mod ridge;
 pub mod sky;

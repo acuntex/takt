@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use super::change::{Art, Change, Gate, Target};
-use super::colours::{self, Scene, Scenes};
+use super::colours::{self, without_track, Scene, Scenes};
 use super::controls::{self, Seek};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
@@ -657,6 +657,17 @@ impl Stage {
     /// In `mode` as if that many seconds without input had passed, for a still.
     pub fn quiet_for(&mut self, seconds: f32, mode: Mode) {
         self.light = self.dim.quiet_for(seconds, mode);
+    }
+
+    /// The floor the controls stand on: the new track's, as bright as it is drawn; the brand's
+    /// without a track.
+    pub fn ground(&self, view: &View) -> [u8; 3] {
+        match view.mode {
+            Mode::Brand(_) => without_track().floor,
+            Mode::Playing | Mode::Paused | Mode::Offline => {
+                scale(self.change.scenes().1.floor, self.light.floor)
+            }
+        }
     }
 
     /// Where the stage stands in this frame.

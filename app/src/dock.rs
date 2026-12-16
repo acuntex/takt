@@ -96,6 +96,8 @@ pub struct Dock {
     pressed: Option<Focus>,
     /// The control on the second row the focus came from, for Down from the seek bar.
     row: Focus,
+    /// The last command sent and when, for the disc on the cover.
+    last_sent: Option<(Transport, Instant)>,
 }
 
 impl Dock {
@@ -108,6 +110,7 @@ impl Dock {
             seek: None,
             pressed: None,
             row: Focus::Play,
+            last_sent: None,
         }
     }
 
@@ -172,6 +175,12 @@ impl Dock {
         }
         self.focus = focus;
         self.last_input = now;
+        self.last_sent = Some((transport, now));
+    }
+
+    /// The last command sent and when.
+    pub fn last_sent(&self) -> Option<(Transport, Instant)> {
+        self.last_sent
     }
 
     /// Raises the dock for a command sent from a key that does not raise it itself (a media key).
@@ -180,7 +189,8 @@ impl Dock {
         self.last_input = now;
     }
 
-    /// The control a command is pending on, and since when, for its pulse.
+    /// The control a command is pending on, and since when.
+    #[cfg(test)]
     pub fn pending(&self) -> Option<(Focus, Instant)> {
         self.pending.map(|p| (p.focus, p.since))
     }
@@ -450,6 +460,24 @@ mod tests {
     fn open(dock: &mut Dock, now: Instant) {
         assert_eq!(dock.key(Key::Down, &playing(), now), Do::Nothing);
         assert!(dock.visible());
+    }
+
+    #[test]
+    fn a_sent_command_is_remembered_with_its_time() {
+        let (mut dock, t0) = (Dock::new(), Instant::now());
+        assert_eq!(dock.last_sent(), None);
+        dock.sent(Transport::Play, t0);
+        dock.sent(Transport::Next, ms(t0, 300));
+        assert_eq!(dock.last_sent(), Some((Transport::Next, ms(t0, 300))));
+        assert!(!dock.visible(), "sending raises nothing");
+    }
+
+    #[test]
+    fn a_new_track_keeps_the_last_sent() {
+        let (mut dock, t0) = (Dock::new(), Instant::now());
+        dock.sent(Transport::Prev, t0);
+        dock.new_track();
+        assert_eq!(dock.last_sent(), Some((Transport::Prev, t0)));
     }
 
     #[test]

@@ -10,10 +10,11 @@ use crate::control::{self, Transport};
 use crate::dock::{Do, Dock, Playing};
 use crate::event::Key;
 use crate::luna::Spawn;
+use crate::plane::controls;
 use crate::plane::layout::Layout;
 use crate::restart::{self, Hint};
 use crate::settings::{self, Act, Settings};
-use crate::{about_draw, dock_draw, restart_draw, settings_draw};
+use crate::{about_draw, restart_draw, settings_draw};
 
 /// A layer over the playing screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +128,7 @@ pub fn pointer(
             }
         }
         Layer::Controls => {
-            let hit = dock_draw::hit(x, y);
+            let hit = controls::hit(x, y, layout);
             match kind {
                 Pointer::Move => dock.pointer_moved(hit, playing, now),
                 Pointer::Press => dock.pointer_pressed(hit, playing, now),
@@ -283,11 +284,11 @@ mod tests {
     }
 
     fn pill() -> (f32, f32) {
-        spot(|x, y| dock_draw::hit(x, y).is_some_and(|h| h.focus == Focus::Settings))
+        spot(|x, y| controls::hit(x, y, REST).is_some_and(|h| h.focus == Focus::Settings))
     }
 
     fn play_button() -> (f32, f32) {
-        spot(|x, y| dock_draw::hit(x, y).is_some_and(|h| h.focus == Focus::Play))
+        spot(|x, y| controls::hit(x, y, REST).is_some_and(|h| h.focus == Focus::Play))
     }
 
     fn row(row: Row) -> (f32, f32) {

@@ -13,6 +13,7 @@ exclude_globs = [
   "src/draw.rs",          # the GL renderer
   "src/*_draw.rs",        # the dock, Settings and volume chip drawings
   "src/plane/empty_draw.rs", # the empty screens' drawing
+  "src/plane/legend_draw.rs", # the key hints' drawing
 ]
 
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line

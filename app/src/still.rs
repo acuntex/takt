@@ -24,6 +24,7 @@
 //!   with the focus on that row; `reveal` shows a PIN, `name` and `longname` edit the name, `about`
 //!   opens the card and `dim` shows the panel dimmed.
 //! - `TAKT_VOLUME=<0-100>|muted`: the volume chip.
+//! - `TAKT_SENT=play|pause|next|prev`: the disc on the cover after that command.
 //! - `TAKT_SESSION=<dir>`: the screen at a moment of a recorded session (see `session`), without a
 //!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and `TAKT_VOLUME`
 //!   switches have no effect.
@@ -35,7 +36,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::dock::{Do, Dock, Playing};
+use crate::control::Transport;
+use crate::dock::{Dock, Playing};
+
+/// How long before the still a `TAKT_SENT` command was sent: its disc stands at its full size.
+const SENT_AGO_MS: u64 = 400;
 use crate::event::Key;
 use crate::plane::controls;
 use crate::plane::stage::Stage;
@@ -58,6 +63,7 @@ pub struct Still {
     pointer: Option<(f32, f32)>,
     settings: Option<String>,
     volume: Option<String>,
+    sent: Option<String>,
     /// `TAKT_SESSION`, `_AT`, `_TO` and `_FPS` as given.
     session: [Option<String>; 4],
 }
@@ -100,6 +106,7 @@ impl Still {
                 }),
             settings: get("TAKT_SETTINGS"),
             volume: get("TAKT_VOLUME"),
+            sent: get("TAKT_SENT"),
             session: ["", "_AT", "_TO", "_FPS"].map(|part| get(&format!("TAKT_SESSION{part}"))),
         })
     }
@@ -215,6 +222,17 @@ impl Still {
         plane: &mut Stage,
     ) -> (f32, f32) {
         let mut dock_amount = 0.0;
+        // TAKT_SENT=<command> shows its disc on the cover, at its full size.
+        let sent = match self.sent.as_deref() {
+            Some("play") => Some(Transport::Play),
+            Some("pause") => Some(Transport::Pause),
+            Some("next") => Some(Transport::Next),
+            Some("prev") => Some(Transport::Prev),
+            _ => None,
+        };
+        if let Some(transport) = sent.filter(|_| playing.active) {
+            dock.sent(transport, at - Duration::from_millis(SENT_AGO_MS));
+        }
         if let Some(focus) = &self.dock {
             show_dock_for_shot(dock, focus, playing, at);
             dock_amount = 1.0;
@@ -459,6 +477,19 @@ mod tests {
         let Posed { dock, amounts, .. } =
             posed(&[("TAKT_DOCK", "play"), ("TAKT_SETTINGS", "pin")], &track());
         assert_eq!(amounts, (0.0, 1.0));
+        assert!(!dock.visible());
+    }
+
+    #[test]
+    fn a_sent_still_shows_its_command_and_raises_nothing() {
+        let Posed { dock, at, .. } = posed(&[("TAKT_SENT", "next")], &track());
+        let (transport, since) = dock.last_sent().expect("sent");
+        assert_eq!(transport, Transport::Next);
+        let age = at.saturating_duration_since(since).as_secs_f32() * 1000.0;
+        assert_eq!(
+            crate::plane::controls::shown(age, crate::plane::controls::DISC_MS),
+            1.0
+        );
         assert!(!dock.visible());
     }
 

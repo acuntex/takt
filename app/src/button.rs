@@ -68,6 +68,16 @@ impl Shape {
         (x - px).hypot(y - py) <= self.radius
     }
 
+    /// Moved by `(dx, dy)`.
+    pub fn offset(self, (dx, dy): (f32, f32)) -> Self {
+        let at = |(x, y): (f32, f32)| (x + dx, y + dy);
+        Self {
+            a: at(self.a),
+            b: at(self.b),
+            ..self
+        }
+    }
+
     /// Grown or shrunk by `s` about its middle.
     pub fn scaled(self, s: f32) -> Self {
         let (mx, my) = self.middle();
@@ -228,6 +238,7 @@ mod tests {
         assert!(!pill.contains(100.0, 61.0));
         let disc = Shape::disc((50.0, 50.0), 10.0);
         assert!(disc.contains(57.0, 57.0) && !disc.contains(58.0, 58.0));
+        assert_eq!(disc.offset((1.0, -2.0)).a, (51.0, 48.0));
         let half = disc.scaled(0.5);
         assert_eq!((half.a, half.radius), ((50.0, 50.0), 5.0));
         assert_eq!(pill.scaled(0.5).a, (65.0, 30.0));

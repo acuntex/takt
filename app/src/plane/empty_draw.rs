@@ -4,7 +4,8 @@
 use super::colours::{without_track, Scenes};
 use super::figure::Figure;
 use super::layout::Layout;
-use super::legend::{self, Cap};
+use super::legend;
+use super::legend_draw::Legends;
 use super::sky::Sky;
 use super::splash::Splash;
 use super::stage::Words;
@@ -13,11 +14,10 @@ use crate::batch::Batch;
 use crate::colours::{BRAND_DUSK, CREAM, EMPTY_DOTS, NEON, SAND};
 use crate::draw::{tint, Rect, Renderer};
 use crate::draw::{HEIGHT, WIDTH};
-use crate::label::Label;
 use crate::layers::Layer;
 use crate::palette::{mix, scale};
 use crate::screen::Empty;
-use crate::text::{Face, Fonts};
+use crate::text::Fonts;
 
 /// The unlit dots' and the identity's share of their colour, and the legends' way from the floor to
 /// cream.
@@ -28,8 +28,8 @@ const LEGEND: f32 = 0.55;
 /// What the screens without a track keep from frame to frame.
 pub(super) struct EmptyScreen {
     sky: Sky,
-    /// The words on the caps and beside them.
-    keys: [(Label, Label); 3],
+    /// The key hints.
+    keys: Legends,
     batch: Batch,
 }
 
@@ -60,7 +60,7 @@ impl EmptyScreen {
     pub fn new() -> Self {
         Self {
             sky: Sky::resting(EMPTY_DOTS),
-            keys: std::array::from_fn(|_| (Label::new(), Label::new())),
+            keys: Legends::new(),
             batch: Batch::default(),
         }
     }
@@ -226,72 +226,7 @@ impl EmptyScreen {
             _ => return Ok(()),
         };
         let colour = mix(BRAND_DUSK, CREAM, LEGEND);
-        let width = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.width as f32);
-        let mut widths = Vec::with_capacity(items.len());
-        for (item, (cap, word)) in items.iter().zip(&mut self.keys) {
-            if let Some(text) = item.cap.word() {
-                cap.set_tracked(
-                    renderer,
-                    fonts,
-                    Face::Sans,
-                    legend::CAP_SIZE,
-                    legend::TRACK,
-                    text,
-                    colour,
-                )?;
-            }
-            word.set_tracked(
-                renderer,
-                fonts,
-                Face::Sans,
-                legend::WORD_SIZE,
-                legend::TRACK,
-                item.word,
-                colour,
-            )?;
-            let cap_word = item.cap.word().map_or(0.0, |_| width(cap));
-            widths.push((item.cap.width(cap_word), width(word)));
-        }
-        let places = legend::place(&widths, edge, right);
-        for ((item, labels), (&(cap_w, _), &(cap_x, word_x))) in
-            items.iter().zip(&self.keys).zip(widths.iter().zip(&places))
-        {
-            let (cap, word) = labels;
-            self.batch.clear();
-            key(&mut self.batch, item.cap, (cap_x, cap_w), colour);
-            renderer.batch(&self.batch);
-            if item.cap.word().is_some() {
-                centred(renderer, cap, cap_x + (cap_w - width(cap)) / 2.0);
-            }
-            centred(renderer, word, word_x);
-        }
-        Ok(())
-    }
-}
-
-/// A label on the legends' middle line, from `x`.
-fn centred(renderer: &Renderer, label: &Label, x: f32) {
-    if let Some(t) = &label.texture {
-        let (w, h) = (t.width as f32, t.height as f32);
-        let y = (legend::Y - h / 2.0).round();
-        renderer.draw(t, Rect { x, y, w, h }, tint(label.color(), 1.0));
-    }
-}
-
-/// A key cap: the outline pill, and on it the arrows of `Cap::LeftRight`.
-fn key(batch: &mut Batch, cap: Cap, (x, w): (f32, f32), colour: [u8; 3]) {
-    let r = legend::HEIGHT / 2.0;
-    let (a, b) = ((x + r, legend::Y), (x + w - r, legend::Y));
-    batch.capsule(a, b, r, 0.0, tint(colour, 1.0));
-    batch.capsule(a, b, r - legend::OUTLINE, 0.0, tint(BRAND_DUSK, 1.0));
-    if cap == Cap::LeftRight {
-        let s = legend::ARROW;
-        for (i, way) in [-1.0_f32, 1.0].into_iter().enumerate() {
-            let centre = x + legend::ARROW_X + i as f32 * legend::ARROW_PITCH;
-            let tip = (centre + way * s * 0.8, legend::Y);
-            let back = centre - way * s * 0.8;
-            let points = [tip, (back, legend::Y - s), (back, legend::Y + s)];
-            batch.polygon(&points, 0.0, tint(colour, 1.0));
-        }
+        self.keys
+            .draw(renderer, fonts, items, (edge, right), colour, 0.0)
     }
 }

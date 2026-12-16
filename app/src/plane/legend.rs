@@ -1,6 +1,7 @@
 //! The key hints at the bottom: a key cap (an outline pill with the key) and what it does. Where
 //! they stand; the stage draws them.
 
+use super::controls::Glyph;
 use crate::screen::Empty;
 
 /// The key a cap shows.
@@ -9,6 +10,8 @@ pub enum Cap {
     Ok,
     Back,
     LeftRight,
+    Up,
+    Down,
 }
 
 impl Cap {
@@ -17,7 +20,17 @@ impl Cap {
         match self {
             Cap::Ok => Some("OK"),
             Cap::Back => Some("BACK"),
-            Cap::LeftRight => None,
+            Cap::LeftRight | Cap::Up | Cap::Down => None,
+        }
+    }
+
+    /// The arrows on the cap, left to right.
+    pub fn arrows(self) -> &'static [Glyph] {
+        match self {
+            Cap::LeftRight => &[Glyph::Left, Glyph::Right],
+            Cap::Up => &[Glyph::Up],
+            Cap::Down => &[Glyph::Down],
+            Cap::Ok | Cap::Back => &[],
         }
     }
 
@@ -25,7 +38,7 @@ impl Cap {
     pub fn width(self, word: f32) -> f32 {
         match self.word() {
             Some(_) => word + 2.0 * SIDE,
-            None => 2.0 * ARROW_PITCH + ARROWS_PAD,
+            None => self.arrows().len() as f32 * ARROW_PITCH + ARROWS_PAD,
         }
     }
 }
@@ -48,6 +61,21 @@ pub const RESTART: [Item; 3] = [
     item(Cap::Ok, "PRESS"),
     item(Cap::Back, "NOT NOW"),
 ];
+
+/// Under a track, after it begins, a change or a wake.
+pub const PLAYING: [Item; 1] = [item(Cap::Ok, "CONTROLS")];
+/// Beside the open controls: on the row (without SEEK when the track has no length), on the seek,
+/// without a track; and BACK at [`CLOSE_X`].
+pub const ROW: [Item; 3] = [
+    item(Cap::LeftRight, "CHOOSE"),
+    item(Cap::Ok, "PRESS"),
+    item(Cap::Up, "SEEK"),
+];
+pub const ROW_NO_SEEK: [Item; 2] = [item(Cap::LeftRight, "CHOOSE"), item(Cap::Ok, "PRESS")];
+pub const SEEK: [Item; 2] = [item(Cap::LeftRight, "10 S"), item(Cap::Down, "BUTTONS")];
+pub const INERT: [Item; 2] = [item(Cap::Ok, "OPEN"), item(Cap::Back, "CLOSE")];
+pub const CLOSE: [Item; 1] = [item(Cap::Back, "CLOSE")];
+pub const CLOSE_X: f32 = 1236.0;
 
 /// The text sizes of the cap and of the word, and their letter spacing in px.
 pub const CAP_SIZE: i32 = 26;
@@ -162,6 +190,8 @@ mod tests {
         assert_eq!(Cap::LeftRight.width(0.0), Cap::LeftRight.width(500.0));
         // Two arrows a pitch each and the room beside them.
         assert_eq!(Cap::LeftRight.width(0.0), 94.0);
+        assert_eq!(Cap::Up.width(0.0), 60.0, "one arrow");
+        assert_eq!(Cap::Down.width(99.0), Cap::Up.width(0.0));
         assert_eq!(
             (Cap::Back.word(), Cap::LeftRight.word()),
             (Some("BACK"), None)
