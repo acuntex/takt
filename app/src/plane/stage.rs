@@ -10,8 +10,10 @@ use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
+use super::hand::Landing;
 use super::knowledge::Knowledge;
 use super::layout::{Layout, PLANE};
+use super::mist::{Burst, Mist};
 use super::sky::Sky;
 use super::title::{self, Fitted};
 use super::wave::Swell;
@@ -22,7 +24,7 @@ use crate::batch::Batch;
 use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::layers::Layer;
-use crate::music::Facts;
+use crate::music::{Facts, Source};
 use crate::palette::{mix, set_luma};
 use crate::pixels::Rgba;
 use crate::react::BANDS;
@@ -247,8 +249,11 @@ pub struct Stage {
     moves: Moves,
     tick: f32,
     gain: f32,
-    /// The sky's waves and inhale.
+    /// The sky's waves and inhale, and the mist at the ictus.
     swell: Swell,
+    mist: Mist,
+    /// The music's slow energy, for the mist's colour; kept while the facts stop.
+    energy: f32,
     knowledge: Knowledge,
     /// How far the knowledge line has settled.
     settled: f32,
@@ -265,6 +270,7 @@ pub struct Stage {
     back: Batch,
     floor: Batch,
     front: Batch,
+    fog: Batch,
 }
 
 impl Stage {
@@ -280,6 +286,8 @@ impl Stage {
             tick: 0.0,
             gain: 0.0,
             swell: Swell::new(),
+            mist: Mist::new(),
+            energy: 0.0,
             knowledge: Knowledge::new(),
             settled: 0.0,
             last: None,
@@ -298,6 +306,7 @@ impl Stage {
             back: Batch::default(),
             floor: Batch::default(),
             front: Batch::default(),
+            fog: Batch::default(),
         }
     }
 
@@ -362,22 +371,25 @@ impl Stage {
         self.last = Some(now);
         self.layout = Layout::at(now.saturating_duration_since(self.origin).as_secs_f32());
         let gain = view.beat_reaction.gain();
+        let mut landing = None;
         if let Some((facts, place)) = &facts {
-            self.figure.step(now, facts, *place, gain, pose(view.mode));
+            landing = self.figure.step(now, facts, *place, gain, pose(view.mode));
             let playing = matches!(view.mode, Mode::Playing);
             self.moves = self.groove.step(dt, facts, *place, gain, playing);
             self.tick = title::tick(facts, Groove::locked(facts, playing), gain);
             self.gain = gain;
+            self.energy = facts.energy;
         }
         let music = facts.as_ref().map(|(facts, place)| {
             let share = if facts.gate { gain } else { 0.0 };
             (facts, *place, share)
         });
-        self.kicks.step(
-            dt,
-            music.map(|(facts, ..)| facts),
-            music.map_or(0.0, |m| m.2),
-        );
+        let (facts_now, share) = (music.map(|(facts, ..)| facts), music.map_or(0.0, |m| m.2));
+        self.kicks.step(dt, facts_now, share);
+        let at = landing.map(|l| (rest_x(l.x), l.age));
+        self.swell.step(dt, facts_now, at, share);
+        let burst = facts_now.and_then(|facts| burst(landing, facts));
+        self.mist.step(dt, burst, share);
         self.reacting = music.map_or_else(Reacting::still, |(facts, place, share)| Reacting {
             heights: ridge::heights(&facts.levels, share),
             markers: floor::markers(self.layout, facts.f_peak, share),
@@ -492,6 +504,11 @@ impl Stage {
             self.front.clear();
             self.figure.draw(&mut self.front, layout.figure(), scene);
             renderer.batch(&self.front);
+        }
+        if renderer.layer(Layer::Mist) {
+            self.fog.clear();
+            self.mist.draw(&mut self.fog, layout, scene, self.energy);
+            renderer.batch(&self.fog);
         }
         Ok(())
     }
@@ -630,6 +647,23 @@ fn draw_texts(
     Ok(())
 }
 
+/// A figure x in px on the stage at rest.
+fn rest_x(x: f32) -> f32 {
+    Layout { dx: 0.0, dy: 0.0 }.figure().x(x)
+}
+
+/// The mist a beat sends where the hand landed, once the beats are locked.
+fn burst(landing: Option<Landing>, facts: &Facts) -> Option<Burst> {
+    let (landing, beat) = (landing?, facts.beats[0]?);
+    (facts.source != Source::Onsets).then_some(Burst {
+        x: rest_x(landing.x),
+        age: landing.age,
+        strength: beat.strength,
+        known: beat.downbeat,
+        id: beat.id,
+    })
+}
+
 /// The figure conducts while a track plays and rests otherwise.
 fn pose(mode: Mode) -> Pose {
     match mode {
@@ -709,6 +743,38 @@ mod tests {
     use super::*;
     use crate::screen::Screen;
     use std::sync::Arc;
+
+    #[test]
+    fn a_locked_landing_sends_mist_from_the_hand_s_place() {
+        use super::super::hand::{Landing, AXIS};
+        use super::super::wave::tests::beat;
+        let landing = Landing {
+            x: AXIS + 10.0,
+            age: 0.02,
+            touched: true,
+        };
+        let mut facts = beat(7, 0.02, 0.8, None);
+        facts.beats[0] = facts.beats[0].map(|b| crate::music::Beat {
+            downbeat: true,
+            ..b
+        });
+        let rest = Layout::at(0.0).figure();
+        let got = burst(Some(landing), &facts).expect("a burst");
+        assert_eq!(
+            got,
+            Burst {
+                x: Layout { dx: 0.0, dy: 0.0 }.figure().x(AXIS + 10.0),
+                age: 0.02,
+                strength: 0.8,
+                known: true,
+                id: 7,
+            }
+        );
+        assert!(got.x > rest.x - 100.0, "in px, not in figure units");
+        assert_eq!(burst(None, &facts), None);
+        facts.source = crate::music::Source::Onsets;
+        assert_eq!(burst(Some(landing), &facts), None, "not locked");
+    }
 
     /// Text at half its size per character.
     fn width(_: Face, size: i32, text: &str) -> i32 {

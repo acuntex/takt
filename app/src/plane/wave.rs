@@ -183,6 +183,7 @@ impl Swell {
     }
 
     /// How much smaller every dot is now, 0 to `INHALE`.
+    #[cfg(test)]
     pub fn inhale(&self) -> f32 {
         self.inhale
     }
