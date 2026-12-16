@@ -124,8 +124,8 @@ exclude_re = [
   '^src/music\.rs:\d+:21: replace \+ with - in Music::pulse_beat',
   '^src/music\.rs:\d+:18: replace \+= with (-=|\*=) in Music::pulse_beat',
   '^src/music\.rs:\d+:56: replace / with \* in Music::half_period',
-  # `sample.age < span` in `Figure::ribbon` against `<=`: a sample exactly as old as the ribbon is long
-  # has the radius 0, which draws nothing.
+  # `s.age < span` in `Figure::ribbon` against `<=`: the span is eased all the time, so a sample is
+  # exactly as old as it only by a coincidence of f32, and then its radius is 0.
   '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::ribbon',
   # `up < 0.5` and `u < REBOUND` against `<=` in `Flight::at`: the two curves meet there, so both give
   # the same point.
