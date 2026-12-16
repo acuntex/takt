@@ -111,4 +111,17 @@ exclude_re = [
   '^src/music\.rs:\d+:39: replace <= with > in Music::step',
   '^src/music\.rs:\d+:9: replace Music::sound with \(\)',
   '^src/music\.rs:\d+:17: replace \+ with - in Music::server_beat',
+  # The same loop asks again after every beat, so it ends only if the next one lies after the last:
+  # with that bound turned round or moved before the last beat, the same beat comes back for ever.
+  '^src/music\.rs:\d+:59: replace >= with < in Music::server_beat',
+  '^src/music\.rs:\d+:17: replace \+ with - in Music::pulse_beat',
+  '^src/music\.rs:\d+:42: replace >= with < in Music::pulse_beat',
+  '^src/music\.rs:\d+:9: replace Music::half_period -> Duration with Default::default\(\)',
+  # The loop in `Music::pulse_beat` counts up to the first beat after that bound: with the count or the
+  # beat's time running backwards or standing still it never gets there, and with a bound of days
+  # it counts millions of beats in every step.
+  '^src/music\.rs:\d+:30: replace - with / in Music::pulse_beat',
+  '^src/music\.rs:\d+:21: replace \+ with - in Music::pulse_beat',
+  '^src/music\.rs:\d+:18: replace \+= with (-=|\*=) in Music::pulse_beat',
+  '^src/music\.rs:\d+:56: replace / with \* in Music::half_period',
 ]
