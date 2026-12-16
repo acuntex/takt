@@ -52,6 +52,7 @@ mod settings;
 mod settings_draw;
 mod shadow;
 mod shapes;
+mod sheet_draw;
 mod stage;
 mod status;
 mod still;
@@ -257,6 +258,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         None => None,
     };
     let renderer = Renderer::new(gl)?;
+    if let Some(still) = still.as_ref().filter(|still| still.shapes()) {
+        sheet_draw::draw(&renderer);
+        return pixels::save_png(&renderer.read_frame(), &still.path);
+    }
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);

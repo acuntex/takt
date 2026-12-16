@@ -95,6 +95,7 @@ api!(Gl, "libGLESv2.so.2",
     glUniform4f(c_int, f32, f32, f32, f32);
     glVertexAttribPointer(u32, c_int, u32, u8, c_int, *const c_void);
     glEnableVertexAttribArray(u32);
+    glDisableVertexAttribArray(u32);
     glDrawArrays(u32, c_int, c_int);
     glGenTextures(c_int, *mut u32);
     glBindTexture(u32, u32);

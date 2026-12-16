@@ -1,13 +1,15 @@
-//! Textured quads, the only thing the screen is made of.
+//! Textured quads and batches of flat shapes, what the screen is made of.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 
+use crate::batch::{Batch, Vertex};
 use crate::ffi::Gl;
 use crate::pixels::{self, Rgba};
 
 pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 
+const GL_TRIANGLES: u32 = 4;
 const GL_TRIANGLE_STRIP: u32 = 5;
 const GL_ONE: u32 = 1;
 const GL_SRC_ALPHA: u32 = 0x0302;
@@ -111,6 +113,32 @@ void main() {
   c = mix(c, lifted, 1.0 - smoothstep(0.9, 1.0, shade.y));
   vec4 n = texture2D(noise, gl_FragCoord.xy / 64.0);
   gl_FragColor = vec4(c + (n.r + n.g - 1.0) * dither / 255.0, shade.z);
+}";
+
+/// Flat shapes of a `Batch` (see `batch`), in screen pixels: moved by the block (`move` is its
+/// scale and offset about the screen's centre) and handed their own coordinates.
+const SHAPE_VERTEX: &CStr = c"attribute vec2 pos; attribute vec2 local; attribute vec3 shape;
+attribute vec4 ink; uniform vec3 move; varying vec2 l; varying vec3 s; varying vec4 c;
+void main() {
+  l = local; s = shape; c = ink;
+  vec2 p = vec2(960.0, 540.0) + (pos - vec2(960.0, 540.0)) * move.x + move.yz;
+  gl_Position = vec4(p.x / 960.0 - 1.0, 1.0 - p.y / 540.0, 0.0, 1.0);
+}";
+/// The distance from the pixel to the outline of its shape's rounded box (half size `s.xy`,
+/// corner radius `s.z`), in screen pixels (times the block's scale, `fade.x`), covers it from full
+/// half a pixel inside to nothing half a pixel outside. Only the alpha takes the coverage, the
+/// block's alpha (`fade.y`) and nothing of the veil, which darkens the colour (`fade.z` is what it
+/// keeps). The precision is high where there is one: `l` runs to a thousand pixels.
+const SHAPE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 l; varying vec3 s; varying vec4 c; uniform vec3 fade;
+void main() {
+  vec2 q = abs(l) - (s.xy - s.z);
+  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s.z;
+  gl_FragColor = vec4(c.rgb * fade.z, c.a * fade.y * clamp(0.5 - d * fade.x, 0.0, 1.0));
 }";
 
 /// The field stretched over the frame: the field as it is (its texels are the blocks of the
@@ -296,6 +324,7 @@ pub struct Renderer {
     /// The noise the dither reads, on texture unit 1 for good.
     _noise: Texture,
     tilt: TiltProgram,
+    shape: ShapeProgram,
     /// How the room's noise is laid, read once at start.
     dither: crate::dither::Mode,
     /// The layers left out by the start-up switch, read once at start.
@@ -308,14 +337,20 @@ impl Renderer {
     /// Needs a current GL context; it and every texture stay on this thread.
     pub fn new(gl: Gl) -> Result<Self, String> {
         // SAFETY: the caller made a context current; all pointers are live for their call.
-        let (program, tint, room, compose, tilt) = unsafe {
+        let (program, tint, room, compose, tilt, shape) = unsafe {
             let tilt_program = link(&gl, TILT)?;
             let tilt = TiltProgram {
                 id: tilt_program,
                 tint: (gl.glGetUniformLocation)(tilt_program, c"tint".as_ptr()),
                 half: (gl.glGetUniformLocation)(tilt_program, c"extent".as_ptr()),
             };
-            let room_program = link_with(&gl, ROOM_VERTEX, ROOM)?;
+            let shape_program = link_with(&gl, SHAPE_VERTEX, SHAPE, &SHAPE_ATTRIBUTES)?;
+            let shape = ShapeProgram {
+                id: shape_program,
+                place: (gl.glGetUniformLocation)(shape_program, c"move".as_ptr()),
+                fade: (gl.glGetUniformLocation)(shape_program, c"fade".as_ptr()),
+            };
+            let room_program = link_with(&gl, ROOM_VERTEX, ROOM, &ATTRIBUTES)?;
             let room = RoomProgram {
                 id: room_program,
                 mixc: (gl.glGetUniformLocation)(room_program, c"mixc".as_ptr()),
@@ -361,6 +396,7 @@ impl Renderer {
                 room,
                 compose,
                 tilt,
+                shape,
             )
         };
         let white = upload(
@@ -403,6 +439,7 @@ impl Renderer {
             field_key: std::cell::Cell::new(None),
             _noise: noise,
             tilt,
+            shape,
             dither,
             layers: crate::layers::Layers::read(),
             white,
@@ -518,6 +555,75 @@ impl Renderer {
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
             (self.gl.glVertexAttribPointer)(1, 2, GL_FLOAT, 0, stride, uv);
             (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+            (self.gl.glUseProgram)(self.program);
+        }
+    }
+
+    /// Draws every shape of `batch` in one call, back to front, over what is drawn so far; the veil
+    /// and the block apply as to `draw`.
+    pub fn batch(&self, batch: &Batch) {
+        let vertices = batch.vertices();
+        if vertices.is_empty() {
+            return;
+        }
+        let block = self.block.get().unwrap_or(Block {
+            scale: 1.0,
+            dx: 0.0,
+            dy: 0.0,
+            alpha: 1.0,
+        });
+        let stride = std::mem::size_of::<Vertex>() as c_int;
+        let field = |offset: usize| -> *const c_void {
+            vertices.as_ptr().cast::<u8>().wrapping_add(offset).cast()
+        };
+        // SAFETY: `vertices` lives until glDrawArrays has read it, the offsets are its fields';
+        // the extra attributes are switched off and the other program is put back.
+        unsafe {
+            (self.gl.glUseProgram)(self.shape.id);
+            (self.gl.glUniform3f)(self.shape.place, block.scale, block.dx, block.dy);
+            (self.gl.glUniform3f)(
+                self.shape.fade,
+                block.scale,
+                block.alpha,
+                1.0 - self.veil.get(),
+            );
+            (self.gl.glEnableVertexAttribArray)(2);
+            (self.gl.glEnableVertexAttribArray)(3);
+            (self.gl.glVertexAttribPointer)(
+                0,
+                2,
+                GL_FLOAT,
+                0,
+                stride,
+                field(std::mem::offset_of!(Vertex, pos)),
+            );
+            (self.gl.glVertexAttribPointer)(
+                1,
+                2,
+                GL_FLOAT,
+                0,
+                stride,
+                field(std::mem::offset_of!(Vertex, local)),
+            );
+            (self.gl.glVertexAttribPointer)(
+                2,
+                3,
+                GL_FLOAT,
+                0,
+                stride,
+                field(std::mem::offset_of!(Vertex, shape)),
+            );
+            (self.gl.glVertexAttribPointer)(
+                3,
+                4,
+                GL_UNSIGNED_BYTE,
+                1,
+                stride,
+                field(std::mem::offset_of!(Vertex, new)),
+            );
+            (self.gl.glDrawArrays)(GL_TRIANGLES, 0, vertices.len() as c_int);
+            (self.gl.glDisableVertexAttribArray)(2);
+            (self.gl.glDisableVertexAttribArray)(3);
             (self.gl.glUseProgram)(self.program);
         }
     }
@@ -702,6 +808,12 @@ struct TiltProgram {
     half: c_int,
 }
 
+struct ShapeProgram {
+    id: u32,
+    place: c_int,
+    fade: c_int,
+}
+
 struct ComposeProgram {
     id: u32,
     shade: c_int,
@@ -800,22 +912,35 @@ struct RoomProgram {
     dither: c_int,
 }
 
-/// Links the shared vertex shader with `fragment`, attributes 0 and 1 as everywhere.
+/// The attributes of the textured programs, at locations 0 and 1, which stay switched on.
+const ATTRIBUTES: [&CStr; 2] = [c"position", c"uv"];
+/// The shapes' attributes: 0 and 1 as above, 2 and 3 only switched on while a batch is drawn.
+const SHAPE_ATTRIBUTES: [&CStr; 4] = [c"pos", c"local", c"shape", c"ink"];
+
+/// Links the shared vertex shader with `fragment`.
 ///
 /// # Safety
 /// Needs a current GL context.
 unsafe fn link(gl: &Gl, fragment: &CStr) -> Result<u32, String> {
-    link_with(gl, VERTEX, fragment)
+    link_with(gl, VERTEX, fragment, &ATTRIBUTES)
 }
 
+/// Links the two shaders, the attributes at their places in `attributes`.
+///
 /// # Safety
 /// Needs a current GL context.
-unsafe fn link_with(gl: &Gl, vertex: &CStr, fragment: &CStr) -> Result<u32, String> {
+unsafe fn link_with(
+    gl: &Gl,
+    vertex: &CStr,
+    fragment: &CStr,
+    attributes: &[&CStr],
+) -> Result<u32, String> {
     let program = (gl.glCreateProgram)();
     (gl.glAttachShader)(program, shader(gl, GL_VERTEX_SHADER, vertex)?);
     (gl.glAttachShader)(program, shader(gl, GL_FRAGMENT_SHADER, fragment)?);
-    (gl.glBindAttribLocation)(program, 0, c"position".as_ptr());
-    (gl.glBindAttribLocation)(program, 1, c"uv".as_ptr());
+    for (location, name) in attributes.iter().enumerate() {
+        (gl.glBindAttribLocation)(program, location as u32, name.as_ptr());
+    }
     (gl.glLinkProgram)(program);
     let mut linked = 0;
     (gl.glGetProgramiv)(program, GL_LINK_STATUS, &mut linked);
