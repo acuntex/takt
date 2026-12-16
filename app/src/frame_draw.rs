@@ -9,7 +9,7 @@ use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer, Texture};
 use crate::figure_draw::{self, FigureArt};
-use crate::plane::stage::{Content, Stage as Plane};
+use crate::plane::stage::Stage as Plane;
 use crate::restart_draw::HintArt;
 use crate::scene::{self, Stage};
 use crate::screen;
@@ -17,7 +17,7 @@ use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
 use crate::volume_draw::VolumeArt;
-use crate::{anim, figure, handover, idle, intro, react, restart, stage};
+use crate::{anim, figure, handover, idle, intro, plane, react, restart, stage};
 
 /// What is built when it is first shown. Owns the intro's figure and the test gradient too.
 pub struct Art {
@@ -105,7 +105,7 @@ impl Art {
             // No screen yet: the splash colour with the figure, conducting.
             draw_waiting(renderer, &self.figure, stage, since, beats_heard, reaction);
         } else {
-            let track = Content::of(view).is_some();
+            let track = plane::stage::shows(view);
             let flying = matches!(opening, Opening::Flight { ms, .. } if ms < intro::FLIGHT_MS);
             if track {
                 plane.draw(renderer, fonts, view, !flying)?;

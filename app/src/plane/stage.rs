@@ -34,19 +34,24 @@ pub struct Content {
     pub cover_id: u64,
 }
 
+/// Whether `view` has a track, so the stage draws it.
+pub fn shows(view: &View) -> bool {
+    match view.mode {
+        Mode::Playing | Mode::Paused | Mode::Offline => true,
+        Mode::Brand(_) => false,
+    }
+}
+
 impl Content {
     /// The content `view` shows; `None` without a track.
     pub fn of(view: &View) -> Option<Self> {
-        match view.mode {
-            Mode::Playing | Mode::Paused | Mode::Offline => Some(Self {
-                title: view.title.clone(),
-                artist: view.artist.clone(),
-                album: view.album.clone(),
-                cover: view.cover.clone(),
-                cover_id: view.cover_id,
-            }),
-            Mode::Brand(_) => None,
-        }
+        shows(view).then(|| Self {
+            title: view.title.clone(),
+            artist: view.artist.clone(),
+            album: view.album.clone(),
+            cover: view.cover.clone(),
+            cover_id: view.cover_id,
+        })
     }
 
     /// Whether `view` shows this content: the same words and the same cover.
@@ -164,6 +169,9 @@ struct Labels {
     time: Label,
     total: Label,
     line: Label,
+    /// The ascents of time, total and line, asked of the fonts once: each ask takes the lock the
+    /// worker holds while it rasterises.
+    ascents: [Option<f32>; 3],
     /// The words of time and total and the seconds they were made for: made anew only when those
     /// change.
     words: [(Option<u64>, String); 2],
@@ -214,6 +222,7 @@ impl Stage {
                 total: Label::new(),
                 line: Label::new(),
                 words: Default::default(),
+                ascents: [None; 3],
             },
             back: Batch::default(),
             floor: Batch::default(),
@@ -223,15 +232,18 @@ impl Stage {
 
     /// The content `view` needs pictures for, once: neither on screen nor asked for already.
     pub fn wants(&mut self, view: &View) -> Option<Content> {
-        let content = Content::of(view)?;
-        let shown = self.shown.as_ref().map(|s| &s.content);
-        if shown
-            .into_iter()
-            .chain(&self.wanted)
-            .any(|c| c.same(&content))
-        {
+        if !shows(view) {
             return None;
         }
+        if self.ready(view) {
+            // Back to what is on screen: a plan on its way is not wanted any more.
+            self.wanted = None;
+            return None;
+        }
+        if self.wanted.as_ref().is_some_and(|w| w.shown_by(view)) {
+            return None;
+        }
+        let content = Content::of(view)?;
         self.wanted = Some(content.clone());
         Some(content)
     }
@@ -356,18 +368,15 @@ impl Stage {
         if !renderer.layer(Layer::Cover) {
             return;
         }
-        match &view.cover {
-            Cover::Image(_) => {
-                let texture = self
-                    .shown
-                    .as_ref()
-                    .filter(|s| s.content.cover_id == view.cover_id)
-                    .and_then(|s| s.cover.as_ref());
-                if let Some(texture) = texture {
+        let shown = self.shown.as_ref();
+        match pick_cover(shown.map(|s| &s.content), view) {
+            Pick::Nothing => {}
+            Pick::Shown => {
+                if let Some(texture) = shown.and_then(|s| s.cover.as_ref()) {
                     renderer.draw(texture, cover::rect(self.layout), [1.0; 4]);
                 }
             }
-            Cover::Sleeve => {
+            Pick::Sleeve => {
                 let (field, wedge) = cover::sleeve(self.layout);
                 let shade = |y| tint(set_luma(view.scene.floor_played, y), 1.0);
                 self.back.clear();
@@ -401,14 +410,26 @@ fn draw_texts(
             time,
             scene.artist,
         )?;
-        let end = put(renderer, fonts, &labels.time, Face::Display, places.time);
+        let end = put(
+            renderer,
+            (fonts, &mut labels.ascents[0]),
+            &labels.time,
+            Face::Display,
+            places.time,
+        );
         if let Some(duration) = view.duration_ms {
             let total = words(total_words, duration, texts::total);
             labels
                 .total
                 .set(renderer, fonts, texts::TOTAL_SIZE, total, scene.album)?;
             let at = (end + texts::TOTAL_GAP, places.time.1);
-            put(renderer, fonts, &labels.total, Face::Sans, at);
+            put(
+                renderer,
+                (fonts, &mut labels.ascents[1]),
+                &labels.total,
+                Face::Sans,
+                at,
+            );
         }
     }
     labels.line.set_tracked(
@@ -420,8 +441,37 @@ fn draw_texts(
         line,
         knowledge_colour(scene, settled),
     )?;
-    put(renderer, fonts, &labels.line, Face::Sans, places.knowledge);
+    put(
+        renderer,
+        (fonts, &mut labels.ascents[2]),
+        &labels.line,
+        Face::Sans,
+        places.knowledge,
+    );
     Ok(())
+}
+
+/// What stands where the cover goes.
+#[derive(Debug, PartialEq)]
+enum Pick {
+    /// The picture of the content on the stage.
+    Shown,
+    Sleeve,
+    Nothing,
+}
+
+/// The cover to draw for `view` while `shown` is on the stage: the shown picture as long as it is
+/// this track's or its successor is not made yet (the words still match), so a new cover replaces
+/// the old one without a gap; else the sleeve if the view has one.
+fn pick_cover(shown: Option<&Content>, view: &View) -> Pick {
+    match (shown, &view.cover) {
+        (Some(c), _) if c.cover_id == view.cover_id || c.words_of(view) => match c.cover {
+            Cover::Image(_) => Pick::Shown,
+            Cover::Sleeve => Pick::Sleeve,
+        },
+        (_, Cover::Sleeve) => Pick::Sleeve,
+        (_, Cover::Image(_)) => Pick::Nothing,
+    }
 }
 
 /// The knowledge line's colour, `settled` of the way from fresh to rest.
@@ -430,11 +480,18 @@ fn knowledge_colour(scene: &Scene, settled: f32) -> [u8; 3] {
 }
 
 /// Draws `label` with its baseline at `at`; where it ends on the right.
-fn put(renderer: &Renderer, fonts: &Fonts, label: &Label, face: Face, at: (f32, f32)) -> f32 {
+/// `ascent` is that of the label's face and size, kept once known.
+fn put(
+    renderer: &Renderer,
+    (fonts, ascent): (&Fonts, &mut Option<f32>),
+    label: &Label,
+    face: Face,
+    at: (f32, f32),
+) -> f32 {
     let Some(texture) = &label.texture else {
         return at.0;
     };
-    let ascent = fonts.ascent(face, label.size()) as f32;
+    let ascent = *ascent.get_or_insert_with(|| fonts.ascent(face, label.size()) as f32);
     let rect = Rect {
         x: at.0,
         y: at.1 - ascent,
@@ -584,6 +641,78 @@ mod tests {
         assert!((top + side * 0.25 - field.plane).abs() < 1e-3);
         assert!((side - 100.0 * field.unit).abs() < 1e-3);
         assert_eq!((t, hand, alpha), (v.scene.t, v.scene.hand_low, 1.0));
+    }
+
+    #[test]
+    fn a_new_cover_replaces_the_old_without_a_gap() {
+        let image = || Cover::Image(Arc::new(Rgba::default()));
+        let mut old = view(Mode::Playing);
+        old.cover = image();
+        let shown = Content::of(&old).unwrap();
+        // The same track's next picture, still being made: the old one stays.
+        let mut art = view(Mode::Playing);
+        art.cover = image();
+        art.cover_id += 2;
+        assert_eq!(pick_cover(Some(&shown), &art), Pick::Shown);
+        // A new title with its new picture, neither made yet: nothing old stands under it.
+        art.title = "Another".into();
+        assert_eq!(pick_cover(Some(&shown), &art), Pick::Nothing);
+        // A new title without art: its sleeve at once.
+        art.cover = Cover::Sleeve;
+        assert_eq!(pick_cover(Some(&shown), &art), Pick::Sleeve);
+        assert_eq!(pick_cover(None, &old), Pick::Nothing);
+        // A shown sleeve stays until the picture is made.
+        let mut sleeve = view(Mode::Playing);
+        sleeve.cover = Cover::Sleeve;
+        let shown = Content::of(&sleeve).unwrap();
+        assert_eq!(pick_cover(Some(&shown), &old), Pick::Sleeve);
+    }
+
+    #[test]
+    fn a_return_to_the_shown_track_drops_the_plan_on_its_way() {
+        let mut stage = Stage::new(Instant::now());
+        let a = view(Mode::Playing);
+        let first = stage.wants(&a).unwrap();
+        stage.wanted = None;
+        stage.shown = Some(Shown {
+            content: first,
+            cover: None,
+            title: (title::fit("", &|_, _| 0), Vec::new()),
+            artist: None,
+            album: None,
+        });
+        let mut b = view(Mode::Playing);
+        b.title = "Another".into();
+        let next = stage.wants(&b).unwrap();
+        assert!(stage.wants(&a).is_none());
+        assert!(
+            !stage.accepts(&plan_of(next)),
+            "B's plan would hide A's words"
+        );
+    }
+
+    #[test]
+    fn a_recorded_session_has_a_stage_with_known_beats() {
+        use crate::session::Player;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/session");
+        let base = Instant::now();
+        let mut player = Player::open(&dir, base).unwrap();
+        let mut stage = Stage::new(player.at(0.0));
+        let mut view = None;
+        for ms in (0..21_000_u32).step_by(20) {
+            let now = player.at(f64::from(ms));
+            let v = player.view(now).unwrap();
+            player.react(now, v.playing, false);
+            stage.step(now, &v, player.facts());
+            view = Some(v);
+        }
+        let view = view.unwrap();
+        assert!(shows(&view) && stage.wants(&view).is_some());
+        assert!(
+            stage.knowledge.text().starts_with("BEATS KNOWN · 4/4"),
+            "{}",
+            stage.knowledge.text()
+        );
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::dock::{Dock, Playing};
 use crate::draw::Renderer;
 use crate::frame_draw::{Art, Moment, Opening};
 use crate::pixels;
-use crate::plane::stage::{make, Content, Stage as Plane};
+use crate::plane::stage::{make, shows, Stage as Plane};
 use crate::scene::{Fixed, Scene, Stage};
 use crate::session::{Player, Span};
 use crate::settings::Settings;
@@ -40,7 +40,7 @@ pub fn shoot(
     for (ms, frame) in span.steps() {
         let now = player.at(ms);
         let view = player.view(now)?;
-        if Content::of(&view).is_some() {
+        if shows(&view) {
             // No worker: the pictures are made here, the clock waits for them.
             if let Some(content) = plane.wants(&view) {
                 plane.take(renderer, make(fonts, content)?);

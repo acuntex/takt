@@ -531,7 +531,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
-        if plane::stage::Content::of(&view).is_some() {
+        if plane::stage::shows(&view) {
             // A track's pictures take a few hundred milliseconds on the TV: a worker makes them
             // while the loop keeps drawing; the newest is shown as soon as it is there.
             if let Some(content) = plane.wants(&view) {
@@ -562,7 +562,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
 
         if let Some(still) = &still {
             // A still of a track waits for its pictures.
-            if plane::stage::Content::of(&view).is_some() && !plane.ready(&view) {
+            if plane::stage::shows(&view) && !plane.ready(&view) {
                 std::thread::sleep(FRAME);
                 continue;
             }
@@ -631,9 +631,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
             // The empty "waiting" screen is not worth turning the room on for: the first status
             // comes within this time or the screen shows what it has.
-            let shown = match plane::stage::Content::of(&view) {
-                Some(_) => plane.ready(&view),
-                None => stage.has_scene() && !stage.stale(&view),
+            let shown = if plane::stage::shows(&view) {
+                plane.ready(&view)
+            } else {
+                stage.has_scene() && !stage.stale(&view)
             };
             let ready = shown && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
             if ready {
