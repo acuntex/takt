@@ -368,7 +368,7 @@ impl SettingsArt {
         }
 
         // The text sits at its own place and scales with the panel.
-        let put = |renderer: &Renderer, label: &Label, x: f32, y: f32, color: [f32; 4]| {
+        let put = |renderer: &Renderer, label: &Label, x: f32, y: f32, a: f32| {
             if let Some(texture) = &label.texture {
                 let r = place(Rect {
                     x,
@@ -376,7 +376,7 @@ impl SettingsArt {
                     w: texture.width as f32,
                     h: texture.height as f32,
                 });
-                renderer.draw(texture, r, color);
+                renderer.draw(texture, r, tint(label.color(), a));
             }
         };
         let height_of = |label: &Label| label.texture.as_ref().map_or(0.0, |t| t.height as f32);
@@ -388,13 +388,7 @@ impl SettingsArt {
 
         self.title
             .set_face(renderer, fonts, Face::Display, 64, "SETTINGS", light)?;
-        put(
-            renderer,
-            &self.title,
-            CONTENT_X,
-            PANEL.y + 24.0,
-            tint(light, 1.0),
-        );
+        put(renderer, &self.title, CONTENT_X, PANEL.y + 24.0, 1.0);
         let sub = format!("{} \u{b7} Takt {}", show.player, show.version);
         self.sub.set(renderer, fonts, 28, &sub, sand)?;
         put(
@@ -402,7 +396,7 @@ impl SettingsArt {
             &self.sub,
             CONTENT_X,
             PANEL.y + 24.0 + 80.0 + 4.0,
-            tint(sand, 1.0),
+            1.0,
         );
 
         // The rows share one template: a hairline on top, the label, the value, the controls.
@@ -430,13 +424,7 @@ impl SettingsArt {
         for (i, top) in ROW_TOPS.iter().enumerate() {
             // A row with no value on the left centres its label.
             let down = if matches!(i, 3 | 4) { 40.0 } else { 16.0 };
-            put(
-                renderer,
-                &self.labels[i],
-                CONTENT_X,
-                top + down,
-                tint(sand, 1.0),
-            );
+            put(renderer, &self.labels[i], CONTENT_X, top + down, 1.0);
         }
         let value_y = |row: usize| ROW_TOPS[row] + 46.0;
 
@@ -460,7 +448,7 @@ impl SettingsArt {
             &self.value_pin,
             CONTENT_X,
             value_y(0) + if digits.is_some() { -6.0 } else { 0.0 },
-            tint(light, 1.0),
+            1.0,
         );
 
         // Row 2: the server, with the link on the value's baseline.
@@ -468,13 +456,7 @@ impl SettingsArt {
             fonts.width(Face::Sans, 44, s)
         });
         self.value_server.set(renderer, fonts, 44, &server, light)?;
-        put(
-            renderer,
-            &self.value_server,
-            CONTENT_X,
-            value_y(1),
-            tint(light, 1.0),
-        );
+        put(renderer, &self.value_server, CONTENT_X, value_y(1), 1.0);
         let (word, dot) = match show.link {
             Link::Connected => ("Connected", NEON),
             Link::Connecting => ("Connecting", sand),
@@ -493,13 +475,7 @@ impl SettingsArt {
             }),
             tint(dot, 1.0),
         );
-        put(
-            renderer,
-            &self.link,
-            after + 16.0 + 12.0,
-            word_y,
-            tint(sand, 1.0),
-        );
+        put(renderer, &self.link, after + 16.0 + 12.0, word_y, 1.0);
 
         // Row 3: the player name; while it is edited an underline and a caret.
         let shown = show.draft.unwrap_or(show.player);
@@ -512,13 +488,7 @@ impl SettingsArt {
         let shown = ellipsize(shown, room as i32, &|s| fonts.width(Face::Sans, 44, s));
         self.value_name.set(renderer, fonts, 44, &shown, light)?;
         let name_y = value_y(2);
-        put(
-            renderer,
-            &self.value_name,
-            CONTENT_X,
-            name_y,
-            tint(light, 1.0),
-        );
+        put(renderer, &self.value_name, CONTENT_X, name_y, 1.0);
         if show.draft.is_some() {
             let since = *self.edit_since.get_or_insert(now);
             // A 3 px underline grows in from the left to the text and its caret, never past x 1000,
@@ -578,7 +548,7 @@ impl SettingsArt {
                 value,
                 value_mid() - width_of(value) / 2.0,
                 mid - height_of(value) / 2.0,
-                tint(light, 1.0),
+                1.0,
             );
             for side in 0..2 {
                 let s = button_scale(0.0, self.feel[held[side] as usize].held(now), 0.0);
@@ -611,13 +581,7 @@ impl SettingsArt {
             &format!("Takt {}", show.version),
             light,
         )?;
-        put(
-            renderer,
-            &self.value_about,
-            CONTENT_X,
-            value_y(5),
-            tint(light, 1.0),
-        );
+        put(renderer, &self.value_about, CONTENT_X, value_y(5), 1.0);
 
         // The one help line: the focused row's note, crossfaded when it changes.
         let note = help_for(show);
@@ -635,19 +599,13 @@ impl SettingsArt {
         }
         self.help[0].set(renderer, fonts, 24, note, sand)?;
         let fade = fade_at(self.help_since);
-        put(
-            renderer,
-            &self.help[0],
-            CONTENT_X,
-            HELP_Y,
-            tint(sand, 0.75 * fade),
-        );
+        put(renderer, &self.help[0], CONTENT_X, HELP_Y, 0.75 * fade);
         put(
             renderer,
             &self.help[1],
             CONTENT_X,
             HELP_Y,
-            tint(sand, 0.75 * self.help_from * (1.0 - fade)),
+            0.75 * self.help_from * (1.0 - fade),
         );
 
         // The pill buttons.
@@ -779,7 +737,7 @@ pub fn draw_button(
                     w,
                     h,
                 },
-                tint([255, 255, 255], a),
+                tint(text.color(), a),
             );
         }
     }

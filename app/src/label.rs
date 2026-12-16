@@ -1,4 +1,5 @@
-//! A line of text kept as a texture and rebuilt only when its text or colour changes.
+//! A line of text kept as a white texture, rebuilt only when its text changes; its colour is kept
+//! beside the texture and multiplied in when it is drawn.
 
 use crate::draw::{Renderer, Texture};
 use crate::pixels::Rgba;
@@ -27,11 +28,15 @@ impl Label {
         }
     }
 
-    /// Whether the picture has to be made again: other text, face, size or colour, or none yet.
-    fn stale(&self, face: Face, size: i32, track: i32, text: &str, color: [u8; 3]) -> bool {
+    /// The colour to draw the texture in.
+    pub fn color(&self) -> [u8; 3] {
+        self.color
+    }
+
+    /// Whether the picture has to be made again: other text, face, size or spacing, or none yet.
+    fn stale(&self, face: Face, size: i32, track: i32, text: &str) -> bool {
         !self.has_texture
             || self.text != text
-            || self.color != color
             || self.face != Some(face)
             || self.size != size
             || self.track != track
@@ -49,7 +54,7 @@ impl Label {
         self.set_face(renderer, fonts, Face::Sans, size, text, color)
     }
 
-    /// Sets the text; nothing is rasterised when it is the same text, face, size and colour.
+    /// Sets the text; nothing is rasterised when it is the same text, face and size.
     pub fn set_face(
         &mut self,
         renderer: &Renderer,
@@ -74,14 +79,13 @@ impl Label {
         text: &str,
         color: [u8; 3],
     ) -> Result<(), String> {
-        if !self.stale(face, size, track, text, color) {
+        self.color = color;
+        if !self.stale(face, size, track, text) {
             return Ok(());
         }
-        let image: Option<Rgba> =
-            fonts.line_tracked(face, size, text, [color[0], color[1], color[2], 255], track)?;
+        let image: Option<Rgba> = fonts.line_tracked(face, size, text, track)?;
         self.texture = image.map(|image| renderer.upload(&image));
         self.text = text.to_owned();
-        self.color = color;
         self.face = Some(face);
         self.size = size;
         self.track = track;
@@ -95,22 +99,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_label_is_rebuilt_when_its_text_colour_face_or_size_changes() {
+    fn a_label_is_rebuilt_when_its_text_face_size_or_spacing_changes() {
         let mut label = Label::new();
-        assert!(label.stale(Face::Sans, 30, 0, "Playing", [255, 255, 255]));
+        assert!(label.stale(Face::Sans, 30, 0, "Playing"));
         label.text = "Playing".to_owned();
-        label.color = [255, 255, 255];
         label.face = Some(Face::Sans);
         label.size = 30;
         label.has_texture = true;
-        assert!(!label.stale(Face::Sans, 30, 0, "Playing", [255, 255, 255]));
-        assert!(label.stale(Face::Sans, 30, 0, "Paused", [255, 255, 255]));
-        assert!(label.stale(Face::Sans, 30, 0, "Playing", [10, 10, 10]));
-        assert!(label.stale(Face::Display, 30, 0, "Playing", [255, 255, 255]));
-        assert!(label.stale(Face::Sans, 44, 0, "Playing", [255, 255, 255]));
-        assert!(
-            label.stale(Face::Sans, 30, 3, "Playing", [255, 255, 255]),
-            "letter spacing"
-        );
+        assert!(!label.stale(Face::Sans, 30, 0, "Playing"));
+        assert!(label.stale(Face::Sans, 30, 0, "Paused"));
+        assert!(label.stale(Face::Display, 30, 0, "Playing"));
+        assert!(label.stale(Face::Sans, 44, 0, "Playing"));
+        assert!(label.stale(Face::Sans, 30, 3, "Playing"), "letter spacing");
+    }
+
+    #[test]
+    fn the_colour_is_kept_beside_the_picture() {
+        let mut label = Label::new();
+        label.color = [10, 20, 30];
+        assert_eq!(label.color(), [10, 20, 30]);
     }
 }

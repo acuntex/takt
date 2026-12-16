@@ -52,25 +52,14 @@ impl Fonts {
         })
     }
 
-    /// Rasterises one line; `None` when there is nothing to draw.
-    pub fn line(
-        &self,
-        face: Face,
-        size: i32,
-        text: &str,
-        color: [u8; 4],
-    ) -> Result<Option<Rgba>, String> {
+    /// Rasterises one line in white, the letter shape in the alpha, to be tinted when it is drawn;
+    /// `None` when there is nothing to draw.
+    pub fn line(&self, face: Face, size: i32, text: &str) -> Result<Option<Rgba>, String> {
         let _turn = TTF_LOCK.lock();
-        self.line_locked(face, size, text, color)
+        self.line_locked(face, size, text)
     }
 
-    fn line_locked(
-        &self,
-        face: Face,
-        size: i32,
-        text: &str,
-        color: [u8; 4],
-    ) -> Result<Option<Rgba>, String> {
+    fn line_locked(&self, face: Face, size: i32, text: &str) -> Result<Option<Rgba>, String> {
         let Some(text) = clean(text) else {
             return Ok(None);
         };
@@ -78,7 +67,7 @@ impl Fonts {
         // read within `pitch * h` bytes.
         unsafe {
             let font = self.font(face, size)?;
-            let rendered = (self.ttf.TTF_RenderUTF8_Blended)(font, text.as_ptr(), Color(color));
+            let rendered = (self.ttf.TTF_RenderUTF8_Blended)(font, text.as_ptr(), Color([255; 4]));
             if rendered.is_null() {
                 return Err(self.error("render text"));
             }
@@ -108,19 +97,18 @@ impl Fonts {
         face: Face,
         size: i32,
         text: &str,
-        color: [u8; 4],
         track: i32,
     ) -> Result<Option<Rgba>, String> {
         let _turn = TTF_LOCK.lock();
         if track == 0 {
-            return self.line_locked(face, size, text, color);
+            return self.line_locked(face, size, text);
         }
         let mut glyphs = Vec::new();
         let mut x = 0;
         for c in text.chars() {
             let one = c.to_string();
             let advance = self.width_locked(face, size, &one);
-            if let Some(image) = self.line_locked(face, size, &one, color)? {
+            if let Some(image) = self.line_locked(face, size, &one)? {
                 glyphs.push((x, image));
             }
             x += advance + track;

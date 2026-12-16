@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crate::button::{Feel, FOCUS_MS};
 use crate::colours::{CREAM, INK, SAND};
-use crate::draw::{Rect, Renderer, Texture};
+use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::empty::{BUTTONS, NOTE_Y};
 use crate::label::Label;
 use crate::restart::{Button, View};
@@ -117,7 +117,7 @@ impl HintArt {
                         w,
                         h,
                     },
-                    [1.0, 1.0, 1.0, alpha],
+                    tint(self.note.color(), alpha),
                 );
             }
         }

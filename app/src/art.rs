@@ -255,8 +255,9 @@ pub fn gradient_strip(steps: u32) -> Rgba {
     }
 }
 
-/// A right-pointing triangle filling the picture, edges antialiased by 4x4 sampling.
-pub fn triangle(width: u32, height: u32, color: [u8; 3]) -> Rgba {
+/// A right-pointing white triangle filling the picture, edges antialiased by 4x4 sampling; it is
+/// tinted when it is drawn.
+pub fn triangle(width: u32, height: u32) -> Rgba {
     let inside = |x: f32, y: f32| {
         let (u, v) = (x / width as f32, y / height as f32);
         u <= 1.0 && (v - 0.5).abs() <= 0.5 * (1.0 - u)
@@ -274,7 +275,7 @@ pub fn triangle(width: u32, height: u32, color: [u8; 3]) -> Rgba {
                     hits += u32::from(inside(fx, fy));
                 }
             }
-            data.extend([color[0], color[1], color[2], (hits * 255 / 16) as u8]);
+            data.extend([255, 255, 255, (hits * 255 / 16) as u8]);
         }
     }
     Rgba {
@@ -451,10 +452,14 @@ mod tests {
 
     #[test]
     fn a_triangle_points_right() {
-        let t = triangle(32, 32, [255, 0, 0]);
+        let t = triangle(32, 32);
         assert_eq!(pixel(&t, 2, 16)[3], 255);
         assert_eq!(pixel(&t, 30, 1)[3], 0);
-        assert_eq!(pixel(&t, 2, 16)[..3], [255, 0, 0]);
+        assert_eq!(
+            pixel(&t, 2, 16)[..3],
+            [255, 255, 255],
+            "white, tinted when drawn"
+        );
     }
 
     #[test]

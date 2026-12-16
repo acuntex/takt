@@ -270,7 +270,7 @@ impl DockArt {
                     w: texture.width as f32,
                     h: texture.height as f32,
                 };
-                renderer.draw(texture, rect, tint(p.text, 0.85));
+                renderer.draw(texture, rect, tint(self.elapsed.color(), 0.85));
             }
             if let Some(texture) = &self.remaining.texture {
                 let rect = Rect {
@@ -279,7 +279,7 @@ impl DockArt {
                     w: texture.width as f32,
                     h: texture.height as f32,
                 };
-                renderer.draw(texture, rect, tint(p.text, 0.85));
+                renderer.draw(texture, rect, tint(self.remaining.color(), 0.85));
             }
         }
 
@@ -412,7 +412,7 @@ impl DockArt {
                             w,
                             h,
                         },
-                        tint([255, 255, 255], color_alpha),
+                        tint(label.color(), color_alpha),
                     );
                 }
             }
@@ -434,7 +434,7 @@ impl DockArt {
                 w: texture.width as f32,
                 h: texture.height as f32,
             };
-            renderer.draw(texture, rect, tint(p.text, 0.85));
+            renderer.draw(texture, rect, tint(self.state.color(), 0.85));
         }
         Ok(())
     }
