@@ -7,6 +7,7 @@ mod avail;
 mod button;
 mod calib;
 mod client;
+mod colours;
 mod control;
 mod dance;
 mod dither;

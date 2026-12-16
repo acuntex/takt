@@ -1,5 +1,6 @@
 //! Picture maths for the screen, all on RGBA pixels so it runs (and is tested) without a GPU.
 
+use crate::colours::{GRADIENT_FROM, GRADIENT_TO, ROOM_INDIGO, ROOM_NIGHT, ROOM_VIOLET};
 use crate::pixels::Rgba;
 
 /// The centre square of `image`, averaged down to `side` x `side`. Never larger than the source.
@@ -82,9 +83,6 @@ pub fn sleeve(side: u32, from: [u8; 3], to: [u8; 3]) -> Rgba {
 /// The empty screens' room: night with a violet-deep glow at (30 %, 35 %) and an indigo one at
 /// (72 %, 70 %), both reaching 45 % of the size (the design's radial gradients, opaque).
 pub fn brand_room(width: u32, height: u32) -> Rgba {
-    const NIGHT: [f32; 3] = [6.0, 13.0, 39.0];
-    const VIOLET: [f32; 3] = [53.0, 0.0, 86.0];
-    const INDIGO: [f32; 3] = [65.0, 95.0, 206.0];
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {
         for x in 0..width {
@@ -100,9 +98,9 @@ pub fn brand_room(width: u32, height: u32) -> Rgba {
             let (a, b) = (glow(0.30, 0.35), glow(0.72, 0.70) * 0.6);
             let mut pixel = [0_u8; 4];
             for c in 0..3 {
-                let base = NIGHT[c] * (1.0 - a) + VIOLET[c] * a;
+                let base = ROOM_NIGHT[c] * (1.0 - a) + ROOM_VIOLET[c] * a;
                 let noise = dither(x, y);
-                pixel[c] = (base * (1.0 - b) + INDIGO[c] * b + noise)
+                pixel[c] = (base * (1.0 - b) + ROOM_INDIGO[c] * b + noise)
                     .round()
                     .clamp(0.0, 255.0) as u8;
             }
@@ -242,13 +240,11 @@ fn upscale_floats(
 /// One row of `steps` texels from #0b0d12 to #17161c, the test gradient of the TV check; the GPU
 /// stretches it across the screen.
 pub fn gradient_strip(steps: u32) -> Rgba {
-    const FROM: [f32; 3] = [11.0, 13.0, 18.0];
-    const TO: [f32; 3] = [23.0, 22.0, 28.0];
     let mut data = Vec::new();
     for k in 0..steps {
         let t = k as f32 / (steps - 1) as f32;
         for c in 0..3 {
-            data.push((FROM[c] + (TO[c] - FROM[c]) * t).round() as u8);
+            data.push((GRADIENT_FROM[c] + (GRADIENT_TO[c] - GRADIENT_FROM[c]) * t).round() as u8);
         }
         data.push(255);
     }

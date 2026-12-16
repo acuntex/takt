@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use crate::about_draw::AboutArt;
+use crate::colours::{CREAM, NEON, SPLASH};
 use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer, Texture};
@@ -183,7 +184,7 @@ fn draw_waiting(
     react: &react::Reaction,
 ) {
     let dot = handover::dot(since, heard, react);
-    renderer.clear(intro::BACKGROUND);
+    renderer.clear(SPLASH);
     stage.waiting_light(renderer, dot.breath, 160.0);
     let (left, top, side) = intro::BOX;
     let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
@@ -197,7 +198,7 @@ fn draw_waiting(
         },
         dot.phase,
         dot.pop,
-        (colour(intro::STROKE), colour(intro::DOT)),
+        (colour(CREAM), colour(NEON)),
         &dot.trail,
     );
 }
@@ -259,7 +260,7 @@ fn draw_flight(
 /// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
 /// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).
 pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f32, f32, &[f32])) {
-    renderer.clear(intro::BACKGROUND);
+    renderer.clear(SPLASH);
     let (left, top, side) = intro::BOX;
     let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
     let (phase, pop, trail) = dot;
@@ -273,7 +274,7 @@ pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f3
         },
         phase,
         pop,
-        (colour(intro::STROKE), colour(intro::DOT)),
+        (colour(CREAM), colour(NEON)),
         trail,
     );
 }

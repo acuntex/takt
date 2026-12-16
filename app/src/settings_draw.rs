@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use crate::button::{button_scale, Feel, FOCUS_MS};
+use crate::colours::{DANGER, INK, NEON, SETTINGS_SAND};
 use crate::draw::{tint, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::palette::Palette;
@@ -24,9 +25,6 @@ pub const PANEL: Rect = Rect {
 };
 const CONTENT_X: f32 = PANEL.x + 72.0;
 const CONTENT_W: f32 = PANEL.w - 144.0;
-/// The panel and the text on it: one ink, one sand. Sand on ink is about 9:1.
-pub const INK: [u8; 3] = [23, 22, 28];
-const SAND: [u8; 3] = [184, 176, 160];
 /// Six rows from one template, each [`ROW_H`] high: PIN, Server, Player name, TV audio delay, beat
 /// reaction, About. The label sits 16 px below the top, the value 46 px, and every control is
 /// centred 52 px down and ends at the content's right edge.
@@ -348,7 +346,7 @@ impl SettingsArt {
         };
         let tint = |c, a: f32| tint(c, a * alpha);
         let light = p.lt;
-        let sand = SAND;
+        let sand = SETTINGS_SAND;
         renderer.draw(&self.panel, place(PANEL), tint(INK, 0.95));
 
         // The steppers' whole rows take the focus: a faint fill and a ring, under the text.
@@ -478,9 +476,9 @@ impl SettingsArt {
             tint(light, 1.0),
         );
         let (word, dot) = match show.link {
-            Link::Connected => ("Connected", [184, 53, 192]),
+            Link::Connected => ("Connected", NEON),
             Link::Connecting => ("Connecting", sand),
-            Link::Unreachable => ("Unreachable", [232, 84, 75]),
+            Link::Unreachable => ("Unreachable", DANGER),
         };
         self.link.set(renderer, fonts, 28, word, sand)?;
         let after = CONTENT_X + width_of(&self.value_server) + 24.0;

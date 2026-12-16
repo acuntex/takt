@@ -4,12 +4,12 @@
 use std::time::Instant;
 
 use crate::button::{Feel, FOCUS_MS};
+use crate::colours::{CREAM, INK, SAND};
 use crate::draw::{Rect, Renderer, Texture};
 use crate::empty::{BUTTONS, NOTE_Y};
 use crate::label::Label;
 use crate::restart::{Button, View};
-use crate::scene::{LIGHT, SAND};
-use crate::settings_draw::{draw_button, ButtonArt, INK};
+use crate::settings_draw::{draw_button, ButtonArt};
 use crate::shapes;
 use crate::text::Fonts;
 
@@ -68,9 +68,9 @@ impl HintArt {
         } else {
             "Reboot now"
         };
-        self.reboot.set(renderer, fonts, 32, word, LIGHT)?;
+        self.reboot.set(renderer, fonts, 32, word, CREAM)?;
         self.reboot_ink.set(renderer, fonts, 32, word, INK)?;
-        self.not_now.set(renderer, fonts, 32, "Not now", LIGHT)?;
+        self.not_now.set(renderer, fonts, 32, "Not now", CREAM)?;
         self.not_now_ink.set(renderer, fonts, 32, "Not now", INK)?;
         for (i, button) in [Button::Reboot, Button::NotNow].into_iter().enumerate() {
             let held = view.held == Some(button);
@@ -94,7 +94,7 @@ impl HintArt {
                 &art,
                 BUTTONS[i],
                 1.0,
-                LIGHT,
+                CREAM,
                 (self.feel[i].focused(now), self.feel[i].held(now)),
                 buttons,
             );

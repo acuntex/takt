@@ -3,16 +3,11 @@
 //! A missing colour falls back to another field and then to Takt's own; every colour is moved just
 //! far enough that text and shapes stay readable on the dark background.
 
+use crate::colours::{BRAND_BG, BRAND_PRI, CREAM, INK, NEON};
 use crate::status::Colors;
 
 type Rgb = [u8; 3];
 
-const BRAND_BG: Rgb = [37, 16, 58];
-const BRAND_ACC: Rgb = [184, 53, 192];
-const BRAND_PRI: Rgb = [65, 95, 206];
-const BRAND_TEXT: Rgb = [253, 240, 185];
-const BRAND_LIGHT: Rgb = [253, 240, 185];
-const BRAND_ON_LIGHT: Rgb = [23, 22, 28];
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
@@ -43,7 +38,7 @@ impl Palette {
             |x| luminance(x) <= 0.035,
             0.18,
         );
-        let accent = c.accent.or(c.primary).unwrap_or(BRAND_ACC);
+        let accent = c.accent.or(c.primary).unwrap_or(NEON);
         let acc = until(accent, WHITE, |x| contrast(x, bg) >= 3.0, 0.2);
         let pri = until(
             c.primary.or(c.accent).unwrap_or(BRAND_PRI),
@@ -54,9 +49,9 @@ impl Palette {
         let text = c
             .on_dark
             .filter(|&x| contrast(x, bg) >= 7.0)
-            .unwrap_or(BRAND_TEXT);
+            .unwrap_or(CREAM);
         let lt = until(
-            c.background_light.unwrap_or(BRAND_LIGHT),
+            c.background_light.unwrap_or(CREAM),
             WHITE,
             |x| luminance(x) >= 0.6,
             0.25,
@@ -64,7 +59,7 @@ impl Palette {
         let onlt = c
             .on_light
             .filter(|&x| contrast(x, lt) >= 7.0)
-            .unwrap_or(BRAND_ON_LIGHT);
+            .unwrap_or(INK);
         let acc_light = until(accent, BLACK, |x| contrast(x, lt) >= 3.0, 0.15);
         Self {
             bg,
