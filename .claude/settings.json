@@ -9,7 +9,8 @@
       "mcp__ccd_session_mgmt__list_events",
       "mcp__terminal__read_terminal",
       "Bash(gh stack view)",
-      "mcp__music-assistant__call_tool"
+      "mcp__music-assistant__call_tool",
+      "mcp__ccd_pr__set_monitor"
     ],
     "ask": [
       "Edit(/.claude/**)",
