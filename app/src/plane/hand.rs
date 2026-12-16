@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 
+use super::splash;
 use crate::bar::{Place, GUESS, W_GUESSED};
 use crate::music::Facts;
 
@@ -84,6 +85,8 @@ const HURRY_SECS: f32 = 230.0;
 /// time constant with which it changes.
 const SPAN: (f32, f32) = (0.5, 0.75);
 const SPAN_WAITING: f32 = 0.9;
+/// The ribbon's length in the splash, in seconds of the way flown.
+const SPAN_SPLASH: f32 = 0.3;
 const SPAN_TAU: f32 = 0.1;
 /// The way flown is kept in steps of at most this many seconds, and so many of them.
 const STEP: f32 = 0.004;
@@ -130,6 +133,8 @@ struct Flight {
 
 #[derive(Debug, Clone, Copy)]
 enum State {
+    /// The start's way (see `splash`): seconds since the logo started to move.
+    Splash { u: f32 },
     /// Into the crossing and in it.
     Merge { from: Point, v: f32 },
     /// Up to the circle.
@@ -267,8 +272,35 @@ impl Hand {
         }
     }
 
+    /// In the crossing, about to fly the splash.
+    pub fn splash() -> Self {
+        Self {
+            state: State::Splash { u: 0.0 },
+            ..Self::new()
+        }
+    }
+
+    /// A splash still on its way ends at once: the hand stands at the top of its circle.
+    pub fn skip(&mut self) {
+        if self.splash_at().is_some() {
+            self.state = State::Circle { s: 0.0 };
+            self.at = around(0.0);
+            self.grown = 1.0;
+            self.way.clear();
+        }
+    }
+
+    /// The splash's seconds while the hand flies it.
+    pub fn splash_at(&self) -> Option<f32> {
+        match self.state {
+            State::Splash { u } => Some(u),
+            _ => None,
+        }
+    }
+
     /// `dt` seconds on, to the moment of `facts`; `place` is that of the newest beat. While not
-    /// `shown` the hand goes into the crossing and stays there. The landing, if there was one.
+    /// `shown` the hand goes into the crossing and stays there; in the splash only once it has
+    /// landed. The landing, if there was one.
     pub fn step(
         &mut self,
         dt: f32,
@@ -277,7 +309,13 @@ impl Hand {
         shown: bool,
     ) -> Option<Landing> {
         let dt = dt.max(0.0);
-        let flown = dt.min(STALL);
+        let splashing = self.splash_at();
+        // The splash keeps to its clock however long a frame is: it ends in its place.
+        let flown = if splashing.is_some() {
+            dt
+        } else {
+            dt.min(STALL)
+        };
         self.clock += f64::from(dt - flown);
         let sounded = facts.beats[0].filter(|beat| self.seen.is_none_or(|seen| beat.id > seen));
         if let Some(beat) = sounded {
@@ -288,7 +326,8 @@ impl Hand {
             }
         }
         let merging = matches!(self.state, State::Merge { .. });
-        if merging == shown {
+        let before_landing = splashing.is_some_and(|u| u < splash::LANDS);
+        if merging == shown && !before_landing {
             let (from, v) = (self.at, 0.0);
             self.state = if shown {
                 State::Rise { from, v }
@@ -299,6 +338,13 @@ impl Hand {
         let within = (BREAK_BEATS * self.period).max(BREAK_SECS);
         let next = facts.next.filter(|next| next.ahead <= within);
         let mut left = flown;
+        let splash_landing = splashing
+            .filter(|u| *u < splash::LANDS && u + flown >= splash::LANDS)
+            .map(|u| Landing {
+                x: AXIS,
+                age: u + flown - splash::LANDS,
+                touched: true,
+            });
         let flying = matches!(self.state, State::Beat { .. } | State::Leave { .. });
         let landing = sounded.filter(|_| flying).map(|beat| {
             let age = beat.age.min(flown);
@@ -336,7 +382,7 @@ impl Hand {
                 self.state = State::Leave { from, u };
             }
         }
-        landing
+        landing.or(splash_landing)
     }
 
     /// `secs` on, in small steps; at their end the next beat is `ahead` seconds away.
@@ -360,7 +406,17 @@ impl Hand {
             }
         };
         let mut falls = false;
+        let mut known = None;
         let target = match &mut self.state {
+            State::Splash { u } => {
+                *u += h;
+                let (at, now) = (splash::path(*u), *u);
+                known = Some(splash::falls(now));
+                if now >= splash::ENDS {
+                    self.state = State::Circle { s: 0.0 };
+                }
+                at
+            }
             State::Merge { from, v } => {
                 *v = (*v + h / MERGE_SECS).min(1.0);
                 let v = smooth(*v);
@@ -400,14 +456,15 @@ impl Hand {
         self.grown = (self.grown + grows).clamp(0.0, 1.0);
         let span = match self.state {
             State::Beat { .. } | State::Leave { .. } => between(SPAN, facts.energy) * self.period,
+            State::Splash { .. } => SPAN_SPLASH,
             _ => SPAN_WAITING,
         };
         self.span += (span - self.span) * (1.0 - (-h / SPAN_TAU).exp());
         if self.way.len() == KEPT {
             self.way.pop_back();
         }
-        self.way
-            .push_front((self.clock, self.at, falls && self.to_known));
+        let known = known.unwrap_or(falls && self.to_known);
+        self.way.push_front((self.clock, self.at, known));
     }
 
     pub fn at(&self) -> Point {
@@ -502,6 +559,7 @@ mod tests {
     use super::*;
     use crate::bar::Bar;
     use crate::music::{Beat, FPeak, Next, Source};
+    use crate::plane::splash;
     use crate::react::BANDS;
 
     fn no_facts() -> Facts {
@@ -1117,5 +1175,118 @@ mod tests {
             }
         }
         assert_eq!(xs[12..18], [50.0, 74.0, 63.0, 50.0, 74.0, 63.0], "{xs:?}");
+    }
+
+    /// A hand in the splash, stepped in `dt` steps to `to` seconds with nothing heard; `shown` from
+    /// `from` on (before that it is not). Each step's landing and the hand after it.
+    fn splash(to: f32, dt: f32, shown_from: f32) -> (Hand, Vec<(f32, Option<Landing>, Point)>) {
+        let mut hand = Hand::splash();
+        let (mut t, mut seen) = (0.0, Vec::new());
+        while t + dt <= to + 1e-4 {
+            t += dt;
+            let landing = hand.step(dt, &no_facts(), None, t >= shown_from);
+            seen.push((t, landing, hand.at()));
+        }
+        (hand, seen)
+    }
+
+    #[test]
+    fn the_splash_hand_follows_its_path() {
+        let (_, seen) = splash(splash::ENDS, 0.02, 0.0);
+        for (t, _, at) in &seen {
+            let want = splash::path(*t);
+            assert!(way(*at, want) < 0.01, "{t}: {at:?} against {want:?}");
+        }
+    }
+
+    #[test]
+    fn it_lands_once_at_the_landing() {
+        let (_, seen) = splash(splash::ENDS + 1.0, 0.02, 0.0);
+        let landed: Vec<f32> = seen
+            .iter()
+            .filter_map(|(t, l, _)| l.map(|l| t - l.age))
+            .collect();
+        assert_eq!(landed.len(), 1, "{landed:?}");
+        assert!(near(landed[0], splash::LANDS, 1e-4), "{landed:?}");
+        let first = seen.iter().find_map(|(_, l, _)| *l).expect("a landing");
+        assert_eq!(first.x, AXIS);
+        assert!(first.touched);
+    }
+
+    #[test]
+    fn the_fall_is_drawn_as_known() {
+        let (hand, _) = splash(splash::ENDS, 0.01, 0.0);
+        let mut both = (false, false);
+        for sample in hand.trail() {
+            let u = splash::ENDS - sample.age;
+            if (u - splash::HANG).abs() < 0.02 || (u - splash::LIFTS).abs() < 0.02 {
+                continue;
+            }
+            assert_eq!(sample.known, splash::falls(u), "at {u}");
+            if sample.known {
+                both.0 = true;
+            } else {
+                both.1 = true;
+            }
+        }
+        assert_eq!(both, (true, true));
+    }
+
+    #[test]
+    fn after_the_splash_it_circles_without_a_jump() {
+        let (hand, seen) = splash(splash::ENDS + 1.0, 0.02, 0.0);
+        assert_eq!(hand.splash_at(), None);
+        assert!(matches!(hand.state, State::Circle { .. }));
+        let steps: Vec<f32> = seen.windows(2).map(|w| way(w[0].2, w[1].2)).collect();
+        let at = seen
+            .iter()
+            .position(|(t, ..)| *t >= splash::ENDS)
+            .expect("the end");
+        // The rise slows into the top point; the circle then goes at its own speed.
+        let circling = CIRCLE_RADIUS * std::f32::consts::TAU / CIRCLE_SECS * 0.02;
+        let across = steps[at - 1].max(steps[at]);
+        assert!(across <= steps[at - 2].max(circling) + 0.01, "{steps:?}");
+    }
+
+    #[test]
+    fn into_an_empty_screen_it_merges_from_the_landing() {
+        let (_, seen) = splash(splash::LANDS, 0.02, f32::INFINITY);
+        for (t, _, at) in &seen {
+            assert!(way(*at, splash::path(*t)) < 0.01, "{t}");
+        }
+        let end = splash::LANDS + MERGE_SECS + 0.02;
+        let (hand, _) = splash(end, 0.02, f32::INFINITY);
+        assert_eq!(hand.size(), 0.0);
+        assert!(way(hand.at(), CROSSING) < 0.01, "{:?}", hand.at());
+    }
+
+    #[test]
+    fn a_track_after_the_landing_takes_it_up_again() {
+        let (hand, seen) = splash(splash::LANDS + 1.5, 0.02, splash::LANDS + 0.2);
+        let largest = seen
+            .windows(2)
+            .map(|w| way(w[0].2, w[1].2))
+            .fold(0.0, f32::max);
+        assert!(largest < 0.35 * 20.0, "{largest}");
+        assert!(hand.size() > 0.99);
+        assert!(hand.at().1 < ICTUS - 20.0, "{:?}", hand.at());
+    }
+
+    #[test]
+    fn a_skip_puts_it_on_the_circle() {
+        let mut hand = Hand::splash();
+        hand.step(0.3, &no_facts(), None, true);
+        hand.skip();
+        assert_eq!(hand.at(), around(0.0));
+        assert_eq!(hand.size(), 1.0);
+        assert_eq!(hand.splash_at(), None);
+        assert_eq!(hand.trail().count(), 0);
+    }
+
+    #[test]
+    fn a_long_frame_still_lands() {
+        let mut hand = Hand::splash();
+        let landing = hand.step(1.5, &no_facts(), None, true).expect("a landing");
+        assert!(near(landing.age, 0.4, 0.01), "{landing:?}");
     }
 }
