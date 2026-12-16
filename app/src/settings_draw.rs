@@ -10,6 +10,7 @@ use crate::draw::{tint, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::palette::Palette;
 use crate::react::Intensity;
+use crate::screen::Link;
 use crate::settings::{Row, LEVELS};
 use crate::shapes;
 use crate::text::{Face, Fonts};
@@ -56,14 +57,6 @@ const DONE: Rect = Rect {
     w: CONTENT_W,
     h: BUTTON_H,
 };
-
-/// How the link to the daemon reads on the Server row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Link {
-    Connected,
-    Connecting,
-    Unreachable,
-}
 
 /// What the drawing needs from the app each frame.
 pub struct Show<'a> {

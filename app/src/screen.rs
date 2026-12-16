@@ -27,6 +27,7 @@ pub enum Empty {
     Stalled,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub enum Mode {
     Playing,
     Paused,
@@ -34,6 +35,61 @@ pub enum Mode {
     Offline,
     /// Takt's own background with the centre column of one `Empty`.
     Brand(Empty),
+}
+
+/// How the link to the daemon reads on the Server row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Connected,
+    Connecting,
+    Unreachable,
+}
+
+/// What the loop asks of a mode. Each answer names every case, so a new one does not compile
+/// until it has them all.
+impl Mode {
+    /// Whether there is a track to show and control.
+    pub fn has_track(self) -> bool {
+        match self {
+            Mode::Playing | Mode::Paused => true,
+            Mode::Offline | Mode::Brand(_) => false,
+        }
+    }
+
+    /// Whether the daemon answers, as far as the screen knows.
+    pub fn reachable(self) -> bool {
+        match self {
+            Mode::Playing
+            | Mode::Paused
+            | Mode::Brand(Empty::Connecting | Empty::Nothing | Empty::Error) => true,
+            Mode::Offline | Mode::Brand(Empty::Waiting | Empty::Restart | Empty::Stalled) => false,
+        }
+    }
+
+    pub fn link(self) -> Link {
+        match self {
+            Mode::Offline => Link::Unreachable,
+            Mode::Brand(Empty::Connecting) => Link::Connecting,
+            Mode::Playing
+            | Mode::Paused
+            | Mode::Brand(
+                Empty::Waiting | Empty::Nothing | Empty::Error | Empty::Restart | Empty::Stalled,
+            ) => Link::Connected,
+        }
+    }
+
+    /// The empty screen before the first status has come.
+    pub fn waiting(self) -> bool {
+        match self {
+            Mode::Brand(Empty::Waiting) => true,
+            Mode::Playing
+            | Mode::Paused
+            | Mode::Offline
+            | Mode::Brand(
+                Empty::Connecting | Empty::Nothing | Empty::Error | Empty::Restart | Empty::Stalled,
+            ) => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1716,6 +1772,36 @@ mod tests {
         assert!(one.iter().any(|(_, r, _)| r.ring > 0.1), "the beats show");
         for (a, b) in one.iter().zip(&two) {
             assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn every_mode_answers_every_question() {
+        use Empty::{Connecting, Error, Nothing, Restart, Stalled, Waiting};
+        use Link::{Connected, Unreachable};
+        // (mode, has a track, reachable, the server row, waiting for the first status)
+        let table = [
+            (Mode::Playing, true, true, Connected, false),
+            (Mode::Paused, true, true, Connected, false),
+            (Mode::Offline, false, false, Unreachable, false),
+            (Mode::Brand(Waiting), false, false, Connected, true),
+            (
+                Mode::Brand(Connecting),
+                false,
+                true,
+                Link::Connecting,
+                false,
+            ),
+            (Mode::Brand(Nothing), false, true, Connected, false),
+            (Mode::Brand(Error), false, true, Connected, false),
+            (Mode::Brand(Restart), false, false, Connected, false),
+            (Mode::Brand(Stalled), false, false, Connected, false),
+        ];
+        for (mode, track, reachable, link, waiting) in table {
+            assert_eq!(mode.has_track(), track, "{mode:?}");
+            assert_eq!(mode.reachable(), reachable, "{mode:?}");
+            assert_eq!(mode.link(), link, "{mode:?}");
+            assert_eq!(mode.waiting(), waiting, "{mode:?}");
         }
     }
 }

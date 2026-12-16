@@ -71,7 +71,7 @@ use dock::{Do, Dock, Playing};
 use draw::Renderer;
 use frame_draw::{draw_intro, Art, Moment, Opening};
 use scene::{Scene, Stage};
-use screen::{Mode, Screen};
+use screen::Screen;
 use settings::{Act, Settings};
 use still::Still;
 use text::Fonts;
@@ -366,7 +366,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // The line between updates: by time, with drift and jumps reconciled (see `progress`).
         line.apply(&mut view, started);
         // The dock controls a track; without one only Back means something.
-        let track = matches!(view.mode, Mode::Playing | Mode::Paused);
+        let track = view.mode.has_track();
         let mut playing = Playing {
             active: track,
             playing: view.playing,
@@ -496,16 +496,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         settings.sync_name(&view.player);
         settings.sync_reaction(view.beat_reaction, started);
         // The chip follows the daemon's reports; it needs a link that answers.
-        let reachable = !matches!(
-            view.mode,
-            Mode::Offline
-                | Mode::Brand(
-                    screen::Empty::Waiting | screen::Empty::Restart | screen::Empty::Stalled
-                )
-        );
         volume.observe(
             (view.volume, view.muted),
-            reachable,
+            view.mode.reachable(),
             view.status_seq,
             started,
         );
@@ -629,8 +622,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             // comes within this time or the screen shows what it has.
             let ready = stage.has_scene()
                 && !stage.stale(&view)
-                && (!matches!(view.mode, screen::Mode::Brand(screen::Empty::Waiting))
-                    || since >= WAIT_FOR_STATUS_MS);
+                && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
             if ready {
                 // With beats going the dot is on one every moment: start at once; otherwise on
                 // the next beat point of the fixed conducting.
