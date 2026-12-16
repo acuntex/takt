@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 
-use crate::batch::{Batch, Vertex};
+use crate::batch::{Batch, Circle, Ink, Vertex};
 use crate::ffi::Gl;
 use crate::pixels::{self, Rgba};
 
@@ -59,22 +59,60 @@ void main() {
   bw = acc;
   gl_Position = vec4(position, 0.0, 1.0);
 }";
-const FRAGMENT: &CStr = c"precision mediump float; varying vec2 v;
-uniform sampler2D image; uniform vec4 tint;
-void main() { gl_FragColor = texture2D(image, v) * tint; }";
+/// The share of the new colour at this pixel, by the track change's circle (`batch::Circle`): the
+/// head of every program that takes a scene colour, so that all of them cut at the same pixel.
+/// `circle` is its centre in screen pixels from the top left and its radius; radius 0 is no
+/// circle. The distance runs to two thousand pixels, which a half float cannot hold squared (it
+/// stops at 256), so its maths is `highp` by name: a driver may compile `highp` without announcing
+/// it by `GL_FRAGMENT_PRECISION_HIGH`, and the default of the rest then stays `mediump`.
+macro_rules! circle_glsl {
+    () => {
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform highp vec3 circle;
+float inside() {
+  highp vec2 p = vec2(gl_FragCoord.x, 1080.0 - gl_FragCoord.y);
+  highp float d = length(p - circle.xy);
+  return clamp(circle.z + 0.5 - d, 0.0, 1.0) * clamp(2.0 * circle.z, 0.0, 1.0);
+}
+"
+    };
+}
+
+/// A shader's text with the nul its C string needs, checked when the program is compiled.
+const fn shader_text(text: &'static str) -> &'static CStr {
+    match CStr::from_bytes_with_nul(text.as_bytes()) {
+        Ok(text) => text,
+        Err(_) => panic!("a shader's text holds a nul or lacks its last one"),
+    }
+}
+
+/// A picture times its ink: `tint` outside the circle, `tint_new` inside it.
+const FRAGMENT: &CStr = shader_text(concat!(
+    circle_glsl!(),
+    "varying vec2 v;
+uniform sampler2D image; uniform vec4 tint; uniform vec4 tint_new;
+void main() { gl_FragColor = texture2D(image, v) * mix(tint, tint_new, inside()); }\0"
+));
 
 /// A picture turned about a point: like `FRAGMENT`, with the rectangle's own edge faded over a
 /// pixel in the picture's local coordinates (`v` runs past 0 and 1 in the quad's padding), so a
 /// turned edge is not jagged. Only the alpha takes the coverage: the blend multiplies the colour
-/// by it already. `half` is half the rectangle's size in pixels.
-const TILT: &CStr = c"precision mediump float; varying vec2 v;
-uniform sampler2D image; uniform vec4 tint; uniform vec2 extent;
+/// by it already. `half` is half the rectangle's size in pixels. Its ink as in `FRAGMENT`.
+const TILT: &CStr = shader_text(concat!(
+    circle_glsl!(),
+    "varying vec2 v;
+uniform sampler2D image; uniform vec4 tint; uniform vec4 tint_new; uniform vec2 extent;
 void main() {
   vec2 q = abs((v - 0.5) * 2.0 * extent) - extent;
-  float inside = clamp(0.5 - max(q.x, q.y), 0.0, 1.0);
-  vec4 c = texture2D(image, clamp(v, 0.0, 1.0)) * tint;
-  gl_FragColor = vec4(c.rgb, c.a * inside);
-}";
+  float covered = clamp(0.5 - max(q.x, q.y), 0.0, 1.0);
+  vec4 c = texture2D(image, clamp(v, 0.0, 1.0)) * mix(tint, tint_new, inside());
+  gl_FragColor = vec4(c.rgb, c.a * covered);
+}\0"
+));
 
 /// The room's field in one pass at a fraction of the frame (`field::Size`): the picture, the tint,
 /// the vignette and the dim, then the floor under the darkest colour (`dither::floor`, gone as the
@@ -118,9 +156,10 @@ void main() {
 /// Flat shapes of a `Batch` (see `batch`), in screen pixels: moved by the block (`move` is its
 /// scale and offset about the screen's centre) and handed their own coordinates.
 const SHAPE_VERTEX: &CStr = c"attribute vec2 pos; attribute vec2 local; attribute vec3 shape;
-attribute vec4 ink; uniform vec3 move; varying vec2 l; varying vec3 s; varying vec4 c;
+attribute vec4 ink_old; attribute vec4 ink_new; uniform vec3 move;
+varying vec2 l; varying vec3 s; varying vec4 c_old; varying vec4 c_new;
 void main() {
-  l = local; s = shape; c = ink;
+  l = local; s = shape; c_old = ink_old; c_new = ink_new;
   vec2 p = vec2(960.0, 540.0) + (pos - vec2(960.0, 540.0)) * move.x + move.yz;
   gl_Position = vec4(p.x / 960.0 - 1.0, 1.0 - p.y / 540.0, 0.0, 1.0);
 }";
@@ -129,20 +168,19 @@ void main() {
 /// half a pixel inside to nothing half a pixel outside. Only the alpha takes the coverage, the
 /// block's alpha (`fade.y`) and nothing of the veil, which darkens the colour (`fade.z` is what it
 /// keeps). A shape thinner than a pixel covers only that share of it (`thin`), so a shape that
-/// shrinks to nothing fades with it. The precision is high where there is one: `l` runs to a
-/// thousand pixels.
-const SHAPE: &CStr = c"#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 l; varying vec3 s; varying vec4 c; uniform vec3 fade;
+/// shrinks to nothing fades with it. The colour is the old one outside the circle, the new one
+/// inside (`circle_glsl`, which also sets the precision: `l` runs to a thousand pixels).
+const SHAPE: &CStr = shader_text(concat!(
+    circle_glsl!(),
+    "varying vec2 l; varying vec3 s; varying vec4 c_old; varying vec4 c_new; uniform vec3 fade;
 void main() {
   vec2 q = abs(l) - (s.xy - s.z);
   float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - s.z;
   float thin = clamp(2.0 * min(s.x, s.y) * fade.x, 0.0, 1.0);
+  vec4 c = mix(c_old, c_new, inside());
   gl_FragColor = vec4(c.rgb * fade.z, c.a * fade.y * thin * clamp(0.5 - d * fade.x, 0.0, 1.0));
-}";
+}\0"
+));
 
 /// The field stretched over the frame: the field as it is (its texels are the blocks of the
 /// dither, which is all in the field: noise added here to a value already rounded could not
@@ -317,7 +355,9 @@ pub struct Renderer {
     /// How visible the idle dancer is, 0 to 1 (0 outside idle).
     idle_figure: std::cell::Cell<f32>,
     program: u32,
-    tint: c_int,
+    tint: Tint,
+    /// The track change's circle over everything drawn from now on (see `batch::Circle`).
+    circle: std::cell::Cell<Circle>,
     room: RoomProgram,
     compose: ComposeProgram,
     /// The room's field and the inputs it was last worked out from: it is drawn again only when
@@ -344,7 +384,7 @@ impl Renderer {
             let tilt_program = link(&gl, TILT)?;
             let tilt = TiltProgram {
                 id: tilt_program,
-                tint: (gl.glGetUniformLocation)(tilt_program, c"tint".as_ptr()),
+                tint: Tint::of(&gl, tilt_program),
                 half: (gl.glGetUniformLocation)(tilt_program, c"extent".as_ptr()),
             };
             let shape_program = link_with(&gl, SHAPE_VERTEX, SHAPE, &SHAPE_ATTRIBUTES)?;
@@ -352,6 +392,7 @@ impl Renderer {
                 id: shape_program,
                 place: (gl.glGetUniformLocation)(shape_program, c"move".as_ptr()),
                 fade: (gl.glGetUniformLocation)(shape_program, c"fade".as_ptr()),
+                circle: (gl.glGetUniformLocation)(shape_program, c"circle".as_ptr()),
             };
             let room_program = link_with(&gl, ROOM_VERTEX, ROOM, &ATTRIBUTES)?;
             let room = RoomProgram {
@@ -393,14 +434,7 @@ impl Renderer {
                 GL_ONE,
                 GL_ONE_MINUS_SRC_ALPHA,
             );
-            (
-                program,
-                (gl.glGetUniformLocation)(program, c"tint".as_ptr()),
-                room,
-                compose,
-                tilt,
-                shape,
-            )
+            (program, Tint::of(&gl, program), room, compose, tilt, shape)
         };
         let white = upload(
             &gl,
@@ -436,6 +470,7 @@ impl Renderer {
             idle_figure: std::cell::Cell::new(0.0),
             program,
             tint,
+            circle: std::cell::Cell::new(Circle::default()),
             room,
             compose,
             field,
@@ -468,6 +503,12 @@ impl Renderer {
         self.veil.set(veil.clamp(0.0, 1.0));
     }
 
+    /// Cuts every ink drawn from now on by `circle` (see `batch::Circle`); `Circle::default()` is
+    /// none, and each ink shows its old colour.
+    pub fn set_circle(&self, circle: Circle) {
+        self.circle.set(circle);
+    }
+
     /// How visible the scene's text is from now on (0 to 1), until it is set back to 1.
     pub fn set_text(&self, text: f32) {
         self.text.set(text.clamp(0.0, 1.0));
@@ -485,8 +526,10 @@ impl Renderer {
         self.idle_figure.get()
     }
 
-    /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1).
-    pub fn draw(&self, texture: &Texture, rect: Rect, tint: [f32; 4]) {
+    /// Draws the texture into `rect`, multiplied by `tint` (RGBA, 0 to 1; old and new about the
+    /// circle).
+    pub fn draw(&self, texture: &Texture, rect: Rect, tint: impl Into<Ink>) {
+        let tint = tint.into();
         // A rectangle off the pixel grid (the drifting idle block) is drawn with its edge faded
         // over a pixel: a hard edge moves in whole-pixel jumps, which at 14 to 48 px/s on a 50 Hz
         // screen is a stutter. On the grid nothing changes.
@@ -495,19 +538,17 @@ impl Renderer {
                 return self.draw_tilted(texture, rect, ((0.0, 0.0), 0.0), tint);
             }
         }
-        let [r, g, b, a] = tint;
         let keep = 1.0 - self.veil.get();
-        let (r, g, b) = (r * keep, g * keep, b * keep);
-        let (rect, a) = match self.block.get() {
-            Some(block) => (block.apply(rect), a * block.alpha),
-            None => (rect, a),
+        let (rect, ink) = match self.block.get() {
+            Some(block) => (block.apply(rect), tint.scaled(keep, block.alpha)),
+            None => (rect, tint.scaled(keep, 1.0)),
         };
         let corners = vertices(rect);
         let stride = 4 * std::mem::size_of::<f32>() as c_int;
         // SAFETY: `corners` lives until glDrawArrays has read it.
         unsafe {
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
-            (self.gl.glUniform4f)(self.tint, r, g, b, a);
+            self.tint.set(&self.gl, ink, self.circle.get());
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
             (self.gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, stride, position);
@@ -522,11 +563,11 @@ impl Renderer {
         texture: &Texture,
         rect: Rect,
         (pivot, degrees): ((f32, f32), f32),
-        [r, g, b, a]: [f32; 4],
+        tint: impl Into<Ink>,
     ) {
         let keep = 1.0 - self.veil.get();
-        let (r, g, b) = (r * keep, g * keep, b * keep);
-        let (rect, pivot, a) = match self.block.get() {
+        let tint = tint.into();
+        let (rect, pivot, ink) = match self.block.get() {
             Some(block) => {
                 let at = block.apply(Rect {
                     x: pivot.0,
@@ -534,9 +575,13 @@ impl Renderer {
                     w: 0.0,
                     h: 0.0,
                 });
-                (block.apply(rect), (at.x, at.y), a * block.alpha)
+                (
+                    block.apply(rect),
+                    (at.x, at.y),
+                    tint.scaled(keep, block.alpha),
+                )
             }
-            None => (rect, pivot, a),
+            None => (rect, pivot, tint.scaled(keep, 1.0)),
         };
         let quad = crate::tilt::quad(rect, pivot, degrees, crate::tilt::PAD);
         let mut corners = [0.0_f32; 16];
@@ -551,7 +596,7 @@ impl Renderer {
         unsafe {
             (self.gl.glUseProgram)(self.tilt.id);
             (self.gl.glBindTexture)(GL_TEXTURE_2D, texture.id);
-            (self.gl.glUniform4f)(self.tilt.tint, r, g, b, a);
+            self.tilt.tint.set(&self.gl, ink, self.circle.get());
             (self.gl.glUniform2f)(self.tilt.half, rect.w / 2.0, rect.h / 2.0);
             let position: *const c_void = corners.as_ptr().cast();
             let uv: *const c_void = corners[2..].as_ptr().cast();
@@ -590,8 +635,16 @@ impl Renderer {
                 block.alpha,
                 1.0 - self.veil.get(),
             );
-            (self.gl.glEnableVertexAttribArray)(2);
-            (self.gl.glEnableVertexAttribArray)(3);
+            let circle = self.circle.get();
+            (self.gl.glUniform3f)(
+                self.shape.circle,
+                circle.centre.0,
+                circle.centre.1,
+                circle.radius,
+            );
+            for attribute in SHAPE_ONLY {
+                (self.gl.glEnableVertexAttribArray)(attribute);
+            }
             (self.gl.glVertexAttribPointer)(
                 0,
                 2,
@@ -622,11 +675,20 @@ impl Renderer {
                 GL_UNSIGNED_BYTE,
                 1,
                 stride,
+                field(std::mem::offset_of!(Vertex, old)),
+            );
+            (self.gl.glVertexAttribPointer)(
+                4,
+                4,
+                GL_UNSIGNED_BYTE,
+                1,
+                stride,
                 field(std::mem::offset_of!(Vertex, new)),
             );
             (self.gl.glDrawArrays)(GL_TRIANGLES, 0, vertices.len() as c_int);
-            (self.gl.glDisableVertexAttribArray)(2);
-            (self.gl.glDisableVertexAttribArray)(3);
+            for attribute in SHAPE_ONLY {
+                (self.gl.glDisableVertexAttribArray)(attribute);
+            }
             (self.gl.glUseProgram)(self.program);
         }
     }
@@ -754,25 +816,25 @@ impl Renderer {
         self.block.set(block);
     }
 
-    pub fn fill(&self, rect: Rect, color: [f32; 4]) {
+    pub fn fill(&self, rect: Rect, color: impl Into<Ink>) {
         self.draw(&self.white, rect, color);
     }
 
     /// Fills `rect` whose right edge may lie between two pixels: the last pixel column gets the
     /// share of it the edge covers, so a fill growing by 0.15 px a frame moves smoothly.
-    pub fn fill_to(&self, rect: Rect, color: [f32; 4]) {
+    pub fn fill_to(&self, rect: Rect, color: impl Into<Ink>) {
+        let color = color.into();
         let (whole, coverage) = edge(rect.w);
         if whole > 0.0 {
             self.fill(Rect { w: whole, ..rect }, color);
         }
         if coverage > 0.0 {
-            let [r, g, b, a] = color;
             let column = Rect {
                 x: rect.x + whole,
                 w: 1.0,
                 ..rect
             };
-            self.fill(column, [r, g, b, a * coverage]);
+            self.fill(column, color.scaled(1.0, coverage));
         }
     }
 
@@ -807,7 +869,7 @@ fn combined_dim(own: f32, veil: f32) -> f32 {
 
 struct TiltProgram {
     id: u32,
-    tint: c_int,
+    tint: Tint,
     half: c_int,
 }
 
@@ -815,6 +877,38 @@ struct ShapeProgram {
     id: u32,
     place: c_int,
     fade: c_int,
+    circle: c_int,
+}
+
+/// Where a textured program takes its ink and the circle.
+struct Tint {
+    old: c_int,
+    new: c_int,
+    circle: c_int,
+}
+
+impl Tint {
+    /// # Safety
+    /// Needs a current GL context; `program` is linked from a shader with `circle_glsl`.
+    unsafe fn of(gl: &Gl, program: u32) -> Self {
+        Self {
+            old: (gl.glGetUniformLocation)(program, c"tint".as_ptr()),
+            new: (gl.glGetUniformLocation)(program, c"tint_new".as_ptr()),
+            circle: (gl.glGetUniformLocation)(program, c"circle".as_ptr()),
+        }
+    }
+
+    /// Sends `ink` and `circle` to the program in use.
+    ///
+    /// # Safety
+    /// Needs a current GL context with this tint's program in use.
+    unsafe fn set(&self, gl: &Gl, ink: Ink, circle: Circle) {
+        let [r, g, b, a] = ink.old;
+        (gl.glUniform4f)(self.old, r, g, b, a);
+        let [r, g, b, a] = ink.new;
+        (gl.glUniform4f)(self.new, r, g, b, a);
+        (gl.glUniform3f)(self.circle, circle.centre.0, circle.centre.1, circle.radius);
+    }
 }
 
 struct ComposeProgram {
@@ -917,8 +1011,10 @@ struct RoomProgram {
 
 /// The attributes of the textured programs, at locations 0 and 1, which stay switched on.
 const ATTRIBUTES: [&CStr; 2] = [c"position", c"uv"];
-/// The shapes' attributes: 0 and 1 as above, 2 and 3 only switched on while a batch is drawn.
-const SHAPE_ATTRIBUTES: [&CStr; 4] = [c"pos", c"local", c"shape", c"ink"];
+/// The shapes' attributes: 0 and 1 as above, the others (`SHAPE_ONLY`) only switched on while a
+/// batch is drawn.
+const SHAPE_ATTRIBUTES: [&CStr; 5] = [c"pos", c"local", c"shape", c"ink_old", c"ink_new"];
+const SHAPE_ONLY: [u32; 3] = [2, 3, 4];
 
 /// Links the shared vertex shader with `fragment`.
 ///
