@@ -66,7 +66,8 @@ impl Span {
         if self.to <= self.from {
             return 1;
         }
-        ((self.to - self.from) * f64::from(self.fps) - SLACK).ceil() as u32
+        // A span shorter than one frame still has its first one.
+        (((self.to - self.from) * f64::from(self.fps) - SLACK).ceil() as u32).max(1)
     }
 
     /// When frame `n` is, in ms from the recording's start.
@@ -368,7 +369,7 @@ mod tests {
             }
             for pair in steps.windows(2) {
                 let gap = pair[1].0 - pair[0].0;
-                assert!(gap > 0.0 && gap <= 16.67, "{fps}: a step of {gap} ms");
+                assert!(gap > 8.0 && gap <= 16.67, "{fps}: a step of {gap} ms");
             }
             assert_eq!(
                 steps.last().map(|s| s.1),
@@ -403,6 +404,16 @@ mod tests {
         .expect("a session");
         assert_eq!((series.fps, series.frames()), (30, 30));
         assert_eq!(switched(&[]), Ok(None), "no session without the switch");
+    }
+
+    #[test]
+    fn a_span_shorter_than_one_frame_still_has_one() {
+        let span = Span {
+            from: 5.0,
+            to: 5.000_000_000_001,
+            fps: 30,
+        };
+        assert_eq!(span.frames(), 1);
     }
 
     #[test]

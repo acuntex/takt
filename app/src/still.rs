@@ -17,7 +17,8 @@
 //!   opens the card and `dim` shows the panel dimmed.
 //! - `TAKT_VOLUME=<0-100>|muted`: the volume chip.
 //! - `TAKT_SESSION=<dir>`: the screen at a moment of a recorded session (see `session`), without a
-//!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK` and `TAKT_SETTINGS` switches have no effect.
+//!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and `TAKT_VOLUME`
+//!   switches have no effect.
 //! - `TAKT_SESSION_AT=<s>`: that moment, in seconds from the recording's start.
 //! - `TAKT_SESSION_TO=<s>`: a series up to that second (without it): `<name>-0000.png` and on,
 //!   beside `TAKT_SHOT`. Without it there is one picture, at `TAKT_SHOT` itself.

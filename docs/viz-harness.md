@@ -263,13 +263,14 @@ ffmpeg -framerate 50 -i <out>/moment-%04d.png -c:v libx264 -pix_fmt yuv420p <out
 
 A second past the recording's end, a `TAKT_SESSION_TO` that is not after `TAKT_SESSION_AT`, a frame
 rate of 0 or a value that is no number ends the app with a message and a failure code. With a
-session the other `TAKT_SHOT_*` switches, `TAKT_DOCK` and `TAKT_SETTINGS` have no effect.
+session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and
+`TAKT_VOLUME` have no effect.
 
 An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
 hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
-shows the sleeve). Nobody presses a key in a recording, so from 30 s on the screen goes idle as it
-does on the TV. Keep own recordings and their pictures outside the repository: real covers and
-titles never go into it.
+shows the sleeve). Nobody presses a key in a recording, so after 30 s (15 s when not playing) the
+screen goes idle as it does on the TV. Keep own recordings and their pictures outside the
+repository: real covers and titles never go into it.
 
 ## A scripted session on the TV
 
