@@ -5,9 +5,8 @@
 
 use std::time::Instant;
 
-use crate::anim::{Curve, Tween};
-use crate::dock_draw::button_scale;
-use crate::draw::{Rect, Renderer, Texture, HEIGHT, WIDTH};
+use crate::button::{button_scale, Feel, FOCUS_MS};
+use crate::draw::{tint, Rect, Renderer, Texture, HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::palette::Palette;
 use crate::react::Intensity;
@@ -172,12 +171,11 @@ fn row_focus_rect(row: usize) -> Rect {
 
 /// The control under a point: only the buttons and arrows take the pointer.
 pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
-    let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     if editing {
         // While the name is edited only Save and Cancel take the pointer.
-        return if inside(name_button()) {
+        return if name_button().contains(x, y) {
             Some(Row::Name)
-        } else if inside(cancel_button()) {
+        } else if cancel_button().contains(x, y) {
             Some(Row::Cancel)
         } else {
             None
@@ -194,7 +192,7 @@ pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
         (DONE, Row::Done),
     ]
     .into_iter()
-    .find(|(r, _)| inside(*r))
+    .find(|(r, _)| r.contains(x, y))
     .map(|(_, row)| row)
 }
 
@@ -256,12 +254,10 @@ pub struct SettingsArt {
     help_since: Option<Instant>,
     /// How far the outgoing help line had faded in when it was replaced.
     help_from: f32,
-    /// How focused each control is: PIN, Name, Cancel, Delay, Done, Reaction, About.
-    focused: [Tween; 7],
+    /// The focus and the press of each row's control, at `row as usize`.
+    feel: [Feel; Row::COUNT],
     /// When the current name edit began, for the underline and the caret.
     edit_since: Option<Instant>,
-    /// How held each control is: PIN, Name, Cancel, Less, More, Done, ReactLess, ReactMore, -, About.
-    pressed: [Tween; 10],
 }
 
 impl SettingsArt {
@@ -316,9 +312,8 @@ impl SettingsArt {
             help_text: String::new(),
             help_since: None,
             help_from: 1.0,
-            focused: [Tween::new(0.0, 1.0, now); 7],
+            feel: [Feel::new(now); Row::COUNT],
             edit_since: None,
-            pressed: [Tween::new(0.0, 1.0, now); 10],
         }
     }
 
@@ -328,39 +323,21 @@ impl SettingsArt {
         }
         let p = show.palette;
         let now = show.now;
-        for (tween, row) in self.focused.iter_mut().zip([
+        for row in [
             Row::Pin,
             Row::Name,
             Row::Cancel,
             Row::Delay,
-            Row::Done,
-            Row::Reaction,
-            Row::About,
-        ]) {
-            tween.set(
-                now,
-                f32::from(u8::from(show.focus == row)),
-                160.0,
-                Curve::Out,
-            );
-        }
-        for (tween, row) in self.pressed.iter_mut().zip([
-            Row::Pin,
-            Row::Name,
-            Row::Cancel,
             Row::Less,
             Row::More,
             Row::Done,
+            Row::Reaction,
             Row::ReactLess,
             Row::ReactMore,
-            Row::Delay,
             Row::About,
-        ]) {
-            if show.pressed == Some(row) {
-                tween.set(now, 1.0, 80.0, Curve::Lin);
-            } else {
-                tween.set(now, 0.0, 180.0, Curve::Out);
-            }
+        ] {
+            let held = show.pressed == Some(row);
+            self.feel[row as usize].set(now, show.focus == row, held, FOCUS_MS);
         }
         // The scrim comes first and a little faster; the panel rises from below at 0.94 about its
         // bottom centre and fades in slightly ahead of its motion.
@@ -384,21 +361,14 @@ impl SettingsArt {
             w: r.w * scale,
             h: r.h * scale,
         };
-        let tint = |[r, g, b]: [u8; 3], a: f32| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                a * alpha,
-            ]
-        };
+        let tint = |c, a: f32| tint(c, a * alpha);
         let light = p.lt;
         let sand = SAND;
         renderer.draw(&self.panel, place(PANEL), tint(INK, 0.95));
 
         // The steppers' whole rows take the focus: a faint fill and a ring, under the text.
-        let focus_delay = self.focused[3].value(now);
-        let focus_reaction = self.focused[5].value(now);
+        let focus_delay = self.feel[Row::Delay as usize].focused(now);
+        let focus_reaction = self.feel[Row::Reaction as usize].focused(now);
         for (row, focus) in [(3, focus_delay), (4, focus_reaction)] {
             if focus > 0.0 {
                 let r = place(row_focus_rect(row));
@@ -601,14 +571,20 @@ impl SettingsArt {
             .set(renderer, fonts, 44, &format!("{} ms", show.delay_ms), light)?;
         self.value_reaction
             .set(renderer, fonts, 44, ["Off", "Subtle", "Lively"][at], light)?;
-        // (row, focus, value, pressed index of each arrow, whether each arrow can still move)
+        // (row, focus, value, each arrow, whether each arrow can still move)
         let steppers = [
-            (3, focus_delay, &self.value_delay, [3, 4], [true, true]),
+            (
+                3,
+                focus_delay,
+                &self.value_delay,
+                [Row::Less, Row::More],
+                [true, true],
+            ),
             (
                 4,
                 focus_reaction,
                 &self.value_reaction,
-                [6, 7],
+                [Row::ReactLess, Row::ReactMore],
                 [at > 0, at + 1 < LEVELS.len()],
             ),
         ];
@@ -622,7 +598,7 @@ impl SettingsArt {
                 tint(light, 1.0),
             );
             for side in 0..2 {
-                let s = button_scale(0.0, self.pressed[held[side]].value(now), 0.0);
+                let s = button_scale(0.0, self.feel[held[side] as usize].held(now), 0.0);
                 let ease = if live[side] { 1.0 } else { 0.4 };
                 // The chevron hugs the outer edge of its pointer target on the right and starts
                 // at x 1166 on the left.
@@ -708,7 +684,7 @@ impl SettingsArt {
         self.change_ink.set(renderer, fonts, 30, word, p.onlt)?;
         self.cancel.set(renderer, fonts, 30, "Cancel", light)?;
         self.cancel_ink.set(renderer, fonts, 30, "Cancel", p.onlt)?;
-        // Rect, shapes, labels, and which focus tween and which press tween each button uses.
+        // Rect, shapes, labels, and the row whose focus and press each button shows.
         let mut buttons = vec![
             (
                 pin_button(),
@@ -716,7 +692,7 @@ impl SettingsArt {
                 &self.inner,
                 &self.reveal,
                 &self.reveal_ink,
-                (0, 0),
+                Row::Pin,
             ),
             (
                 name_button(),
@@ -724,7 +700,7 @@ impl SettingsArt {
                 &self.inner,
                 &self.change,
                 &self.change_ink,
-                (1, 1),
+                Row::Name,
             ),
             (
                 about_button(),
@@ -732,7 +708,7 @@ impl SettingsArt {
                 &self.inner,
                 &self.open,
                 &self.open_ink,
-                (6, 9),
+                Row::About,
             ),
             (
                 DONE,
@@ -740,7 +716,7 @@ impl SettingsArt {
                 &self.done_inner,
                 &self.done,
                 &self.done_ink,
-                (4, 5),
+                Row::Done,
             ),
         ];
         if show.draft.is_some() {
@@ -750,12 +726,12 @@ impl SettingsArt {
                 &self.inner,
                 &self.cancel,
                 &self.cancel_ink,
-                (2, 2),
+                Row::Cancel,
             ));
         }
-        for (rect, outer, inner, label, ink, (f, h)) in buttons {
-            let focused = self.focused[f].value(now);
-            let held = self.pressed[h].value(now);
+        for (rect, outer, inner, label, ink, row) in buttons {
+            let focused = self.feel[row as usize].focused(now);
+            let held = self.feel[row as usize].held(now);
             let art = ButtonArt {
                 outer,
                 inner,
@@ -796,21 +772,9 @@ pub fn draw_button(
     (focused, held): (f32, f32),
     alpha: f32,
 ) {
-    let tint = |[r, g, b]: [u8; 3], a: f32| {
-        [
-            f32::from(r) / 255.0,
-            f32::from(g) / 255.0,
-            f32::from(b) / 255.0,
-            a * alpha,
-        ]
-    };
+    let tint = |c, a: f32| tint(c, a * alpha);
     let s = button_scale(focused, held, 0.05);
-    let grown = Rect {
-        x: at.x - at.w * (s - 1.0) / 2.0,
-        y: at.y - at.h * (s - 1.0) / 2.0,
-        w: at.w * s,
-        h: at.h * s,
-    };
+    let grown = at.scaled(s);
     renderer.draw(art.outer, grown, tint(light, 0.35 + 0.65 * focused));
     if focused < 1.0 {
         let inset = Rect {

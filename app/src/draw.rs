@@ -138,6 +138,33 @@ pub struct Rect {
     pub h: f32,
 }
 
+/// A colour at `alpha`, as the shaders take it.
+pub fn tint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
+    [
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        alpha,
+    ]
+}
+
+impl Rect {
+    /// Whether the point is on it: the left and top edges are in, the right and bottom ones out.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// The same centre, both sides times `s`.
+    pub fn scaled(&self, s: f32) -> Rect {
+        Rect {
+            x: self.x - self.w * (s - 1.0) / 2.0,
+            y: self.y - self.h * (s - 1.0) / 2.0,
+            w: self.w * s,
+            h: self.h * s,
+        }
+    }
+}
+
 /// Four corners of a triangle strip: clip position, then texture coordinate.
 /// A width split into its whole pixels and the share of the next one it covers.
 pub fn edge(width: f32) -> (f32, f32) {
@@ -1039,6 +1066,41 @@ mod tests {
         }));
         assert!(between_pixels(Rect { h: 372.4, ..on }));
         assert!(!between_pixels(Rect { x: 150.0004, ..on }), "float noise");
+    }
+
+    #[test]
+    fn a_rect_holds_its_left_and_top_edge_only() {
+        let r = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        assert!(r.contains(10.0, 20.0), "left and top are in");
+        assert!(r.contains(39.9, 59.9));
+        assert!(!r.contains(40.0, 30.0), "the right edge is out");
+        assert!(!r.contains(20.0, 60.0), "the bottom edge is out");
+        assert!(!r.contains(9.9, 30.0));
+        assert!(!r.contains(20.0, 19.9));
+    }
+
+    #[test]
+    fn scaling_keeps_the_centre() {
+        let r = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 40.0,
+            h: 80.0,
+        };
+        let out = r.scaled(1.5);
+        assert_eq!((out.x, out.y, out.w, out.h), (0.0, 0.0, 60.0, 120.0));
+        let out = r.scaled(0.5);
+        assert_eq!((out.x, out.y, out.w, out.h), (20.0, 40.0, 20.0, 40.0));
+    }
+
+    #[test]
+    fn a_tint_is_the_colour_from_0_to_1_with_the_alpha() {
+        assert_eq!(tint([255, 0, 51], 0.25), [1.0, 0.0, 0.2, 0.25]);
     }
 
     #[test]

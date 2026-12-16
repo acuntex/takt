@@ -14,7 +14,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::thread;
 use std::time::Instant;
 
-use crate::draw::{Block, Rect, Renderer, RoomLook, Texture};
+use crate::draw::{tint, Block, Rect, Renderer, RoomLook, Texture};
 use crate::figure::Dot;
 use crate::figure_draw::FigureArt;
 use crate::layers::Layer;
@@ -470,22 +470,8 @@ impl Scene {
             return;
         }
         let Some(brand) = &self.brand else { return };
-        let tint = |[r, g, b]: [u8; 3], alpha: f32| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                alpha * fade,
-            ]
-        };
-        let symbol_tint = |[r, g, b]: [u8; 3]| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                symbol,
-            ]
-        };
+        let symbol_tint = |c| tint(c, symbol);
+        let tint = |c, alpha: f32| tint(c, alpha * fade);
         renderer.draw(&brand.symbol.texture, brand.symbol.rect, symbol_tint(LIGHT));
         renderer.draw(
             &brand.symbol_dot.texture,
@@ -511,12 +497,7 @@ impl Scene {
         if let Some((texture, rects)) = &brand.dots {
             for (i, rect) in rects.iter().enumerate() {
                 let (alpha, scale) = motion::dot_pulse(ms, i);
-                let grown = Rect {
-                    x: rect.x - rect.w * (scale - 1.0) / 2.0,
-                    y: rect.y - rect.h * (scale - 1.0) / 2.0,
-                    w: rect.w * scale,
-                    h: rect.h * scale,
-                };
+                let grown = rect.scaled(scale);
                 renderer.draw(texture, grown, tint(LIGHT, alpha));
             }
         }

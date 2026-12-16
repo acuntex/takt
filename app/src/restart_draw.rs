@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use crate::anim::{Curve, Tween};
+use crate::button::{Feel, FOCUS_MS};
 use crate::draw::{Rect, Renderer, Texture};
 use crate::empty::{BUTTONS, NOTE_Y};
 use crate::label::Label;
@@ -14,18 +14,13 @@ use crate::shapes;
 use crate::text::Fonts;
 
 const WIDTH: f32 = 1920.0;
-/// The focus comes in over this long, and a press over this.
-const FOCUS_MS: f32 = 160.0;
-const PRESS_IN_MS: f32 = 80.0;
-const PRESS_OUT_MS: f32 = 180.0;
 
 /// The button under a point, if any.
 pub fn hit(x: f32, y: f32) -> Option<Button> {
-    let over = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     [Button::Reboot, Button::NotNow]
         .into_iter()
         .zip(&BUTTONS)
-        .find_map(|(button, rect)| over(rect).then_some(button))
+        .find_map(|(button, rect)| rect.contains(x, y).then_some(button))
 }
 
 pub struct HintArt {
@@ -36,8 +31,7 @@ pub struct HintArt {
     not_now: Label,
     not_now_ink: Label,
     note: Label,
-    focused: [Tween; 2],
-    pressed: [Tween; 2],
+    feel: [Feel; 2],
 }
 
 impl HintArt {
@@ -45,7 +39,6 @@ impl HintArt {
         let up = |image| renderer.upload(&image);
         let (w, h) = (BUTTONS[0].w as u32, BUTTONS[0].h as u32);
         let now = Instant::now();
-        let tween = || Tween::new(0.0, 1.0, now);
         Self {
             outer: up(shapes::rounded(w, h, 36.0)),
             inner: up(shapes::rounded(w - 4, h - 4, 34.0)),
@@ -54,8 +47,7 @@ impl HintArt {
             not_now: Label::new(),
             not_now_ink: Label::new(),
             note: Label::new(),
-            focused: [tween(), tween()],
-            pressed: [tween(), tween()],
+            feel: [Feel::new(now); 2],
         }
     }
 
@@ -81,13 +73,8 @@ impl HintArt {
         self.not_now.set(renderer, fonts, 32, "Not now", LIGHT)?;
         self.not_now_ink.set(renderer, fonts, 32, "Not now", INK)?;
         for (i, button) in [Button::Reboot, Button::NotNow].into_iter().enumerate() {
-            let on = |yes: bool| if yes { 1.0 } else { 0.0 };
-            self.focused[i].set(now, on(view.focus == button), FOCUS_MS, Curve::Out);
-            if view.held == Some(button) {
-                self.pressed[i].set(now, 1.0, PRESS_IN_MS, Curve::Lin);
-            } else {
-                self.pressed[i].set(now, 0.0, PRESS_OUT_MS, Curve::Out);
-            }
+            let held = view.held == Some(button);
+            self.feel[i].set(now, view.focus == button, held, FOCUS_MS);
         }
         // While the reboot call is out, both buttons are dimmed.
         let buttons = if view.pending { 0.5 * alpha } else { alpha };
@@ -108,7 +95,7 @@ impl HintArt {
                 BUTTONS[i],
                 1.0,
                 LIGHT,
-                (self.focused[i].value(now), self.pressed[i].value(now)),
+                (self.feel[i].focused(now), self.feel[i].held(now)),
                 buttons,
             );
         }

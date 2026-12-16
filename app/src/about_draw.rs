@@ -3,7 +3,7 @@
 //! A light card over the Settings panel (spec section 5, About). Everything is a tinted shape or a
 //! text texture, so only opacity, offset and scale animate.
 
-use crate::draw::{Rect, Renderer, Texture};
+use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::palette::Palette;
 use crate::settings::Row;
@@ -44,8 +44,7 @@ pub fn close_button() -> Rect {
 
 /// The control under a point: only Close takes the pointer.
 pub fn hit(x: f32, y: f32) -> Option<Row> {
-    let r = close_button();
-    (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).then_some(Row::Close)
+    close_button().contains(x, y).then_some(Row::Close)
 }
 
 pub struct AboutArt {
@@ -104,14 +103,7 @@ impl AboutArt {
             w: r.w * scale,
             h: r.h * scale,
         };
-        let tint = |[r, g, b]: [u8; 3], a: f32| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                a * alpha,
-            ]
-        };
+        let tint = |c, a: f32| tint(c, a * alpha);
         let (lt, ink, acc) = (palette.lt, palette.onlt, palette.acc_light);
         renderer.draw(&self.card, place(CARD), tint(lt, 1.0));
 
@@ -198,12 +190,7 @@ impl AboutArt {
         let button = close_button();
         let grow = if pressed { 1.0 } else { 1.05 };
         let r = place(button);
-        let grown = Rect {
-            x: r.x - r.w * (grow - 1.0) / 2.0,
-            y: r.y - r.h * (grow - 1.0) / 2.0,
-            w: r.w * grow,
-            h: r.h * grow,
-        };
+        let grown = r.scaled(grow);
         renderer.draw(&self.close, grown, tint(ink, 1.0));
         if let Some(t) = &self.close_ink.texture {
             let (w, h) = (
