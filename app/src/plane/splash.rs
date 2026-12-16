@@ -6,7 +6,7 @@
 
 use super::hand::{smooth, Point, AXIS, CROSSING, ICTUS, TOP};
 use super::layout::{Layout, CENTRE, PLANE};
-use crate::draw::{Rect, HEIGHT, WIDTH};
+use crate::draw::{Rect, HEIGHT};
 
 /// The plane's y in frame 0: the bar's top edge of the OS splash's logo.
 pub const START_PLANE: f32 = 430.0;
@@ -57,10 +57,6 @@ impl Splash {
     /// Straight to its end.
     pub fn skip(&mut self) {
         self.u = ENDS;
-    }
-
-    pub fn seconds(&self) -> f32 {
-        self.u
     }
 
     /// The hand has landed.
@@ -154,6 +150,7 @@ pub fn falls(u: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw::WIDTH;
     use crate::plane::hand::{AXIS, CROSSING, ICTUS, TOP};
     use crate::plane::layout::CENTRE;
 

@@ -1157,8 +1157,14 @@ mod tests {
             let frames = (1..).map(|frame| frame as f32 * FRAME_S);
             frames.into_iter().find(|t| *t >= at).unwrap_or(at)
         };
-        assert!(near(circle.expect("a circle"), first(splash::LANDS)), "{circle:?}");
-        assert!(near(cover.expect("a cover"), first(splash::ENDS)), "{cover:?}");
+        assert!(
+            near(circle.expect("a circle"), first(splash::LANDS)),
+            "{circle:?}"
+        );
+        assert!(
+            near(cover.expect("a cover"), first(splash::ENDS)),
+            "{cover:?}"
+        );
         let later = title.expect("a title") - cover.expect("a cover");
         assert!((later - TITLE_LATER).abs() <= FRAME_S + 1e-3, "{later}");
         assert!(change.settled());

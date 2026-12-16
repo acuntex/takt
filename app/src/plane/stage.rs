@@ -5,13 +5,13 @@
 
 use std::time::Instant;
 
-use super::change::{Art, Change, Target};
+use super::change::{Art, Change, Gate, Target};
 use super::colours::{self, without_track, Scene, Scenes};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::dim::{Dim, Light};
 use super::empty;
-use super::empty_draw::{self, EmptyScreen};
+use super::empty_draw::{self, EmptyScreen, SplashFrame};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
 use super::hand::Landing;
@@ -20,6 +20,7 @@ use super::layout::{Layout, CENTRE, PLANE};
 use super::legend::Visit;
 use super::mist::{Burst, Mist};
 use super::sky::{Side, Sky, Zones};
+use super::splash::Splash;
 use super::texts::Mark;
 use super::title::{self, Fitted};
 use super::wave::Swell;
@@ -346,6 +347,8 @@ pub struct Stage {
     origin: Instant,
     /// Since then, at this frame.
     seconds: f32,
+    /// The start's splash, until it is over.
+    splash: Option<Splash>,
     visit: Visit,
     empty: EmptyScreen,
     layout: Layout,
@@ -397,6 +400,7 @@ impl Stage {
         Self {
             origin,
             seconds: 0.0,
+            splash: None,
             visit: Visit::default(),
             empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
@@ -435,6 +439,33 @@ impl Stage {
             floor: Batch::default(),
             front: Batch::default(),
             fog: Batch::default(),
+        }
+    }
+
+    /// A stage that begins with the splash.
+    pub fn with_splash(origin: Instant) -> Self {
+        Self {
+            splash: Some(Splash::new()),
+            figure: Figure::splash(),
+            ..Self::new(origin)
+        }
+    }
+
+    /// Whether the splash is still on.
+    pub fn splashing(&self) -> bool {
+        self.splash.is_some()
+    }
+
+    /// Ends the splash at once, in the state it ends in: the logo on a screen without a track.
+    pub fn skip(&mut self, view: &View) {
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        splash.skip();
+        if idle(view).is_some() {
+            self.figure = Figure::logo();
+        } else {
+            self.figure.skip();
         }
     }
 
@@ -564,15 +595,34 @@ impl Stage {
         });
         self.last = Some(now);
         self.seconds = now.saturating_duration_since(self.origin).as_secs_f32();
-        self.layout = Layout::at(self.seconds);
+        let drift = Layout::at(self.seconds);
+        let gate = self.splash.as_mut().map_or(Gate::OPEN, |splash| {
+            splash.step(dt);
+            Gate {
+                colour: splash.landed(),
+                rise: splash.over(),
+            }
+        });
+        self.layout = self.splash.map_or(drift, |splash| splash.layout(drift));
+        self.change.hold(gate);
         self.change(dt, view);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
         // Nothing plays on an empty screen, whatever is left of the music's facts.
         let facts = facts.filter(|_| idle(view).is_none());
         let gain = view.beat_reaction.gain();
-        let mut landing = None;
+        // In the splash the figure flies it, on a screen without a track only up to the landing.
+        let empty = idle(view).is_some();
+        let figure_pose = match self.splash {
+            Some(splash) if !splash.over() && !(empty && splash.landed()) => Pose::Splash,
+            _ => pose(self.mode),
+        };
+        let quiet = Facts::quiet();
+        let (heard, at) = facts.as_ref().map_or((&quiet, None), |(f, p)| (f, *p));
+        let landing = self.figure.step(now, heard, at, gain, figure_pose);
+        if self.splash.is_some_and(|splash| splash.over()) {
+            self.splash = None;
+        }
         if let Some((facts, place)) = &facts {
-            landing = self.figure.step(now, facts, *place, gain, pose(self.mode));
             let playing = matches!(self.mode, Mode::Playing);
             self.moves = self.groove.step(dt, facts, *place, gain, playing);
             self.tick = title::tick(facts, Groove::locked(facts, playing), gain);
@@ -673,6 +723,10 @@ impl Stage {
             Mode::Brand(kind) => Some(kind),
             _ => None,
         };
+        if self.splash.is_some() {
+            self.draw_splash(renderer);
+            return Ok(());
+        }
         // Told of every frame, so that a screen that comes back shows its hints again.
         let fresh = self.visit.shows(kind, self.seconds);
         if let Some(kind) = kind {
@@ -685,7 +739,7 @@ impl Stage {
                     .as_ref()
                     .filter(|i| i.0.kind == kind)
                     .map(|i| &i.1),
-                figure,
+                figure: figure.then_some(&self.figure),
                 hints: hints && fresh,
             };
             return self.empty.draw(renderer, fonts, &frame);
@@ -695,6 +749,27 @@ impl Stage {
         renderer.set_circle(Circle::default());
         renderer.set_veil(0.0);
         drawn
+    }
+
+    /// The splash's frame; it needs no fonts, so it is also the first frame of all.
+    pub fn draw_splash(&mut self, renderer: &Renderer) {
+        let Some(splash) = &self.splash else {
+            return;
+        };
+        let (old, new) = self.change.scenes();
+        let (old, new) = (*old, *new);
+        let frame = SplashFrame {
+            layout: self.layout,
+            splash,
+            figure: &self.figure,
+            scenes: Scenes {
+                old: &old,
+                new: &new,
+            },
+        };
+        renderer.set_circle(self.circle());
+        self.empty.draw_splash(renderer, &frame);
+        renderer.set_circle(Circle::default());
     }
 
     /// The frame of a track, back to front.
@@ -1044,7 +1119,8 @@ fn burst(landing: Option<Landing>, facts: &Facts) -> Option<Burst> {
 fn pose(mode: Mode) -> Pose {
     match mode {
         Mode::Playing => Pose::Live,
-        Mode::Paused | Mode::Offline | Mode::Brand(_) => Pose::Rest,
+        Mode::Paused | Mode::Offline => Pose::Rest,
+        Mode::Brand(_) => Pose::Logo,
     }
 }
 
@@ -1874,5 +1950,77 @@ mod tests {
         let with = stage.sky.vertices().len();
         stage.lay_sky((&v.scene).into(), false);
         assert!(stage.sky.vertices().len() < with);
+    }
+
+    #[test]
+    fn frame_zero_is_the_logo_alone() {
+        use super::super::figure::Field;
+        use super::super::splash::START_PLANE;
+        let now = Instant::now();
+        let mut stage = Stage::with_splash(now);
+        stage.step(now, &empty_view(Empty::Waiting), None);
+        assert!(stage.splashing());
+        let field = Field {
+            x: CENTRE,
+            plane: START_PLANE,
+            ..Layout::at(0.0).figure()
+        };
+        assert_eq!(stage.layout().figure(), field);
+        let drawn = |figure: &Figure| {
+            let mut batch = Batch::default();
+            figure.draw(&mut batch, field, &without_track());
+            batch.vertices().to_vec()
+        };
+        assert_eq!(drawn(&stage.figure), drawn(&Figure::logo()));
+        let splash = stage.splash.expect("a splash");
+        assert!(splash.line(stage.layout()).is_none() && splash.floor(stage.layout()).is_none());
+        assert_eq!(splash.front(), 0.0);
+    }
+
+    #[test]
+    fn the_splash_holds_the_track_until_it_ends() {
+        use super::super::splash::ENDS;
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let end = (ENDS * 1000.0) as u64;
+        let now = run(&mut stage, &v, start, end - 20);
+        assert!(stage.splashing());
+        assert!(!stage.change.texts() && stage.change.cover().is_none());
+        run(&mut stage, &v, now, 100);
+        assert!(!stage.splashing());
+        assert!(stage.change.texts() && stage.change.cover().is_some());
+    }
+
+    #[test]
+    fn a_skip_cuts_to_the_end() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let nothing = empty_view(Empty::Nothing);
+        let now = run(&mut stage, &nothing, start, 200);
+        stage.skip(&nothing);
+        run(&mut stage, &nothing, now, 20);
+        assert!(!stage.splashing());
+        assert_eq!(stage.layout().plane(), Layout::at(0.22).plane());
+        let mut a = Batch::default();
+        stage
+            .figure
+            .draw(&mut a, stage.layout().figure(), &without_track());
+        let mut b = Batch::default();
+        Figure::logo().draw(&mut b, stage.layout().figure(), &without_track());
+        assert_eq!(a.vertices(), b.vertices(), "the logo at once");
+    }
+
+    #[test]
+    fn the_splash_plays_once() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let nothing = empty_view(Empty::Nothing);
+        let now = run(&mut stage, &nothing, start, 2_000);
+        assert!(!stage.splashing());
+        stage.touch();
+        run(&mut stage, &nothing, now + Duration::from_secs(10), 100);
+        assert!(!stage.splashing());
     }
 }
