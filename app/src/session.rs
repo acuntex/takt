@@ -6,6 +6,7 @@
 //! per line (`t` on any clock), and the covers beside it as `cover-<artwork_revision>.png` or
 //! `.jpg`; a revision without a file has no cover.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -116,8 +117,10 @@ impl Span {
 /// A recording on its way into a screen.
 pub struct Player {
     base: Instant,
-    events: Vec<Line>,
-    next: usize,
+    /// The lines still to come.
+    events: VecDeque<Line>,
+    /// The time of the recording's last line.
+    end_ms: f64,
     dir: PathBuf,
     screen: Screen,
     line: progress::Line,
@@ -145,8 +148,8 @@ impl Player {
         }
         Ok(Self {
             base,
-            events,
-            next: 0,
+            end_ms: events.last().map_or(0.0, |e| e.t_ms),
+            events: events.into(),
             dir: dir.to_owned(),
             screen: Screen::starting(base),
             line: progress::Line::default(),
@@ -158,7 +161,7 @@ impl Player {
 
     /// How long the recording is: the time of its last line.
     pub fn seconds(&self) -> f64 {
-        self.events.last().map_or(0.0, |e| e.t_ms) / 1000.0
+        self.end_ms / 1000.0
     }
 
     /// The moment `ms` after the recording's start.
@@ -169,12 +172,12 @@ impl Player {
     /// Applies what is due by `now`, each line at its own time, and gives the view with its
     /// progress line; idle follows as in the loop.
     pub fn view(&mut self, now: Instant) -> Result<View, String> {
-        while let Some(line) = self.events.get(self.next) {
+        while let Some(line) = self.events.pop_front() {
             let at = self.at(line.t_ms);
             if at > now {
+                self.events.push_front(line);
                 break;
             }
-            self.next += 1;
             match line.name.as_str() {
                 "status" => {
                     let status: Status = serde_json::from_value(line.data.clone())
@@ -348,6 +351,23 @@ mod tests {
     }
 
     #[test]
+    fn a_moment_is_its_milliseconds_after_the_start() {
+        let base = base();
+        let player = Player::open(&fixture(), base).expect("the fixture");
+        assert_eq!(player.at(2_000.0), base + Duration::from_millis(2_000));
+        assert_eq!(player.at(-5.0), base, "never before the start");
+    }
+
+    #[test]
+    fn the_first_status_puts_the_daemon_online() {
+        let text = r#"{"t":0,"name":"status","data":{"state":"playing"}}"#;
+        let mut player = Player::of(text, &fixture(), base()).expect("a player");
+        // Long after the guard that hides a short loss of the daemon.
+        let view = player.view(player.at(60_000.0)).expect("a status");
+        assert!(matches!(view.mode, Mode::Playing));
+    }
+
+    #[test]
     fn every_frame_has_its_step() {
         for fps in [24, 25, 30, 50, 60] {
             let span = Span {
@@ -448,6 +468,7 @@ mod tests {
         ] {
             assert!(session(at, to, fps).is_err(), "{at} {to:?} {fps:?}");
         }
+        assert_eq!(session("5", Some("6"), Some("25")).unwrap().fps, 25);
         let missing = switched(&[("TAKT_SESSION", "rec")]);
         assert!(missing.is_err_and(|e| e.contains("TAKT_SESSION_AT")));
     }
