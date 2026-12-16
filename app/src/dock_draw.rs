@@ -5,9 +5,9 @@
 
 use std::time::Instant;
 
-use crate::anim::{Curve, Tween};
+use crate::button::{button_scale, Feel};
 use crate::dock::{Focus, Hit};
-use crate::draw::{Rect, Renderer, Texture};
+use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::palette::mix;
 use crate::palette::Palette;
@@ -41,6 +41,9 @@ const PILL: Rect = Rect {
 };
 /// What an inert control keeps of its opacity.
 const INERT: f32 = 0.3;
+/// The dock's focus comes in more slowly than the other buttons', until the controls are redrawn
+/// (issue #305).
+const FOCUS_MS: f32 = 180.0;
 
 /// Where everything sits, in canvas pixels.
 pub struct Layout {
@@ -79,14 +82,13 @@ pub fn layout() -> Layout {
 /// than the bar itself, the buttons' are their circles' squares.
 pub fn hit(x: f32, y: f32) -> Option<Hit> {
     let l = layout();
-    let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
     for (rect, focus) in [
         (l.prev, Focus::Prev),
         (l.play, Focus::Play),
         (l.next, Focus::Next),
         (l.settings, Focus::Settings),
     ] {
-        if inside(rect) {
+        if rect.contains(x, y) {
             return Some(Hit { focus, ratio: 0.0 });
         }
     }
@@ -95,7 +97,7 @@ pub fn hit(x: f32, y: f32) -> Option<Hit> {
         h: 40.0,
         ..l.track
     };
-    if inside(bar) {
+    if bar.contains(x, y) {
         let ratio = ((x - l.track.x) / l.track.w).clamp(0.0, 1.0);
         return Some(Hit {
             focus: Focus::Seek,
@@ -146,17 +148,9 @@ pub struct DockArt {
     pill: Texture,
     pill_sand: Label,
     pill_ink: Label,
-    /// How focused each control is, 0 to 1: the seek bar, Previous, Play/Pause, Next, Settings.
-    focused: [Tween; 5],
-    /// How far each button is pressed in, 0 to 1: Previous, Play/Pause, Next, Settings.
-    pressed: [Tween; 4],
-}
-
-/// The scale of a control: focus grows it by `grow` (0.08 for the circles, 0.06 for the pill), a
-/// held button shrinks it to 0.96 instead.
-pub fn button_scale(focused: f32, pressed: f32, grow: f32) -> f32 {
-    let at_focus = 1.0 + grow * focused;
-    at_focus + (0.96 - at_focus) * pressed
+    /// The focus and the press of each control, at `focus as usize`; the seek bar's press is not
+    /// drawn.
+    feel: [Feel; 5],
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.
@@ -190,8 +184,7 @@ impl DockArt {
             pill: up(shapes::rounded(PILL.w as u32, PILL.h as u32, 34.0)),
             pill_sand: Label::new(),
             pill_ink: Label::new(),
-            focused: [Tween::new(0.0, 1.0, now); 5],
-            pressed: [Tween::new(0.0, 1.0, now); 4],
+            feel: [Feel::new(now); 5],
         }
     }
 
@@ -210,32 +203,14 @@ impl DockArt {
             Focus::Next,
             Focus::Settings,
         ];
-        for (tween, focus) in self.focused.iter_mut().zip(order) {
-            tween.set(
-                now,
-                f32::from(u8::from(show.focus == focus)),
-                180.0,
-                Curve::Out,
-            );
-        }
-        for (tween, focus) in self.pressed.iter_mut().zip(&order[1..]) {
-            if show.pressed == Some(*focus) {
-                tween.set(now, 1.0, 80.0, Curve::Lin);
-            } else {
-                tween.set(now, 0.0, 180.0, Curve::Out);
-            }
+        for (feel, focus) in self.feel.iter_mut().zip(order) {
+            let held = show.pressed == Some(focus);
+            feel.set(now, show.focus == focus, held, FOCUS_MS);
         }
         // The slide and the fade follow the dock's own tween, which is already eased.
         let alpha = (show.amount * 1.3).min(1.0);
         let dy = SLIDE * (1.0 - show.amount);
-        let tint = |[r, g, b]: [u8; 3], a: f32| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                a * alpha,
-            ]
-        };
+        let tint = |c, a: f32| tint(c, a * alpha);
         let at = |r: Rect| Rect { y: r.y + dy, ..r };
 
         renderer.draw(&self.panel, at(PANEL), tint(p.bg, 0.78));
@@ -249,7 +224,7 @@ impl DockArt {
         ) {
             let shown = show.seek_ms.unwrap_or(position).min(duration);
             let ratio = (shown as f64 / duration as f64).clamp(0.0, 1.0) as f32;
-            let seek_focus = self.focused[0].value(now);
+            let seek_focus = self.feel[Focus::Seek as usize].focused(now);
             let grow = 3.0 * seek_focus;
             let track = Rect {
                 y: l.track.y - grow + dy,
@@ -334,9 +309,9 @@ impl DockArt {
             ),
             (Focus::Next, l.next, &self.next, false),
         ];
-        for (i, (control, rect, icon, big)) in buttons.into_iter().enumerate() {
-            let focused = self.focused[i + 1].value(now);
-            let held = self.pressed[i].value(now);
+        for (control, rect, icon, big) in buttons {
+            let focused = self.feel[control as usize].focused(now);
+            let held = self.feel[control as usize].held(now);
             let rect = at(rect);
             // A sent command waits for the daemon: a ring spreads from the control and fades.
             if let Some((_, since)) = show
@@ -351,12 +326,7 @@ impl DockArt {
                     &self.small_ring
                 };
                 let grow = 1.0 + 0.3 * phase;
-                let spread = Rect {
-                    x: rect.x - rect.w * (grow - 1.0) / 2.0,
-                    y: rect.y - rect.h * (grow - 1.0) / 2.0,
-                    w: rect.w * grow,
-                    h: rect.h * grow,
-                };
+                let spread = rect.scaled(grow);
                 renderer.draw(ring, spread, tint(p.text, 0.6 * (1.0 - phase)));
             }
             let live = if show.active { 1.0 } else { INERT };
@@ -375,12 +345,7 @@ impl DockArt {
             }
             if focused > 0.0 {
                 let scale = button_scale(focused, held, 0.08);
-                let grown = Rect {
-                    x: rect.x - rect.w * (scale - 1.0) / 2.0,
-                    y: rect.y - rect.h * (scale - 1.0) / 2.0,
-                    w: rect.w * scale,
-                    h: rect.h * scale,
-                };
+                let grown = rect.scaled(scale);
                 renderer.draw(disc, grown, tint(p.lt, focused * live));
             }
             let side = icon.width as f32;
@@ -395,16 +360,11 @@ impl DockArt {
 
         // The Settings pill: a sliders icon and the word, light when focused.
         {
-            let focused = self.focused[4].value(now);
-            let held = self.pressed[3].value(now);
+            let focused = self.feel[Focus::Settings as usize].focused(now);
+            let held = self.feel[Focus::Settings as usize].held(now);
             let scale = button_scale(focused, held, 0.06);
             let rect = at(PILL);
-            let grown = Rect {
-                x: rect.x - rect.w * (scale - 1.0) / 2.0,
-                y: rect.y - rect.h * (scale - 1.0) / 2.0,
-                w: rect.w * scale,
-                h: rect.h * scale,
-            };
+            let grown = rect.scaled(scale);
             renderer.draw(&self.pill, grown, tint(p.text, 0.08 * (1.0 - focused)));
             renderer.draw(&self.pill, grown, tint(p.lt, focused));
             let sand = mix(p.text, p.bg, 0.35);
@@ -557,21 +517,5 @@ mod tests {
         assert_eq!(clock(61_999), "1:01");
         assert_eq!(clock(3_599_000), "59:59");
         assert_eq!(clock(3_725_000), "1:02:05");
-    }
-
-    #[test]
-    fn a_button_grows_with_focus_and_shrinks_while_held() {
-        assert_eq!(button_scale(0.0, 0.0, 0.08), 1.0);
-        assert!((button_scale(1.0, 0.0, 0.08) - 1.08).abs() < 1e-6);
-        assert!((button_scale(1.0, 1.0, 0.08) - 0.96).abs() < 1e-6);
-        assert!(
-            (button_scale(1.0, 0.0, 0.06) - 1.06).abs() < 1e-6,
-            "the pill grows less"
-        );
-        let half = button_scale(0.5, 0.0, 0.08);
-        assert!(
-            half > 1.0 && half < 1.08,
-            "in between while the focus fades"
-        );
     }
 }

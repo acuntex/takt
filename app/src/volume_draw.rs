@@ -1,7 +1,7 @@
 //! Draws the TV volume chip: top right, a speaker, the level and a bar, or the mute icon and
 //! "Muted". Light pill with dark text, read-only; it never takes input.
 
-use crate::draw::{Rect, Renderer, Texture};
+use crate::draw::{tint, Rect, Renderer, Texture};
 use crate::label::Label;
 use crate::palette::Palette;
 use crate::shapes::{self, Icon};
@@ -74,14 +74,7 @@ impl VolumeArt {
         if amount <= 0.0 {
             return Ok(());
         }
-        let tint = |[r, g, b]: [u8; 3], a: f32| {
-            [
-                f32::from(r) / 255.0,
-                f32::from(g) / 255.0,
-                f32::from(b) / 255.0,
-                a * amount,
-            ]
-        };
+        let tint = |c, a: f32| tint(c, a * amount);
         let rect = chip(muted);
         renderer.draw(
             if muted {

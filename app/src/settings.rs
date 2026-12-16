@@ -32,6 +32,11 @@ pub enum Row {
     Done,
 }
 
+impl Row {
+    /// How many rows there are: `row as usize` is below it.
+    pub const COUNT: usize = Row::Done as usize + 1;
+}
+
 /// The delay moves in steps of this many milliseconds, within the protocol's own bound.
 const STEP_MS: u16 = 10;
 const MAX_DELAY_MS: u16 = 5000;
@@ -559,6 +564,35 @@ mod tests {
         let mut s = Settings::default();
         s.open(Instant::now());
         s
+    }
+
+    #[test]
+    fn every_row_has_its_own_slot() {
+        let rows = [
+            Row::Pin,
+            Row::Name,
+            Row::Cancel,
+            Row::Delay,
+            Row::Less,
+            Row::More,
+            Row::Reaction,
+            Row::ReactLess,
+            Row::ReactMore,
+            Row::About,
+            Row::Close,
+            Row::Done,
+        ];
+        assert_eq!(rows.len(), Row::COUNT);
+        for (slot, row) in rows.into_iter().enumerate() {
+            // A new variant does not compile until it is named here and above.
+            match row {
+                Row::Pin | Row::Name | Row::Cancel | Row::Delay | Row::Less | Row::More => {}
+                Row::Reaction | Row::ReactLess | Row::ReactMore => {}
+                Row::About | Row::Close | Row::Done => {}
+            }
+            assert_eq!(row as usize, slot, "{row:?}");
+            assert!((row as usize) < Row::COUNT);
+        }
     }
 
     #[test]
