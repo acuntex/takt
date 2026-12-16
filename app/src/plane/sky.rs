@@ -1,0 +1,440 @@
+//! The sky: the cover as a coarse halftone, flat round dots on the flat field above the plane. The
+//! grid stands on the stage and drifts with it, so a dot keeps its colour: size and ink of every
+//! dot are worked out once per cover, on the worker, and a frame only moves them.
+
+use super::cover;
+use super::layout::{Layout, DRIFT, PLANE};
+use crate::art;
+use crate::batch::Batch;
+use crate::draw::{tint, WIDTH};
+use crate::inks::{self, Inks};
+use crate::palette::{luma, spread};
+use crate::pixels::Rgba;
+
+type Rgb = [u8; 3];
+
+/// From one dot to the next, and from one row to the next (the rows are staggered, so that all
+/// neighbours are equally far).
+const PITCH: f32 = 36.0;
+const ROW: f32 = PITCH * 0.866;
+/// How far the lowest row lies above the plane.
+const LIFT: f32 = 10.0;
+/// The radius of the darkest and of the brightest place, and the curve between them.
+const R_MIN: f32 = 2.0;
+const R_MAX: f32 = 14.0;
+const CURVE: f32 = 1.15;
+/// The least radius where the cover has colour, so that a dark coloured shape stays filled: its
+/// spread per brightness and its brightness are above these.
+const R_FILLED: f32 = 7.5;
+const FILLED_SPREAD: f32 = 0.35;
+const FILLED_Y: f32 = 24.0;
+/// The largest a dot ever gets, where a wave passes: the grid ends where not even that shows.
+const REACH: f32 = 18.0;
+/// The cover is read in this many samples a side.
+const SAMPLES: u32 = 96;
+/// The shares of the visible part that count as darkest and brightest.
+const DARKEST: f32 = 0.02;
+const BRIGHTEST: f32 = 0.98;
+
+/// One dot: where it lies while the stage is at rest, its radius and which ink it has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Dot {
+    x: f32,
+    y: f32,
+    radius: f32,
+    tone: usize,
+}
+
+/// The dots of one cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sky {
+    dots: Vec<Dot>,
+    inks: [Rgb; 3],
+}
+
+impl Sky {
+    /// The sky of `cover`, which fills the width and lies centred on the sky.
+    pub fn of(cover: &Rgba) -> Self {
+        let small = art::downscale(cover, SAMPLES);
+        let n = small.width as usize;
+        let pixels: Vec<Rgb> = small
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[r, g, b, _]| [r, g, b])
+            .collect();
+        // Contrast and inks come from the rows that show.
+        let hidden = (n as f32 * (1.0 - PLANE / WIDTH as f32) / 2.0) as usize;
+        let visible = &pixels[hidden * n..(n - hidden) * n];
+        let inks = Inks::of(visible);
+        let mut bright: Vec<f32> = visible.iter().map(|&c| luma(c)).collect();
+        bright.sort_unstable_by(f32::total_cmp);
+        let share = |q: f32| bright[(bright.len() as f32 * q) as usize];
+        let (low, high) = (share(DARKEST), share(BRIGHTEST));
+        let sample = |share: f32| ((share * n as f32) as usize).min(n - 1);
+        let dots = grid().map(|(x, y)| {
+            let (u, v) = place(x, y);
+            let colour = pixels[sample(v) * n + sample(u)];
+            let light = (luma(colour) - low) / (high - low).max(1.0);
+            Dot {
+                x,
+                y,
+                radius: radius(colour, light),
+                tone: inks.nearest(colour),
+            }
+        });
+        Self {
+            dots: dots.collect(),
+            inks: inks.colours,
+        }
+    }
+
+    /// The sky of the sleeve in its two colours.
+    pub fn sleeve(field: Rgb, wedge: Rgb) -> Self {
+        let dots = grid().map(|(x, y)| {
+            let (u, v) = place(x, y);
+            let (colour, light, tone) = if 1.0 - v <= cover::WEDGE * u {
+                (wedge, 1.0, 2)
+            } else {
+                (field, 0.0, 0)
+            };
+            Dot {
+                x,
+                y,
+                radius: radius(colour, light),
+                tone,
+            }
+        });
+        Self {
+            dots: dots.collect(),
+            inks: [
+                inks::set(field, 0),
+                inks::set(field, 1),
+                inks::set(wedge, 2),
+            ],
+        }
+    }
+
+    /// Puts the dots into `batch`.
+    pub fn draw(&self, batch: &mut Batch, layout: Layout) {
+        let inks = self.inks.map(|ink| tint(ink, 1.0));
+        for dot in &self.dots {
+            let centre = (dot.x + layout.dx, dot.y + layout.dy);
+            batch.disc(centre, dot.radius, 0.0, inks[dot.tone]);
+        }
+    }
+}
+
+/// The dots' places at rest, as many as may show at any drift.
+fn grid() -> impl Iterator<Item = (f32, f32)> {
+    let side = DRIFT.0 + REACH;
+    let rows = ((PLANE - LIFT + DRIFT.1 + REACH) / ROW).ceil() as i32;
+    (0..rows).flat_map(move |row| {
+        let shift = if row % 2 == 1 { PITCH / 2.0 } else { 0.0 };
+        let column = move |x: f32| ((x - shift) / PITCH).ceil() as i32;
+        (column(-side)..column(WIDTH as f32 + side)).map(move |column| {
+            (
+                column as f32 * PITCH + shift,
+                PLANE - LIFT - row as f32 * ROW,
+            )
+        })
+    })
+}
+
+/// Where on the cover a place of the sky lies, 0 to 1 in both directions; beyond its edge, on it.
+fn place(x: f32, y: f32) -> (f32, f32) {
+    let width = WIDTH as f32;
+    let share = |v: f32| (v / width).clamp(0.0, 1.0);
+    (share(x), share(y + (width - PLANE) / 2.0))
+}
+
+/// The radius of a dot of `colour` whose brightness is `light` of the way from the cover's darkest
+/// to its brightest.
+fn radius(colour: Rgb, light: f32) -> f32 {
+    let radius = R_MIN + (R_MAX - R_MIN) * light.clamp(0.0, 1.0).powf(CURVE);
+    let y = luma(colour);
+    if y > FILLED_Y && spread(colour) > FILLED_SPREAD * y {
+        radius.max(R_FILLED)
+    } else {
+        radius
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REST: Layout = Layout { dx: 0.0, dy: 0.0 };
+    const DRIFTS: [(f32, f32); 5] = [
+        (0.0, 0.0),
+        (-DRIFT.0, -DRIFT.1),
+        (-DRIFT.0, DRIFT.1),
+        (DRIFT.0, -DRIFT.1),
+        (DRIFT.0, DRIFT.1),
+    ];
+
+    /// A picture of `w` x `h` whose pixel at the share (u, v) is `paint(u, v)`.
+    fn picture(w: u32, h: u32, paint: impl Fn(f32, f32) -> Rgb) -> Rgba {
+        let mut data = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let [r, g, b] = paint(u, v);
+                data.extend([r, g, b, 255]);
+            }
+        }
+        Rgba {
+            width: w,
+            height: h,
+            data,
+        }
+    }
+
+    fn square(paint: impl Fn(f32, f32) -> Rgb) -> Rgba {
+        picture(192, 192, paint)
+    }
+
+    /// The dot nearest to a place.
+    fn at(sky: &Sky, x: f32, y: f32) -> Dot {
+        let far = |d: &Dot| (d.x - x).hypot(d.y - y);
+        *sky.dots
+            .iter()
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_dots_cover_the_screen_at_every_drift() {
+        let sky = Sky::of(&square(|_, _| [90; 3]));
+        // In a staggered grid no place is farther than this from a dot's centre.
+        let gap = PITCH / 3.0_f32.sqrt() + 0.01;
+        for (dx, dy) in DRIFTS {
+            let layout = Layout { dx, dy };
+            let mut y = 0.0;
+            while y <= layout.plane() - LIFT {
+                for x in (0..=WIDTH).step_by(16) {
+                    let x = x as f32;
+                    let dot = at(&sky, x - dx, y - dy);
+                    let far = (dot.x + dx - x).hypot(dot.y + dy - y);
+                    assert!(far <= gap, "{x}, {y} at drift {dx}, {dy}: {far}");
+                }
+                y += 7.0;
+            }
+        }
+    }
+
+    #[test]
+    fn a_dot_grown_by_a_wave_is_missing_nowhere() {
+        // Where a row or column would still reach into the screen, it is there.
+        let sky = Sky::of(&square(|_, _| [90; 3]));
+        let most = |pick: fn(&Dot) -> f32| sky.dots.iter().map(pick).fold(f32::MIN, f32::max);
+        assert!(most(|d| -d.y) + ROW >= DRIFT.1 + REACH);
+        for row in 0..2 {
+            let y = PLANE - LIFT - row as f32 * ROW;
+            let xs = sky.dots.iter().filter(|d| (d.y - y).abs() < 1.0);
+            let (low, high) = xs.fold((f32::MAX, f32::MIN), |(low, high), d| {
+                (low.min(d.x), high.max(d.x))
+            });
+            assert!(low - PITCH <= -DRIFT.0 - REACH, "row {row} begins at {low}");
+            let right = WIDTH as f32 + DRIFT.0 + REACH;
+            assert!(high + PITCH >= right, "row {row} ends at {high}");
+        }
+    }
+
+    #[test]
+    fn no_dot_is_kept_that_never_shows() {
+        let sky = Sky::of(&square(|_, _| [90; 3]));
+        for dot in &sky.dots {
+            assert!(dot.y + DRIFT.1 + REACH > 0.0, "{dot:?}");
+            assert!(dot.x + DRIFT.0 + REACH > 0.0, "{dot:?}");
+            assert!(dot.x - DRIFT.0 - REACH < WIDTH as f32, "{dot:?}");
+        }
+    }
+
+    #[test]
+    fn rows_are_staggered_and_start_above_the_plane() {
+        let sky = Sky::of(&square(|_, _| [90; 3]));
+        let lowest = sky.dots.iter().map(|d| d.y).fold(f32::MIN, f32::max);
+        assert_eq!(lowest, PLANE - LIFT);
+        let first = at(&sky, 960.0, lowest);
+        let above = at(&sky, first.x + PITCH / 2.0, lowest - ROW);
+        assert!((above.x - first.x - PITCH / 2.0).abs() < 0.01);
+        assert!((first.y - above.y - ROW).abs() < 0.01);
+        let beside = at(&sky, first.x + PITCH, lowest);
+        assert!((beside.x - first.x - PITCH).abs() < 0.01 && beside.y == lowest);
+    }
+
+    #[test]
+    fn brighter_is_larger() {
+        let sky = Sky::of(&square(|u, _| [(u * 255.0) as u8; 3]));
+        let radius = |x| at(&sky, x, 300.0).radius;
+        let radii: Vec<f32> = [10.0, 400.0, 800.0, 1200.0, 1600.0, 1910.0]
+            .map(radius)
+            .into();
+        assert!(radii.windows(2).all(|r| r[0] < r[1]), "{radii:?}");
+        assert!((radii[0] - R_MIN).abs() < 0.1 && (radii[5] - R_MAX).abs() < 0.1);
+        // Half way up the curve bends below the straight line.
+        let half = radius(960.0);
+        assert!(half < (R_MIN + R_MAX) / 2.0 && half > 6.5, "{half}");
+        // The ink goes from the darkest to the lightest.
+        assert_eq!(at(&sky, 10.0, 300.0).tone, 0);
+        assert_eq!(at(&sky, 1910.0, 300.0).tone, 2);
+    }
+
+    #[test]
+    fn a_dark_coloured_area_stays_filled() {
+        let half = |dark: Rgb| {
+            let sky = Sky::of(&square(|u, _| if u < 0.5 { dark } else { [255; 3] }));
+            at(&sky, 300.0, 300.0).radius
+        };
+        assert_eq!(half([90, 20, 20]), R_FILLED);
+        assert_eq!(half([40, 40, 40]), R_MIN);
+        // Too dark to be a colour, and too near to grey.
+        assert_eq!(half([40, 4, 4]), R_MIN);
+        assert_eq!(half([50, 40, 40]), R_MIN);
+    }
+
+    #[test]
+    fn only_the_visible_part_counts() {
+        let middle = |v: f32| v > 0.33 && v < 0.67;
+        let ramp = |u: f32| [60 + (u * 100.0) as u8; 3];
+        let plain = Sky::of(&square(|u, _| ramp(u)));
+        let hidden = Sky::of(&square(|u, v| match middle(v) {
+            true => ramp(u),
+            false if v < 0.5 => [0, 0, 255],
+            false => [255; 3],
+        }));
+        let (a, b) = (at(&plain, 900.0, 300.0), at(&hidden, 900.0, 300.0));
+        assert_eq!((a, plain.inks), (b, hidden.inks));
+    }
+
+    #[test]
+    fn the_cover_lies_centred_on_the_sky() {
+        // A bright square in the cover's middle shows in the middle of the sky.
+        let near = |a: f32| (a - 0.5).abs() < 0.05;
+        let sky = Sky::of(&square(|u, v| {
+            if near(u) && near(v) {
+                [255; 3]
+            } else {
+                [20; 3]
+            }
+        }));
+        let large: Vec<&Dot> = sky.dots.iter().filter(|d| d.radius > 10.0).collect();
+        let n = large.len() as f32;
+        assert!(n > 8.0);
+        let mean = |pick: fn(&Dot) -> f32| large.iter().map(|d| pick(d)).sum::<f32>() / n;
+        assert!((mean(|d| d.x) - WIDTH as f32 / 2.0).abs() < PITCH / 2.0);
+        assert!((mean(|d| d.y) - PLANE / 2.0).abs() < ROW / 2.0);
+    }
+
+    #[test]
+    fn beyond_the_cover_its_edge_goes_on() {
+        let sky = Sky::of(&square(|u, _| match u {
+            u if u < 0.02 => [255, 0, 0],
+            u if u > 0.98 => [0, 0, 255],
+            _ => [255; 3],
+        }));
+        let y = PLANE - LIFT;
+        let (left, inner) = (at(&sky, -40.0, y), at(&sky, 960.0, y));
+        let right = at(&sky, WIDTH as f32 + 40.0, y);
+        assert!(left.x < 0.0 && right.x > WIDTH as f32);
+        assert!(left.tone != inner.tone && right.tone != inner.tone && left.tone != right.tone);
+    }
+
+    #[test]
+    fn the_same_cover_gives_the_same_sky() {
+        let cover = square(|u, v| [(u * 250.0) as u8, (v * 250.0) as u8, 80]);
+        assert_eq!(Sky::of(&cover), Sky::of(&cover));
+    }
+
+    #[test]
+    fn small_and_oblong_covers_are_read_inside() {
+        for (w, h) in [(1, 1), (2, 3), (40, 40), (300, 120), (120, 300)] {
+            let sky = Sky::of(&picture(w, h, |u, _| [(u * 200.0) as u8; 3]));
+            let sizes = R_MIN..=R_MAX;
+            assert!(
+                sky.dots.iter().all(|d| sizes.contains(&d.radius)),
+                "{w} x {h}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cover_of_one_colour_gives_even_dots() {
+        for (colour, radius) in [
+            ([128; 3], R_MIN),
+            ([0; 3], R_MIN),
+            ([200, 60, 60], R_FILLED),
+        ] {
+            let sky = Sky::of(&square(|_, _| colour));
+            assert!(sky.dots.iter().all(|d| d.radius == radius), "{colour:?}");
+        }
+    }
+
+    #[test]
+    fn the_sleeve_has_small_dots_and_a_wedge_of_large_ones() {
+        let (field, wedge) = ([62; 3], [90; 3]);
+        let sky = Sky::sleeve(field, wedge);
+        let (left, right) = (at(&sky, 200.0, 560.0), at(&sky, 1800.0, 560.0));
+        assert_eq!((left.radius, left.tone), (R_MIN, 0));
+        assert_eq!((right.radius, right.tone), (R_MAX, 2));
+        assert_eq!(
+            sky.inks,
+            [
+                inks::set(field, 0),
+                inks::set(field, 1),
+                inks::set(wedge, 2)
+            ]
+        );
+        // It rises to the right: the same height is field on the left and wedge on the right.
+        let row = |x| at(&sky, x, 300.0).tone;
+        assert_eq!((row(900.0), row(1850.0)), (0, 2));
+        // A coloured field stays filled.
+        assert_eq!(
+            at(&Sky::sleeve([120, 40, 40], wedge), 200.0, 560.0).radius,
+            R_FILLED
+        );
+    }
+
+    #[test]
+    fn the_sleeve_s_dots_are_those_of_a_picture_of_it() {
+        let (field, wedge) = ([62; 3], [90; 3]);
+        // At the size the cover is read in, so that no sample lies on both sides of the edge.
+        let drawn = Sky::of(&picture(SAMPLES, SAMPLES, |u, v| {
+            if 1.0 - v <= cover::WEDGE * u {
+                wedge
+            } else {
+                field
+            }
+        }));
+        let sleeve = Sky::sleeve(field, wedge);
+        let pairs = drawn.dots.iter().zip(&sleeve.dots);
+        let other = pairs.filter(|(a, b)| a.radius != b.radius).count();
+        // Only dots on the edge itself may fall to the other side by the width of a sample.
+        assert!(other * 50 < sleeve.dots.len(), "{other} differ");
+    }
+
+    #[test]
+    fn the_sky_moves_with_the_stage() {
+        use crate::batch::tests::top;
+        let sky = Sky::of(&square(|_, _| [200, 60, 60]));
+        let dot = at(&sky, 900.0, 300.0);
+        let mut batch = Batch::default();
+        let layout = Layout { dx: 11.0, dy: -7.0 };
+        sky.draw(&mut batch, layout);
+        let [r, g, b] = sky.inks[dot.tone];
+        let there = (dot.x + layout.dx, dot.y + layout.dy);
+        assert_eq!(top(&batch, there), Some([r, g, b, 255]));
+        assert_eq!(
+            top(&batch, (there.0 + dot.radius - 1.0, there.1)),
+            Some([r, g, b, 255])
+        );
+        assert_eq!(top(&batch, (there.0 + dot.radius + 1.0, there.1)), None);
+        // One disc a dot.
+        assert_eq!(batch.vertices().len(), sky.dots.len() * 6);
+        let mut rest = Batch::default();
+        sky.draw(&mut rest, REST);
+        assert_ne!(rest.vertices()[0].pos, batch.vertices()[0].pos);
+    }
+}

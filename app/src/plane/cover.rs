@@ -8,7 +8,7 @@ pub const SIDE: f32 = 560.0;
 /// The cover's left edge at rest.
 pub const X: f32 = 96.0;
 /// The sleeve's wedge rises to this share of its height at the right.
-const WEDGE: f32 = 0.65;
+pub const WEDGE: f32 = 0.65;
 /// The sleeve's field and wedge, as brightness Y.
 pub const SLEEVE_Y: f32 = 62.0;
 pub const WEDGE_Y: f32 = 90.0;
