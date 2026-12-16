@@ -92,6 +92,9 @@ const RADIUS_EVERY: f32 = 0.5;
 /// The corners of the pressed hand.
 const CORNERS: usize = 48;
 
+/// How far the sky's dots keep from T and hand, in pixels.
+const CLEAR: f32 = 7.0;
+
 /// What the figure shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pose {
@@ -118,6 +121,21 @@ impl Field {
             self.x + (x - AXIS) * self.unit,
             self.plane + (y - PLANE) * self.unit,
         )
+    }
+}
+
+/// How the figure's shapes are put down: as they are in the colours of `scene`, or `grow` pixels
+/// thicker and all in its sky's colour.
+#[derive(Clone, Copy)]
+struct Coat<'a> {
+    scene: &'a Scene,
+    grow: f32,
+}
+
+impl Coat<'_> {
+    fn ink(&self, colour: Rgb) -> [f32; 4] {
+        let cut = self.grow > 0.0;
+        tint(if cut { self.scene.sky } else { colour }, 1.0)
     }
 }
 
@@ -369,7 +387,16 @@ impl Figure {
 
     /// Puts the figure's shapes into `batch`, back to front.
     pub fn draw(&self, batch: &mut Batch, field: Field, scene: &Scene) {
-        let ink = |colour: Rgb| tint(colour, 1.0);
+        self.put(batch, field, Coat { scene, grow: 0.0 });
+    }
+
+    /// Clears the sky's dots from around T, hand and ribbon, in the sky's colour.
+    pub fn cut_out(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+        self.put(batch, field, Coat { scene, grow: CLEAR });
+    }
+
+    fn put(&self, batch: &mut Batch, field: Field, coat: Coat) {
+        let Coat { scene, grow } = coat;
         let (bar, stem) = match self.pose {
             Pose::Logo => (NEON, CREAM),
             _ => (self.bar_colour(scene), scene.t),
@@ -380,14 +407,14 @@ impl Figure {
         let stroke = STROKE * field.unit;
         let on_bar = |x: f32| field.at((AXIS + x * cos, middle + x * sin));
         let neck = field.at((AXIS, middle + STEM_IN));
-        batch.capsule(neck, field.at((AXIS, FOOT)), stroke, 0.0, ink(stem));
-        batch.capsule(on_bar(-BAR), on_bar(BAR), stroke, 0.0, ink(bar));
+        batch.capsule(neck, field.at((AXIS, FOOT)), stroke, grow, coat.ink(stem));
+        batch.capsule(on_bar(-BAR), on_bar(BAR), stroke, grow, coat.ink(bar));
         for mark in &self.marks {
             let radius = mark.radius * smooth(mark.age / MARK_SECS) * field.unit;
-            batch.disc(on_bar(mark.x - AXIS), radius, 0.0, ink(scene.mark));
+            batch.disc(on_bar(mark.x - AXIS), radius, grow, coat.ink(scene.mark));
         }
-        self.ribbon(batch, field, scene);
-        self.head(batch, field, scene);
+        self.ribbon(batch, field, coat);
+        self.head(batch, field, coat);
     }
 
     fn bar_colour(&self, scene: &Scene) -> Rgb {
@@ -406,7 +433,8 @@ impl Figure {
     }
 
     /// The way flown, as discs that shrink towards its end and lie close enough to be one shape.
-    fn ribbon(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+    fn ribbon(&self, batch: &mut Batch, field: Field, coat: Coat) {
+        let scene = coat.scene;
         let (span, root) = (self.hand.span(), self.radius(field));
         let plain = scene.hand(self.energy);
         let way = self.hand.trail().rev().filter(|s| s.age < span);
@@ -416,12 +444,13 @@ impl Figure {
             colour: if sample.known { scene.known } else { plain },
         });
         strung(discs, |disc| {
-            batch.disc(disc.at, disc.radius, 0.0, tint(disc.colour, 1.0));
+            batch.disc(disc.at, disc.radius, coat.grow, coat.ink(disc.colour));
         });
     }
 
     /// The hand itself: pressed flat on the plane when it lands, stretched along its way in flight.
-    fn head(&self, batch: &mut Batch, field: Field, scene: &Scene) {
+    fn head(&self, batch: &mut Batch, field: Field, coat: Coat) {
+        let Coat { scene, grow } = coat;
         let radius = self.radius(field);
         let at = self.hand.at();
         let plain = scene.hand(self.energy);
@@ -435,9 +464,9 @@ impl Figure {
             Some(hit) => scene.landed(plain, hit.share * (LIGHT + LIGHT_HARD * hit.strength)),
             None => plain,
         };
-        let ink = tint(colour, 1.0);
+        let ink = coat.ink(colour);
         let Some(hit) = hit else {
-            batch.disc(field.at(at), radius, 0.0, ink);
+            batch.disc(field.at(at), radius, grow, ink);
             return;
         };
         let (squash, secs) = if hit.one {
@@ -457,7 +486,7 @@ impl Figure {
                     y + radius * (1.0 - flat) * sin,
                 )
             });
-            batch.polygon(&corners, 0.0, ink);
+            batch.polygon(&corners, grow, ink);
             return;
         }
         let ((dx, dy), speed) = self.hand.speed();
@@ -466,7 +495,7 @@ impl Figure {
         let half = radius * long - thin;
         let (x, y) = field.at(at);
         let end = |by: f32| (x + dx * by, y + dy * by);
-        batch.capsule(end(-half), end(half), thin, 0.0, ink);
+        batch.capsule(end(-half), end(half), thin, grow, ink);
     }
 }
 
@@ -613,6 +642,10 @@ mod tests {
 
     fn scene() -> Scene {
         derive(None)
+    }
+
+    fn own(scene: &Scene) -> Coat<'_> {
+        Coat { scene, grow: 0.0 }
     }
 
     fn drawn(figure: &Figure) -> Batch {
@@ -900,7 +933,7 @@ mod tests {
             };
             play.figure.land(landing, &music(false), None, 1.0);
             let mut head = Batch::default();
-            play.figure.head(&mut head, FIELD, &scene());
+            play.figure.head(&mut head, FIELD, own(&scene()));
             head.vertices().to_vec()
         };
         assert!(head(false, 0.0) == head(false, 1.0));
@@ -943,7 +976,7 @@ mod tests {
         let mut play = Play::new(four);
         play.to(16, 0.16);
         let mut ribbon = Batch::default();
-        play.figure.ribbon(&mut ribbon, FIELD, &scene());
+        play.figure.ribbon(&mut ribbon, FIELD, own(&scene()));
         let trail: Vec<_> = play.figure.hand.trail().collect();
         let fall = trail.iter().find(|s| s.age > 0.3).expect("the fall");
         assert!(fall.known);
@@ -1166,7 +1199,7 @@ mod tests {
         play.to(6, 0.3);
         play.figure.hit = Some(Hit { age: 0.02, ..A_HIT });
         let mut head = Batch::default();
-        play.figure.head(&mut head, FIELD, &scene());
+        play.figure.head(&mut head, FIELD, own(&scene()));
         // 0.15 x 0.9 x 1.3 x (1 - 0.02 / 0.08).
         let flat = 0.131_625;
         let (x, y) = FIELD.at(play.figure.hand.at());
@@ -1190,7 +1223,7 @@ mod tests {
         let mut colour = |age: f32| {
             play.figure.hit = Some(Hit { age, ..A_HIT });
             let mut head = Batch::default();
-            play.figure.head(&mut head, FIELD, &scene());
+            play.figure.head(&mut head, FIELD, own(&scene()));
             head.vertices()[0].old
         };
         let plain = solid(scene().hand(0.5));
@@ -1206,7 +1239,7 @@ mod tests {
         let ((dx, dy), speed) = play.figure.hand.speed();
         assert!(dx < -0.2 && dy > 0.2 && speed > 30.0 && speed < 150.0);
         let mut head = Batch::default();
-        play.figure.head(&mut head, FIELD, &scene());
+        play.figure.head(&mut head, FIELD, own(&scene()));
         let long = 1.0 + 0.35 * speed / 170.0;
         let (centre, axis, [half, thin, _]) = shapes(&head)[0];
         assert!(is(centre, FIELD.at(play.figure.hand.at())), "{centre:?}");
@@ -1222,7 +1255,7 @@ mod tests {
         let ((dx, dy), speed) = play.figure.hand.speed();
         assert!(speed > 100.0);
         let mut head = Batch::default();
-        play.figure.head(&mut head, FIELD, &scene());
+        play.figure.head(&mut head, FIELD, own(&scene()));
         let at = play.figure.hand.at();
         let covers = |along: f32, across: f32| {
             let p = (
@@ -1246,7 +1279,7 @@ mod tests {
             assert!(coverage(&batch, FIELD.at(s.at)) > 0.9, "{s:?}");
         }
         let mut ribbon = Batch::default();
-        play.figure.ribbon(&mut ribbon, FIELD, &scene());
+        play.figure.ribbon(&mut ribbon, FIELD, own(&scene()));
         let radii: Vec<f32> = ribbon.vertices().iter().map(|v| v.shape[0]).collect();
         assert!(
             radii.windows(2).all(|r| r[0] <= r[1] + 1e-3),
@@ -1294,5 +1327,51 @@ mod tests {
         play.to(30, 0.3);
         assert_eq!(play.marks().len(), 3);
         assert_eq!(play.figure.marks.capacity(), room);
+    }
+
+    #[test]
+    fn the_cut_out_keeps_its_distance_around_every_shape() {
+        const STEP: f32 = 4.0;
+        const N: i32 = 75;
+        let scene = scene();
+        let [r, g, b] = scene.sky;
+        let mut flying = Play::new(four);
+        let mut landed = Play::new(four);
+        let moments = [
+            ("at rest", &Figure::new()),
+            ("in flight", &flying.to(5, 0.4).figure),
+            ("landed on a one", &landed.to(8, 0.02).figure),
+        ];
+        for (name, figure) in moments {
+            let (own, mut cut) = (drawn(figure), Batch::default());
+            figure.cut_out(&mut cut, FIELD, &scene);
+            assert!(cut.vertices().iter().all(|v| v.old == [r, g, b, 255]));
+            // Both as pictures of every fourth pixel.
+            let place = |(i, j): (i32, i32)| {
+                let (x, y) = (i as f32 * STEP, j as f32 * STEP);
+                (FIELD.x + x, FIELD.plane + 50.0 + y)
+            };
+            let cells = || (-N..=N).flat_map(|i| (-N..=N).map(move |j| (i, j)));
+            let picture = |batch: &Batch| -> std::collections::HashSet<(i32, i32)> {
+                let on = |&c: &(i32, i32)| coverage(batch, place(c)) > 0.5;
+                cells().filter(on).collect()
+            };
+            let (own, cut) = (picture(&own), picture(&cut));
+            assert!(own.len() > 100, "{name}");
+            let around = |(i, j): (i32, i32), by: f32| {
+                let n = (by / STEP) as i32;
+                let all = (-n..=n).flat_map(move |di| (-n..=n).map(move |dj| (di, dj)));
+                all.filter(move |&(di, dj)| (di as f32).hypot(dj as f32) * STEP <= by)
+                    .map(move |(di, dj)| (i + di, j + dj))
+            };
+            for &cell in &own {
+                let clear = around(cell, CLEAR - 1.0).all(|c| cut.contains(&c));
+                assert!(clear, "{name}: dots reach {:?}", place(cell));
+            }
+            for &cell in &cut {
+                let near = around(cell, CLEAR + 1.0 + STEP).any(|c| own.contains(&c));
+                assert!(near, "{name}: too wide at {:?}", place(cell));
+            }
+        }
     }
 }
