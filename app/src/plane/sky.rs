@@ -292,6 +292,9 @@ mod tests {
         assert_eq!(half([40, 40, 40]), R_MIN);
         // Too dark to be a colour, and too near to grey.
         assert_eq!(half([40, 4, 4]), R_MIN);
+        // Its brightness is the bound itself, to the last bit.
+        assert_eq!(luma([89, 7, 1]), FILLED_Y);
+        assert_eq!(half([89, 7, 1]), R_MIN);
         assert_eq!(half([50, 40, 40]), R_MIN);
     }
 

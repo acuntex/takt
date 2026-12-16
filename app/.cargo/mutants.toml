@@ -148,4 +148,10 @@ exclude_re = [
   '^src/plane/title\.rs:\d+:20: replace > with >= in fit',
   # `/ SETTLE` against `* SETTLE`: SETTLE is 1 s, so both give the same value.
   '^src/plane/knowledge\.rs:\d+:39: replace / with \* in Knowledge::step',
+  # `spread > FILLED_SPREAD * y` against `>=` in the sky's `radius`: of all colours of whole channels
+  # none has exactly that spread (counted), so nothing tells them apart.
+  '^src/plane/sky\.rs:\d+:39: replace > with >= in radius',
+  # `1.0 - v <= WEDGE * u` against `<` in `Sky::sleeve`: they differ only for a dot exactly on the
+  # wedge's edge, and none of the grid's 1120 lies there (counted).
+  '^src/plane/sky\.rs:\d+:\d+: replace <= with < in Sky::sleeve',
 ]
