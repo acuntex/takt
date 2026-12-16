@@ -391,17 +391,18 @@ impl Music {
     fn coming(&self, now: Instant, queue: &Queue) -> (Source, Option<Coming>) {
         let last = self.beats[0];
         let server = self.server_beat(queue);
-        // The server's beats go on.
+        let pulse = self.pulse_beat(now);
+        // The server's beats go on. With none in sight only a pulse can say what comes.
         if let Some(last) = last.filter(|last| last.source == Source::Server) {
             let goes_on = match server {
                 Some(beat) => secs(last.at, beat.at) <= SERVER_GAP * self.interval,
-                None => secs(last.at, now) <= SERVER_OVER * self.interval,
+                None => pulse.is_none() && secs(last.at, now) <= SERVER_OVER * self.interval,
             };
             if goes_on {
                 return (Source::Server, server);
             }
         }
-        match (server, self.pulse_beat(now)) {
+        match (server, pulse) {
             // The pulse leads up to the server's first beat, not into it.
             (Some(beat), Some(pulse)) if beat.at >= pulse.at + self.half_period() => {
                 (Source::Pulse, Some(pulse))
@@ -903,7 +904,7 @@ mod tests {
     }
 
     /// A pulse of 500 ms all the time; the server's beats at every offset to it.
-    const OFFSETS: [u64; 6] = [0, 60, 120, 250, 400, 490];
+    const OFFSETS: [u64; 8] = [0, 60, 120, 130, 170, 250, 400, 490];
 
     #[test]
     fn a_locked_pulse_gives_beats_on_its_grid() {
