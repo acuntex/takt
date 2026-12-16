@@ -1280,7 +1280,10 @@ impl Stage {
             return Ok(());
         }
         let id = Shown {
-            playing: !matches!(view.mode, Mode::Brand(_)),
+            playing: match view.mode {
+                Mode::Playing | Mode::Paused | Mode::Offline => true,
+                Mode::Brand(_) => false,
+            },
             track: view.track,
             cover_id: view.cover_id,
             brand: match view.mode {
