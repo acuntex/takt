@@ -5,7 +5,6 @@
 //! A recording is a directory with `events.jsonl`, one `{"t": <ms>, "name": ..., "data": ...}`
 //! per line (`t` on any clock), and the covers beside it as `cover-<artwork_revision>.png` or
 //! `.jpg`; a revision without a file has no cover.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

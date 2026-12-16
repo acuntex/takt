@@ -97,7 +97,6 @@ impl Still {
 
     /// The recording and the frames to draw of it; `None` without `TAKT_SESSION`. A switch that
     /// is no number, a series that does not run forward or a frame rate of 0 is an error.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn session(&self) -> Result<Option<(PathBuf, Span)>, String> {
         let [dir, at, to, fps] = &self.session;
         let Some(dir) = dir else {
@@ -138,7 +137,6 @@ impl Still {
 
     /// Where frame `n` of a session is saved: `TAKT_SHOT` for one still, `<name>-0000.png` and on
     /// beside it for a series.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn frame_path(&self, n: u32) -> PathBuf {
         if self.session[2].is_none() {
             return self.path.clone();

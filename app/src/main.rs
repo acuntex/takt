@@ -43,6 +43,7 @@ mod restart_draw;
 mod scene;
 mod screen;
 mod session;
+mod session_draw;
 mod settings;
 mod settings_draw;
 mod shadow;
@@ -245,12 +246,17 @@ fn run() -> Result<(), String> {
 /// Draws until a quit event, or once into a still when the switches ask for one (see `still`).
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let still = Still::read(|name| std::env::var(name).ok());
+    // A recorded session takes the place of the other still switches (see `session_draw`).
+    let session = match &still {
+        Some(still) => still.session()?,
+        None => None,
+    };
     let renderer = Renderer::new(gl)?;
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
     draw_intro(&renderer, &figure, (0.0, 1.0, &[]));
-    if let Some(still) = &still {
+    if let Some(still) = still.as_ref().filter(|_| session.is_none()) {
         // A still of the intro shows it at that time on a fixed clock, without waiting.
         if let Some(ms) = still.intro_ms {
             draw_intro(
@@ -271,6 +277,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         || std::path::Path::new("/tmp/takt-gradient-test").exists();
     let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
+    if let (Some(still), Some((dir, span))) = (&still, session) {
+        // No connection, no Luna call, no intro and no test pattern: only the recording.
+        let mut art = Art::new(figure, None);
+        return session_draw::shoot(&renderer, &fonts, &mut art, still, &dir, span);
+    }
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
     let mut control = Control::spawn(daemon.clone());
