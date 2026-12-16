@@ -1,6 +1,6 @@
 //! The title: Anton in upper case, in a column right of the figure, its last baseline on the
-//! plane. It takes the largest size at which it fits in three lines; at the smallest the rest is
-//! cut with an ellipsis.
+//! plane. It takes the largest size at which it fits in three lines without breaking a word; at
+//! the smallest a word may break and the rest is cut with an ellipsis.
 
 use super::layout::Layout;
 use crate::wrap;
@@ -28,7 +28,12 @@ pub struct Fitted {
 pub fn fit(title: &str, width: &dyn Fn(i32, &str) -> i32) -> Fitted {
     let text = title.to_uppercase();
     let wrapped = |size: i32| wrap::wrap_lines(&text, COLUMN, &|s| width(size, s));
+    // Above the smallest size no word may be broken: a word wider than the column takes a smaller
+    // size instead.
     for &size in &SIZES[..SIZES.len() - 1] {
+        if text.split_whitespace().any(|w| width(size, w) > COLUMN) {
+            continue;
+        }
         let lines = wrapped(size);
         if lines.len() <= LINES {
             return Fitted { size, lines };
@@ -94,6 +99,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_word_too_wide_for_the_column_takes_a_smaller_size() {
+        // Ten letters are 700 px at 140 and 540 px at 108: one line at 108, not broken at 140.
+        let fitted = fit("Wonderwall", &width);
+        assert_eq!(
+            (fitted.size, fitted.lines),
+            (108, vec!["WONDERWALL".to_owned()])
+        );
     }
 
     #[test]

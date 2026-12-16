@@ -286,13 +286,9 @@ impl Stage {
         });
         self.last = Some(now);
         self.layout = Layout::at(now.saturating_duration_since(self.origin).as_secs_f32());
-        let pose = match view.mode {
-            Mode::Playing => Pose::Live,
-            Mode::Paused | Mode::Offline | Mode::Brand(_) => Pose::Rest,
-        };
         if let Some((facts, place)) = &facts {
-            self.figure
-                .step(now, facts, *place, view.beat_reaction.gain(), pose);
+            let gain = view.beat_reaction.gain();
+            self.figure.step(now, facts, *place, gain, pose(view.mode));
         }
         self.settled = self.knowledge.step(dt, view.mode, facts.as_ref()).1;
     }
@@ -449,6 +445,14 @@ fn draw_texts(
         places.knowledge,
     );
     Ok(())
+}
+
+/// The figure conducts while a track plays and rests otherwise.
+fn pose(mode: Mode) -> Pose {
+    match mode {
+        Mode::Playing => Pose::Live,
+        Mode::Paused | Mode::Offline | Mode::Brand(_) => Pose::Rest,
+    }
 }
 
 /// What stands where the cover goes.
@@ -708,6 +712,7 @@ mod tests {
         }
         let view = view.unwrap();
         assert!(shows(&view) && stage.wants(&view).is_some());
+        assert_eq!(pose(view.mode), Pose::Live);
         assert!(
             stage.knowledge.text().starts_with("BEATS KNOWN · 4/4"),
             "{}",
