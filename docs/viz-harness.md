@@ -296,9 +296,9 @@ TV_HOST=<tv-ip> scripts/tv/push-app.sh --back   # the installed binary runs agai
 ```
 
 The installed binary stays beside the tried one as `takt-app.installed` in the app's directory, and
-`takt-app.tried` lists the hashes of the pushed ones. A second push keeps the first backup, and
-after a new install `--back` keeps the newer binary. The script prints both hashes. `TAKT_APP_BIN`
-names another binary.
+`takt-app.tried` lists the hashes of the pushed ones (`takt-app.pushed` is a second name of the last
+one). A second push keeps the first backup, and after a new install `--back` keeps the newer binary.
+The script prints both hashes. `TAKT_APP_BIN` names another binary.
 
 ## What a layer costs in frames
 

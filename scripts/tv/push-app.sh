@@ -40,18 +40,22 @@ fi
 tv() { "$TV_HELPER" "$@"; }
 
 # On the TV, beside takt-app: takt-app.installed is the binary the package brought, takt-app.tried
-# the hashes of the pushed ones. A takt-app that is not in that list came from a newer install.
+# the hashes of the pushed ones, takt-app.pushed a second name of the last pushed file. takt-app is
+# still the tried one only while it is that very file: an install writes a new one, also when it
+# brings the same build.
+# shellcheck disable=SC2016 # expands on the TV
+ours='[ takt-app -ef takt-app.pushed ] && grep -qx "$(sha256sum takt-app | cut -d" " -f1)" takt-app.tried'
 if [[ "${1:-}" == "--back" ]]; then
   tv "set -e
 cd '$APP_DIR'
 [ -f takt-app.installed ] || { echo '>> FAIL: no tried version on the TV' >&2; exit 1; }
-if grep -qx \"\$(sha256sum takt-app | cut -d' ' -f1)\" takt-app.tried; then
+if $ours; then
   mv takt-app.installed takt-app
 else
   echo '>> a newer install replaced the tried version; keeping it'
   rm -f takt-app.installed
 fi
-rm -f takt-app.tried
+rm -f takt-app.tried takt-app.pushed
 echo \"runs now \$(sha256sum takt-app | cut -d' ' -f1)\""
 else
   if [[ ! -f "$BIN" ]]; then
@@ -62,18 +66,19 @@ else
   tv "set -e
 cd '$APP_DIR'
 [ -f takt-app ] || { echo '>> FAIL: the app is not installed' >&2; exit 1; }
-cat > takt-app.new
+cat > takt-app.new || { rm -f takt-app.new; exit 1; }
 if [ \"\$(sha256sum takt-app.new | cut -d' ' -f1)\" != $sum ]; then
   rm -f takt-app.new
   echo '>> FAIL: the copy is damaged; nothing changed' >&2
   exit 1
 fi
-if [ ! -f takt-app.installed ] || ! grep -qx \"\$(sha256sum takt-app | cut -d' ' -f1)\" takt-app.tried; then
+if [ ! -f takt-app.installed ] || ! { $ours; }; then
   cp -p takt-app takt-app.installed
   rm -f takt-app.tried
 fi
 echo $sum >> takt-app.tried
 chmod 0755 takt-app.new
+ln -f takt-app.new takt-app.pushed
 mv takt-app.new takt-app
 echo \"installed \$(sha256sum takt-app.installed | cut -d' ' -f1)\"
 echo 'tried     $sum'" <"$BIN"
