@@ -41,7 +41,8 @@ const PILL: Rect = Rect {
 };
 /// What an inert control keeps of its opacity.
 const INERT: f32 = 0.3;
-/// The dock's focus comes in more slowly than the other buttons'; this goes with task C14.
+/// The dock's focus comes in more slowly than the other buttons', until the controls are redrawn
+/// (issue #305).
 const FOCUS_MS: f32 = 180.0;
 
 /// Where everything sits, in canvas pixels.
