@@ -136,17 +136,21 @@ fn clip(
     }
 }
 
-/// The sleeve: its field and the wedge's corners.
-pub fn sleeve(layout: Layout) -> (Rect, [(f32, f32); 3]) {
-    let r = rect(layout);
+/// Corners of a flat shape on the screen.
+pub type Outline<const N: usize> = [(f32, f32); N];
+
+/// The sleeve as the cover moves: its field (as `corners`) and the wedge's corners.
+pub fn sleeve(layout: Layout, moves: &Moves) -> (Outline<4>, Outline<3>) {
+    let (r, pivot, degrees) = placed(layout, moves);
     let (left, right, bottom) = (r.x, r.x + r.w, r.y + r.h);
+    let wedge = [
+        (left, bottom),
+        (right, bottom),
+        (right, bottom - WEDGE * r.h),
+    ];
     (
-        r,
-        [
-            (left, bottom),
-            (right, bottom),
-            (right, bottom - WEDGE * r.h),
-        ],
+        corners(layout, moves, 0.0),
+        wedge.map(|p| turn(p, pivot, degrees)),
     )
 }
 
@@ -333,7 +337,7 @@ impl Groove {
         self.hat_age = Some(high.age);
         let spread = (self.hats.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_535.0;
         let (from, to) = BAND_LEFT;
-        (high.age < BAND_TIME).then(|| from + (to - from) * spread)
+        (high.age < BAND_TIME).then_some(from + (to - from) * spread)
     }
 }
 
@@ -375,16 +379,34 @@ mod tests {
 
     #[test]
     fn the_wedge_rises_to_the_right_within_the_sleeve() {
-        let (field, [a, b, c]) = sleeve(Layout { dx: 0.0, dy: 0.0 });
-        let inside = |(x, y): (f32, f32)| {
-            x >= field.x && x <= field.x + field.w && y >= field.y && y <= field.y + field.h
-        };
+        let layout = Layout { dx: 0.0, dy: 0.0 };
+        let (field, [a, b, c]) = sleeve(layout, &Moves::REST);
+        let r = rect(layout);
+        assert_eq!(field, corners(layout, &Moves::REST, 0.0));
+        let inside = |(x, y): (f32, f32)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
         assert!([a, b, c].into_iter().all(inside));
         // Flat at the bottom, high at the right.
         assert_eq!(a.1, b.1);
         assert!(c.1 < b.1 && c.0 == b.0);
-        assert!(c.1 > field.y, "the wedge does not reach the top");
+        assert!(c.1 > r.y, "the wedge does not reach the top");
         assert_eq!(b.1 - c.1, WEDGE * SIDE);
+    }
+
+    #[test]
+    fn the_sleeve_turns_and_sinks_with_the_cover() {
+        let layout = Layout { dx: 3.0, dy: 2.0 };
+        let moves = Moves {
+            degrees: -SWAY,
+            sink: 11.0,
+            pop: POP,
+            band: None,
+        };
+        let (field, [a, b, _]) = sleeve(layout, &moves);
+        let c = corners(layout, &moves, 0.0);
+        assert_eq!(field, c);
+        let near =
+            |p: (f32, f32), q: (f32, f32)| (p.0 - q.0).abs() < 1e-3 && (p.1 - q.1).abs() < 1e-3;
+        assert!(near(a, c[3]) && near(b, c[2]), "{a:?} {b:?} {c:?}");
     }
 
     #[test]
