@@ -7,9 +7,6 @@
 //! left to the next one, so a beat that is moved still meets it on the plane, and what cannot be
 //! met that way (a beat out of turn, a lost pulse) it flies after at a limited speed.
 
-// The figure is drawn by the still of a session.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::VecDeque;
 
 use crate::bar::{Place, W_GUESSED};
@@ -425,11 +422,6 @@ impl Hand {
         ((x / way, y / way), way / SPEED_OVER)
     }
 
-    /// The length of a beat in seconds.
-    pub fn period(&self) -> f32 {
-        self.period
-    }
-
     /// How long the ribbon is, in seconds of the way flown.
     pub fn span(&self) -> f32 {
         self.span
@@ -565,7 +557,7 @@ mod tests {
             let place = self.bar.step(&facts);
             let before = self.hand.at();
             let landing = self.hand.step(dt, &facts, place, shown);
-            let allowed = limit(self.hand.period()) * dt;
+            let allowed = limit(self.hand.period) * dt;
             self.worst = self.worst.max(way(before, self.hand.at()) / allowed);
             landing
         }

@@ -1,9 +1,6 @@
 //! The colour rule of the Plane screen: from the palette Music Assistant sends to every scene colour
 //! that follows the track. Constant colours live in [`crate::colours`]. Pure.
 
-// The first element that reads the scene is the new figure.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::colours::{BRAND_DUSK, CREAM, NEON};
 use crate::palette::{clamp_spread, hue_gap, luma, mix, scale, set_luma, spread};
 use crate::status::Colors;

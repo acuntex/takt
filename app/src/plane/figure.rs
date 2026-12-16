@@ -3,9 +3,6 @@
 //! flashes, and the beats of a known bar leave their marks in the bar. Pure: it puts flat shapes
 //! into a [`Batch`]; sizes are in units of the logo's 100 x 100 frame, y pointing down.
 
-// The figure is drawn by the still of a session.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::time::Instant;
 
 use super::colours::Scene;
