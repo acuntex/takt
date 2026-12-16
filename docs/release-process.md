@@ -359,7 +359,8 @@ Never leave a half-published index.
 
 CI runs `lint` (`cargo fmt`, `cargo clippy --all-targets --all-features --locked`), `test`
 (`cargo test --locked`), `arm` (the ARMv7 cross-build), `web` (skills-check, version check, hook
-tests), `format` (pinned Prettier), `secrets` (gitleaks) and `pr title`.
+tests), `format` (pinned Prettier), `secrets` (gitleaks), `picture` (stills with software GL) and
+`pr title`.
 
 Local and only local: `shellcheck` and editorconfig (lefthook pre-commit checks, not CI jobs), the
 `build-ipk.sh` packaging step, a deploy and the Channel check.

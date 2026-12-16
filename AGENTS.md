@@ -28,6 +28,7 @@ Skills live in `.claude/skills/` (OpenCode reads them too): read the relevant on
 ```sh
 # local checks (same order as the skill verify); everything here is TV-free
 node scripts/test-viz-analysis.js && node scripts/test-viz-calibrate.js   # the viz harness, docs/viz-harness.md
+node scripts/test-picture-test.js       # the picture test's judgement, docs/viz-harness.md
 node scripts/version-check.js          # appinfo.json, both Cargo.toml and Cargo.lock, setup.sh, ls2 manifest
 node scripts/skills-check.js            # validates the skill frontmatter
 pnpm exec prettier --check .            # pinned prettier 3.9.10
@@ -52,9 +53,10 @@ check needs.
 ## CI
 
 `.github/workflows/ci.yml` runs the gates that need no hardware on every pull request: `lint`,
-`test`, `arm` (ARMv7 against the TV's glibc 2.24), `web`, `format` and `secrets`. `pr title` checks
-the pull request title. A deploy and the Channel check stay local. `release.yml` (tag `v*`, or a dry
-run by hand) verifies, builds the Channel IPK and creates a DRAFT release; it never publishes.
+`test`, `arm` (ARMv7 against the TV's glibc 2.24), `web`, `format`, `secrets` and `picture` (stills
+with software GL). `pr title` checks the pull request title. A deploy and the Channel check stay
+local. `release.yml` (tag `v*`, or a dry run by hand) verifies, builds the Channel IPK and creates a
+DRAFT release; it never publishes.
 
 ## Public repository
 

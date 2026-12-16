@@ -272,6 +272,20 @@ shows the sleeve). Nobody presses a key in a recording, so after 30 s (15 s when
 screen goes idle as it does on the TV. Keep own recordings and their pictures outside the
 repository: real covers and titles never go into it.
 
+## The picture test
+
+```sh
+(cd app && cargo build --release --locked)
+node scripts/picture-test.js app/target/release/takt-app
+```
+
+It draws seven stills with Mesa's software renderer (four moments of the made-up session, the shape
+sheet, the intro and the About card) and fails when the app does not end well (a shader that does
+not compile or link ends it with the log), writes no picture, or a picture is nearly one colour or
+has far too many colours. The CI job `picture` runs it. It compares no reference pictures, since a
+software GL draws different pixels on different CPUs, so it says nothing about the look. It cannot
+see what only the TV's GPU does: llvmpipe computes everything in high precision.
+
 ## A scripted session on the TV
 
 `scripts/tv/scenario.js` restarts the app, starts music through Music Assistant, skips, waits for a

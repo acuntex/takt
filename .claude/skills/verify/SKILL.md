@@ -8,7 +8,8 @@ description:
 Run the full local verification for $ARGUMENTS (default: the current tree) and report each result.
 Stop and fix the first failure before continuing:
 
-1. `node scripts/test-viz-analysis.js` and `node scripts/test-viz-calibrate.js`
+1. `node scripts/test-viz-analysis.js`, `node scripts/test-viz-calibrate.js` and
+   `node scripts/test-picture-test.js`
 2. `node scripts/version-check.js`
 3. `node scripts/skills-check.js`
 4. `pnpm exec prettier --check .` and `(for t in tests/hooks/*.sh; do bash "$t" || exit 1; done)`
