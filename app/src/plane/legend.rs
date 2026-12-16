@@ -122,7 +122,7 @@ mod tests {
         let nothing = Some(Empty::Nothing);
         assert!(visit.shows(nothing, 10.0), "it appears");
         assert!(visit.shows(nothing, 15.9));
-        assert!(!visit.shows(nothing, 16.1));
+        assert!(!visit.shows(nothing, 16.0), "six seconds are over");
         assert!(!visit.shows(nothing, 60.0), "and stay away");
         assert!(visit.shows(Some(Empty::Restart), 60.1), "another screen");
         visit.shows(None, 61.0);
@@ -160,6 +160,8 @@ mod tests {
     fn a_word_s_cap_is_as_wide_as_the_word_needs_and_the_arrows_have_their_own() {
         assert_eq!(Cap::Ok.width(40.0), 40.0 + 2.0 * SIDE);
         assert_eq!(Cap::LeftRight.width(0.0), Cap::LeftRight.width(500.0));
+        // Two arrows a pitch each and the room beside them.
+        assert_eq!(Cap::LeftRight.width(0.0), 94.0);
         assert_eq!(
             (Cap::Back.word(), Cap::LeftRight.word()),
             (Some("BACK"), None)

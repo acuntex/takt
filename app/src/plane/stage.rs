@@ -1086,7 +1086,12 @@ mod tests {
         .unwrap();
         assert!(shown.ends_with('\u{2026}'), "{shown}");
         let room = title::COLUMN - empty::IDENTITY_WORDS as i32;
-        assert!(width(Face::Sans, empty::IDENTITY_SIZE, &shown) <= room);
+        let cut = width(Face::Sans, empty::IDENTITY_SIZE, &shown);
+        // The room is used up to the last letter that fits.
+        assert!(
+            cut <= room && cut > room - 2 * empty::IDENTITY_SIZE,
+            "{cut}"
+        );
     }
 
     #[test]

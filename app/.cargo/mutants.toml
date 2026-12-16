@@ -128,7 +128,7 @@ exclude_re = [
   # it draws is decided by tested functions (`pick_cover`, `Stage::wants` and `accepts`,
   # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.

@@ -262,6 +262,27 @@ mod tests {
     }
 
     #[test]
+    fn a_dot_on_the_ring_is_grown_where_the_drifted_stage_has_it() {
+        use crate::batch::tests::top;
+        let sky = Sky::resting([40, 28, 62]);
+        for (dx, dy) in [(32.0, 12.0), (-32.0, -12.0)] {
+            let layout = Layout { dx, dy };
+            for dot in sky.dots.iter().step_by(97) {
+                let at = (dot.x + dx, dot.y + dy);
+                let ring = (at.0 - layout.x(CENTRE)).hypot(at.1 - layout.plane());
+                // Just inside its edge with the ring's whole growth, and only then.
+                let probe = (at.0 + dot.radius + 3.5, at.1);
+                let mut batch = Batch::default();
+                sky.draw_ring(&mut batch, layout, Some(ring + 0.01));
+                assert!(top(&batch, probe).is_some(), "{at:?}");
+                batch.clear();
+                sky.draw_ring(&mut batch, layout, None);
+                assert!(top(&batch, probe).is_none(), "{at:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_dots_cover_the_screen_at_every_drift() {
         let sky = Sky::of(&square(|_, _| [90; 3]));
         // Asked first: with far too many dots the search below would take minutes.
