@@ -73,14 +73,14 @@ pub fn around(lines: &[(&Rgba, f32)]) -> Option<CutOut> {
 }
 
 /// How far every pixel of a field `w` wide is from the nearest one that is `on`, from centre to
-/// centre; more than `reach` for all that are farther.
+/// centre; more than `reach` for all that are farther. The field is wider than `reach`.
 fn distances(on: &[bool], w: usize, reach: usize) -> Vec<f32> {
     let beyond = reach as u32 + 1;
     // Along the columns, down and up again.
     let mut column = vec![beyond; on.len()];
     let near = |above: u32, on: bool| if on { 0 } else { (above + 1).min(beyond) };
     for i in 0..on.len() {
-        let above = if i >= w { column[i - w] } else { beyond };
+        let above = i.checked_sub(w).map_or(beyond, |a| column[a]);
         column[i] = near(above, on[i]);
     }
     for i in (0..on.len().saturating_sub(w)).rev() {
@@ -90,7 +90,7 @@ fn distances(on: &[bool], w: usize, reach: usize) -> Vec<f32> {
     let square: Vec<u32> = column.iter().map(|&d| d * d).collect();
     let mut nearest = square.clone();
     for (row, out) in square.chunks(w).zip(nearest.chunks_mut(w)) {
-        for step in 1..=reach.min(w - 1) {
+        for step in 1..=reach {
             let aside = (step * step) as u32;
             for (d, &other) in out.iter_mut().zip(&row[step..]) {
                 *d = (*d).min(other + aside);

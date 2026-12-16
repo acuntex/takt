@@ -951,6 +951,11 @@ mod tests {
             assert_eq!(stage.sky.vertices()[..sleeve.len()], sleeve);
             let kept = stage.sleeve.as_ref().unwrap();
             assert_eq!(kept.0, [field, wedge]);
+            // Marked, to see that the next frame does not make it again.
+            stage.sleeve.as_mut().unwrap().1 = Sky::sleeve(wedge, field);
+            stage.lay_sky(&v, false);
+            let marked = dots(&Sky::sleeve(wedge, field));
+            assert_eq!(stage.sky.vertices()[..marked.len()], marked);
         }
     }
 

@@ -185,6 +185,29 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_one_colour_keeps_it_in_every_ink() {
+        let inks = Inks::of(&[RED; 10]);
+        assert_eq!(inks.colours, [0, 1, 2].map(|tone| set(RED, tone)));
+        assert_eq!(inks.nearest(RED), 0);
+    }
+
+    #[test]
+    fn of_equals_the_darker_colours_go_first() {
+        // The corners of a square, once each: after two opposite ones the other two are equally far.
+        let corner = |r, g| [r, g, 50];
+        let (a, b, c, d) = (
+            corner(0, 0),
+            corner(0, 100),
+            corner(100, 0),
+            corner(100, 100),
+        );
+        let inks = Inks::of(&[d, c, b, a]);
+        let own = [a, b, c, d].map(|colour| inks.nearest(colour));
+        assert_eq!(own[0], own[2], "the last one joins the first");
+        assert!(own[1] != own[0] && own[3] != own[0] && own[1] != own[3]);
+    }
+
+    #[test]
     fn the_inks_are_those_of_the_reference() {
         // Printed by the design's script for this picture, without its neon rule.
         let inks = Inks::of(&picture(&[
