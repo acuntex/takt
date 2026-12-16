@@ -10,6 +10,8 @@
 //! - `TAKT_SHOT_AFTER_MS=<ms>`: the animations that far in (the empty screens fade in).
 //! - `TAKT_SHOT_IDLE_S=<s>`: the screen that many seconds without input (idle after 30 or 15).
 //! - `TAKT_SHOT_RESTART=ready|failed`: the restart hint at once.
+//! - `TAKT_SHOT_SHAPES=1`: the sheet of flat shapes (`sheet_draw`) instead of the screen, to judge
+//!   their edges.
 //! - `TAKT_DOCK=play|prev|next|settings|seek`: the dock with the focus there.
 //! - `TAKT_POINTER=<x>,<y>`: the pointer there, as a hover would (with a track only).
 //! - `TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done|dim`: the Settings panel
@@ -43,6 +45,7 @@ pub struct Still {
     after_ms: u64,
     idle_s: Option<f32>,
     restart: Option<String>,
+    shapes: bool,
     dock: Option<String>,
     pointer: Option<(f32, f32)>,
     settings: Option<String>,
@@ -84,6 +87,7 @@ impl Still {
             after_ms: number("TAKT_SHOT_AFTER_MS").unwrap_or(0),
             idle_s: float("TAKT_SHOT_IDLE_S"),
             restart: get("TAKT_SHOT_RESTART"),
+            shapes: get("TAKT_SHOT_SHAPES").is_some(),
             dock: get("TAKT_DOCK"),
             pointer: get("TAKT_POINTER")
                 .and_then(|v| v.split_once(',').map(|(x, y)| (x.to_owned(), y.to_owned())))
@@ -148,6 +152,11 @@ impl Still {
             .extension()
             .map_or("png".into(), |e| e.to_string_lossy());
         self.path.with_file_name(format!("{stem}-{n:04}.{ext}"))
+    }
+
+    /// Whether the sheet of flat shapes is wanted instead of the screen.
+    pub fn shapes(&self) -> bool {
+        self.shapes
     }
 
     pub fn restart(&self) -> Option<restart::View> {
@@ -514,6 +523,12 @@ mod tests {
         .expect("a still");
         assert_eq!(series.frame_path(0), PathBuf::from("out/moment-0000.png"));
         assert_eq!(series.frame_path(149), PathBuf::from("out/moment-0149.png"));
+    }
+
+    #[test]
+    fn the_shape_sheet_is_asked_for_by_its_switch() {
+        assert!(shot(&[("TAKT_SHOT_SHAPES", "1")]).shapes());
+        assert!(!shot(&[]).shapes());
     }
 
     #[test]

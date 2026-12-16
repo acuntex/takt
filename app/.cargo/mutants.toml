@@ -80,4 +80,22 @@ exclude_re = [
   # branch at 1.0 either way.
   '^src/react\.rs:\d+:\d+: replace > with >= in Engine::fire_onsets',
   '^src/react\.rs:\d+:\d+: replace < with <= in (Engine::fire_onsets|onset_nod_at)',
+  # `>= 0.0` against `> 0.0` in the batch's `inside`: it differs only for a point exactly on an edge of
+  # a candidate ear. On the diagonal, that point's own edges run outside the otherwise empty triangle,
+  # so the ear lies inside the polygon and cutting it first or later fills the same area; on an outer
+  # edge the outline would touch itself, which is no simple polygon.
+  '^src/batch\.rs:\d+:\d+: replace >= with > in inside',
+  # `turn` is the sign of the area, 1 or -1, so `* turn` and `/ turn` are the same in the batch's
+  # `fill` and `inside`. In `fill` a corner with no turn at all is flat and cut off before `convex`
+  # is asked, so `> 0.0` and `>= 0.0` there never differ.
+  '^src/batch\.rs:\d+:\d+: replace \* with / in (Batch::fill|inside)',
+  '^src/batch\.rs:\d+:\d+: replace > with >= in Batch::fill',
+  # `grow > 0.0` against `>=` in `Batch::polygon`: at 0 it adds capsules of radius 0, which draw
+  # nothing.
+  '^src/batch\.rs:\d+:\d+: replace > with >= in Batch::polygon',
+  # In `drop_flat`, `kept <= points.len()` checks once more the first corner of the run, whose
+  # neighbours have not changed since, so it stays kept. With `&&` turned into `||`, or `kept + 1` into `kept * 1`, the
+  # loop never ends (the run reports a timeout).
+  '^src/batch\.rs:\d+:\d+: replace (< with <=|&& with \|\|) in drop_flat',
+  '^src/batch\.rs:\d+:39: replace \+ with \* in drop_flat',
 ]
