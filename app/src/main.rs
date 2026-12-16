@@ -42,6 +42,8 @@ mod restart;
 mod restart_draw;
 mod scene;
 mod screen;
+mod session;
+mod session_draw;
 mod settings;
 mod settings_draw;
 mod shadow;
@@ -244,12 +246,17 @@ fn run() -> Result<(), String> {
 /// Draws until a quit event, or once into a still when the switches ask for one (see `still`).
 fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Result<(), String> {
     let still = Still::read(|name| std::env::var(name).ok());
+    // A recorded session takes the place of the other still switches (see `session_draw`).
+    let session = match &still {
+        Some(still) => still.session()?,
+        None => None,
+    };
     let renderer = Renderer::new(gl)?;
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
     // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
     draw_intro(&renderer, &figure, (0.0, 1.0, &[]));
-    if let Some(still) = &still {
+    if let Some(still) = still.as_ref().filter(|_| session.is_none()) {
         // A still of the intro shows it at that time on a fixed clock, without waiting.
         if let Some(ms) = still.intro_ms {
             draw_intro(
@@ -270,6 +277,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         || std::path::Path::new("/tmp/takt-gradient-test").exists();
     let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
+    if let (Some(still), Some((dir, span))) = (&still, session) {
+        // No connection, no Luna call, no intro and no test pattern: only the recording.
+        let mut art = Art::new(figure, None);
+        return session_draw::shoot(&renderer, &fonts, &mut art, still, &dir, span);
+    }
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
     let events = client::spawn(daemon.clone());
     let mut control = Control::spawn(daemon.clone());
@@ -317,8 +329,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         },
     );
     let mut preparing: Option<u64> = None;
-    let mut smoother = progress::Smoother::default();
-    let mut last_fraction = 0.0_f32;
+    let mut line = progress::Line::default();
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
@@ -339,26 +350,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         screen.tick(started);
         let mut view = screen.view(started);
         // The line between updates: by time, with drift and jumps reconciled (see `progress`).
-        let line = smoother.frame(
-            started,
-            progress::Input {
-                target_ms: view.position_ms.map(|p| p as f64),
-                speed: view.speed,
-                playing: view.playing,
-                track: view.track,
-            },
-        );
-        match (view.position_ms, view.duration_ms) {
-            // While the old track's fill fades out, the new track's length does not apply to it.
-            _ if line.out => view.progress = last_fraction,
-            (Some(_), Some(duration)) => {
-                view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
-                last_fraction = view.progress;
-                view.position_ms = Some(line.position_ms.max(0.0) as u64);
-            }
-            _ => {}
-        }
-        view.fill = line.alpha;
+        line.apply(&mut view, started);
         // The dock controls a track; without one only Back means something.
         let track = matches!(view.mode, Mode::Playing | Mode::Paused);
         let mut playing = Playing {
@@ -593,13 +585,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
-        // Without a dominant frequency the pitch is neutral, not low.
-        let pitch = if reaction.light_level > 0.0 {
-            reaction.light_pos
-        } else {
-            0.5
-        };
-        idle.dance(started, reaction.loudness, pitch);
+        idle.dance_to(started, &reaction);
 
         if let Some(still) = &still {
             let change = stage.started().filter(|_| stage.in_transition());

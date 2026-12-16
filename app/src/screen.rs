@@ -149,17 +149,19 @@ pub struct Screen {
 
 impl Screen {
     pub fn new() -> Self {
+        Self::starting(Instant::now())
+    }
+
+    /// A screen whose clocks start at `now`: the reaction engine, its gates and the title time.
+    pub fn starting(now: Instant) -> Self {
         Self {
             online: false,
             viz: crate::viz::Queue::default(),
-            react: {
-                let now = Instant::now();
-                crate::react::Engine::new(crate::react::Intensity::default(), now)
-                    .with_availability(now)
-            },
+            react: crate::react::Engine::new(crate::react::Intensity::default(), now)
+                .with_availability(now),
             status_seq: 0,
             status: None,
-            at: Instant::now(),
+            at: now,
             palette: Palette::resolve(None),
             empty_since: None,
             latest: 0,
@@ -168,7 +170,7 @@ impl Screen {
             image: None,
             image_at: None,
             image_rev: 0,
-            title_at: Instant::now(),
+            title_at: now,
             cover_id: 0,
             track: 0,
             held: None,
@@ -1670,5 +1672,50 @@ mod tests {
         assert_eq!(held.speed, 1.5);
         let sleeve = screen.view(change + ART_HOLD + Duration::from_millis(1));
         assert_eq!(sleeve.cover_id, held.cover_id + 1);
+    }
+
+    #[test]
+    fn two_screens_started_at_different_times_react_alike() {
+        // Beats every 500 ms, a loudness and a spectrum every 50 ms, all announced at once.
+        let beats: Vec<String> = (0..10)
+            .map(|k| format!(r#"{{"in_ms":{},"downbeat":{}}}"#, 400 + 500 * k, k % 4 == 0))
+            .collect();
+        let (mut loud, mut bins) = (Vec::new(), Vec::new());
+        for k in 0..100 {
+            let level = 30_000 + (k * 4_000) % 20_000;
+            loud.push(format!(r#"{{"in_ms":{},"level":{level}}}"#, 50 * k));
+            bins.push(format!(
+                r#"{{"in_ms":{},"bins":[{}]}}"#,
+                50 * k,
+                [level; 16].map(|b| b.to_string()).join(",")
+            ));
+        }
+        let json = format!(
+            r#"{{"stream":{{"beat":true,"downbeats":true,"loudness":true,"f_peak":false,"peak":false,"spectrum":16}},"beats":[{}],"loudness":[{}],"spectrum":[{}]}}"#,
+            beats.join(","),
+            loud.join(","),
+            bins.join(",")
+        );
+        let run = |base: Instant| {
+            let at = |ms: u64| base + Duration::from_millis(ms);
+            let mut screen = Screen::starting(base);
+            feed(&mut screen, status("Harbour", 1), at(0));
+            let batch = crate::viz::Batch::parse(&json, at(0)).expect("viz");
+            screen.apply(Event::Viz(Box::new(batch)), at(0));
+            (0..=5_000)
+                .step_by(16)
+                .map(|ms| {
+                    let view = screen.view(at(ms));
+                    let reaction = screen.react(at(ms), view.playing, false);
+                    (ms, reaction, view.position_ms)
+                })
+                .collect::<Vec<_>>()
+        };
+        let base = Instant::now();
+        let (one, two) = (run(base), run(base + Duration::from_millis(1_234)));
+        assert!(one.iter().any(|(_, r, _)| r.ring > 0.1), "the beats show");
+        for (a, b) in one.iter().zip(&two) {
+            assert_eq!(a, b);
+        }
     }
 }

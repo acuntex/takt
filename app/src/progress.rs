@@ -149,6 +149,40 @@ impl Smoother {
     }
 }
 
+/// The smoother and the last fraction shown, as the loop keeps them between frames.
+#[derive(Default)]
+pub struct Line {
+    smoother: Smoother,
+    last_fraction: f32,
+}
+
+impl Line {
+    /// The line between updates: by time, with drift and jumps reconciled. Sets the view's
+    /// progress, position and fill.
+    pub fn apply(&mut self, view: &mut crate::screen::View, now: Instant) {
+        let line = self.smoother.frame(
+            now,
+            Input {
+                target_ms: view.position_ms.map(|p| p as f64),
+                speed: view.speed,
+                playing: view.playing,
+                track: view.track,
+            },
+        );
+        match (view.position_ms, view.duration_ms) {
+            // While the old track's fill fades out, the new track's length does not apply to it.
+            _ if line.out => view.progress = self.last_fraction,
+            (Some(_), Some(duration)) => {
+                view.progress = (line.position_ms / duration as f64).clamp(0.0, 1.0) as f32;
+                self.last_fraction = view.progress;
+                view.position_ms = Some(line.position_ms.max(0.0) as u64);
+            }
+            _ => {}
+        }
+        view.fill = line.alpha;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +579,61 @@ mod tests {
                 o.position_ms
             );
         }
+    }
+
+    /// A playing view of `track` at `position` of `duration` ms.
+    fn view(now: Instant, track: u64, position: u64, duration: Option<u64>) -> crate::screen::View {
+        let mut view = crate::screen::Screen::new().view(now);
+        view.track = track;
+        view.playing = true;
+        view.speed = 1.0;
+        view.position_ms = Some(position);
+        view.duration_ms = duration;
+        view
+    }
+
+    #[test]
+    fn the_line_keeps_the_old_fraction_while_the_fill_fades_out() {
+        let mut c = Clock::new();
+        let mut line = Line::default();
+        let mut last = view(c.now(), 1, 50_000, Some(100_000));
+        line.apply(&mut last, c.now());
+        assert_eq!(last.progress, 0.5);
+        assert_eq!(last.fill, 1.0);
+        for _ in 0..10 {
+            c.tick();
+            last = view(c.now(), 1, 50_000 + c.ms, Some(100_000));
+            line.apply(&mut last, c.now());
+        }
+        assert!((last.progress - 0.502).abs() < 1e-4, "{}", last.progress);
+        // A seek glides: the line and its position are not yet where the status says.
+        c.tick();
+        let mut seek = view(c.now(), 1, 80_000, Some(100_000));
+        line.apply(&mut seek, c.now());
+        let shown = seek.position_ms.expect("a position");
+        assert!(shown > 50_200 && shown < 80_000, "{shown}");
+        assert!((seek.progress - shown as f32 / 100_000.0).abs() < 1e-4);
+        let kept = seek.progress;
+        // A new track: for 100 ms the fill fades out over the old track's place.
+        for _ in 0..5 {
+            c.tick();
+            let mut next = view(c.now(), 2, 10_000, Some(200_000));
+            line.apply(&mut next, c.now());
+            assert_eq!(next.progress, kept);
+            assert!(next.fill < 1.0, "{}", next.fill);
+        }
+    }
+
+    #[test]
+    fn a_view_without_a_duration_keeps_its_progress() {
+        let c = Clock::new();
+        let mut line = Line::default();
+        let mut bare = view(c.now(), 1, 5_000, None);
+        bare.progress = 0.25;
+        bare.fill = 0.5;
+        line.apply(&mut bare, c.now());
+        assert_eq!(bare.progress, 0.25);
+        assert_eq!(bare.position_ms, Some(5_000));
+        assert_eq!(bare.fill, 1.0, "the line sets the fill");
     }
 }

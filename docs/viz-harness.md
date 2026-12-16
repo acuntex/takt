@@ -236,6 +236,42 @@ On two recorded sessions the dot stepped up to 1.98 segments in one frame (a cle
 from the pulse to the server's beats); with the dot and the tilt limited to 12 segments and 20
 degrees per second the largest step is 0.2 segments and 0.33 degrees.
 
+## A picture of a moment
+
+The app draws the screen at a given second of a recording, without a daemon, a network or the intro,
+and the same every time: the recording is played on a clock of its own, in steps of at most 1/60 s,
+and each line takes effect at its own time. `app/fixtures/session` is a made-up recording of two
+tracks of 14 s each (a first play without beats and a locked pulse from 6 s, then a track with known
+beats); `node scripts/viz/session.js <dir>` writes it again.
+
+```sh
+(cd app && cargo build --release --locked)
+SDL_VIDEODRIVER=offscreen TAKT_SESSION=app/fixtures/session TAKT_SESSION_AT=20.5 \
+  TAKT_SHOT=<out>/moment.png app/target/release/takt-app
+```
+
+`TAKT_SESSION_TO=<s>` makes a series instead, `TAKT_SESSION_FPS=<n>` frames a second (30 without it)
+from `TAKT_SESSION_AT` up to that second, saved beside `TAKT_SHOT` as `moment-0000.png` and on; the
+frame at `TAKT_SESSION_TO` is not one of them. Each picture is saved before the next is drawn. A
+series becomes a film with `ffmpeg`:
+
+```sh
+SDL_VIDEODRIVER=offscreen TAKT_SESSION=app/fixtures/session TAKT_SESSION_AT=13 \
+  TAKT_SESSION_TO=16 TAKT_SESSION_FPS=50 TAKT_SHOT=<out>/moment.png app/target/release/takt-app
+ffmpeg -framerate 50 -i <out>/moment-%04d.png -c:v libx264 -pix_fmt yuv420p <out>/moment.mp4
+```
+
+A second past the recording's end, a `TAKT_SESSION_TO` that is not after `TAKT_SESSION_AT`, a frame
+rate of 0 or a value that is no number ends the app with a message and a failure code. With a
+session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and
+`TAKT_VOLUME` have no effect.
+
+An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
+hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
+shows the sleeve). Nobody presses a key in a recording, so after 30 s (15 s when not playing) the
+screen goes idle as it does on the TV. Keep own recordings and their pictures outside the
+repository: real covers and titles never go into it.
+
 ## A scripted session on the TV
 
 `scripts/tv/scenario.js` restarts the app, starts music through Music Assistant, skips, waits for a

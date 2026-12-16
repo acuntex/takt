@@ -313,16 +313,14 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
     }
 }
 
-/// The events of a recording of `scripts/viz/record.js`: one JSON line each, with `t` in ms.
+/// The `viz` events of a recording of `scripts/viz/record.js` (read by `session::lines`).
 pub fn load_lines(text: &str) -> Vec<Recorded> {
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|e| e["name"] == "viz")
-        .filter_map(|e| {
-            Some(Recorded {
-                t_ms: e["t"].as_f64()?,
-                json: e["data"].to_string(),
-            })
+    crate::session::lines(text)
+        .into_iter()
+        .filter(|line| line.name == "viz")
+        .map(|line| Recorded {
+            t_ms: line.t_ms,
+            json: line.data.to_string(),
         })
         .collect()
 }

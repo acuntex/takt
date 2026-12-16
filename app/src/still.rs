@@ -16,12 +16,20 @@
 //!   with the focus on that row; `reveal` shows a PIN, `name` and `longname` edit the name, `about`
 //!   opens the card and `dim` shows the panel dimmed.
 //! - `TAKT_VOLUME=<0-100>|muted`: the volume chip.
+//! - `TAKT_SESSION=<dir>`: the screen at a moment of a recorded session (see `session`), without a
+//!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and `TAKT_VOLUME`
+//!   switches have no effect.
+//! - `TAKT_SESSION_AT=<s>`: that moment, in seconds from the recording's start.
+//! - `TAKT_SESSION_TO=<s>`: a series up to that second (without it): `<name>-0000.png` and on,
+//!   beside `TAKT_SHOT`. Without it there is one picture, at `TAKT_SHOT` itself.
+//! - `TAKT_SESSION_FPS=<n>`: the series' frames a second, 30 without it.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::dock::{Do, Dock, Playing};
 use crate::event::Key;
+use crate::session::Span;
 use crate::settings::{Row, Settings, FOCUS_ORDER};
 use crate::{dock_draw, idle, restart, screen};
 
@@ -39,6 +47,8 @@ pub struct Still {
     pointer: Option<(f32, f32)>,
     settings: Option<String>,
     volume: Option<String>,
+    /// `TAKT_SESSION`, `_AT`, `_TO` and `_FPS` as given.
+    session: [Option<String>; 4],
 }
 
 /// The names `TAKT_SETTINGS` takes for a row, and that row.
@@ -82,7 +92,62 @@ impl Still {
                 }),
             settings: get("TAKT_SETTINGS"),
             volume: get("TAKT_VOLUME"),
+            session: ["", "_AT", "_TO", "_FPS"].map(|part| get(&format!("TAKT_SESSION{part}"))),
         })
+    }
+
+    /// The recording and the frames to draw of it; `None` without `TAKT_SESSION`. A switch that
+    /// is no number, a series that does not run forward or a frame rate of 0 is an error.
+    pub fn session(&self) -> Result<Option<(PathBuf, Span)>, String> {
+        let [dir, at, to, fps] = &self.session;
+        let Some(dir) = dir else {
+            return Ok(None);
+        };
+        let seconds = |name: &str, value: &Option<String>| match value {
+            None => Ok(None),
+            Some(v) => v
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .map(Some)
+                .ok_or_else(|| format!("{name}={v:?} is no number of seconds")),
+        };
+        let from = seconds("TAKT_SESSION_AT", at)?
+            .ok_or("TAKT_SESSION_AT is missing: the second to draw")?;
+        let to = match seconds("TAKT_SESSION_TO", to)? {
+            None => from,
+            Some(to) if to > from => to,
+            Some(to) => {
+                return Err(format!(
+                    "TAKT_SESSION_TO={to} is not after TAKT_SESSION_AT={from}"
+                ))
+            }
+        };
+        let fps = match fps {
+            None => 30,
+            Some(v) => v
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|fps| *fps > 0)
+                .ok_or_else(|| format!("TAKT_SESSION_FPS={v:?} is no frame rate above 0"))?,
+        };
+        Ok(Some((PathBuf::from(dir), Span { from, to, fps })))
+    }
+
+    /// Where frame `n` of a session is saved: `TAKT_SHOT` for one still, `<name>-0000.png` and on
+    /// beside it for a series.
+    pub fn frame_path(&self, n: u32) -> PathBuf {
+        if self.session[2].is_none() {
+            return self.path.clone();
+        }
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let ext = self
+            .path
+            .extension()
+            .map_or("png".into(), |e| e.to_string_lossy());
+        self.path.with_file_name(format!("{stem}-{n:04}.{ext}"))
     }
 
     pub fn restart(&self) -> Option<restart::View> {
@@ -434,6 +499,21 @@ mod tests {
         let Posed { dock, amounts, .. } = posed(&[("TAKT_POINTER", "960, 900")], &nothing);
         assert!(!dock.visible());
         assert_eq!(amounts, (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_series_is_numbered_beside_the_still_and_one_still_is_the_still() {
+        let one = shot(&[("TAKT_SESSION", "rec"), ("TAKT_SESSION_AT", "3")]);
+        assert_eq!(one.frame_path(0), PathBuf::from("still.png"));
+        let series = still(&[
+            ("TAKT_SHOT", "out/moment.png"),
+            ("TAKT_SESSION", "rec"),
+            ("TAKT_SESSION_AT", "3"),
+            ("TAKT_SESSION_TO", "4"),
+        ])
+        .expect("a still");
+        assert_eq!(series.frame_path(0), PathBuf::from("out/moment-0000.png"));
+        assert_eq!(series.frame_path(149), PathBuf::from("out/moment-0149.png"));
     }
 
     #[test]
