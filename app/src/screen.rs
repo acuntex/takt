@@ -382,7 +382,7 @@ impl Screen {
             self.track += 1;
             self.clear_music(now);
             self.bar.clear();
-            // Music Assistant may send the new cover just before the new title: it has waited for it.
+            // Music Assistant may send the new cover just before the new title: it has waited.
             // Otherwise whatever revision is known so far belongs to the previous track: its cover
             // must not stay under the new title, and only a newer image counts.
             // A daemon that says which revision belongs to the metadata settles it: the cover on
@@ -430,6 +430,14 @@ impl Screen {
                     self.held = None;
                 }
                 self.bytes = None;
+            } else if self.image.is_none() {
+                // The same image, which has not come yet: this title waits for it in its turn, but
+                // only if the last one still did. The cover before both never comes back.
+                if self.awaiting(now) {
+                    self.art_since = Some(now);
+                } else {
+                    self.held = None;
+                }
             }
         }
         if changed || self.status.is_none() {
@@ -1065,6 +1073,37 @@ mod tests {
             is_sleeve(&screen, next),
             "a new url: the old cover must not stay"
         );
+    }
+
+    #[test]
+    fn two_quick_skips_into_an_album_never_bring_the_old_cover_back() {
+        let with_url = |title: &str, url: &str| Status {
+            artwork_url: Some(url.to_owned()),
+            ..status(title, 7)
+        };
+        // The second title comes while the album's art is awaited, or once its sleeve shows.
+        for (gap, waits) in [(500, true), (3_000, false)] {
+            let (mut screen, start) = (Screen::new(), Instant::now());
+            feed(&mut screen, with_url("One", "album-a"), start);
+            artwork(&mut screen, 7, Some(png(10)), start);
+            let now = start + Duration::from_secs(60);
+            screen.apply(Event::Status(Box::new(with_url("Two", "album-b"))), now);
+            let third = now + Duration::from_millis(gap);
+            screen.apply(Event::Status(Box::new(with_url("Three", "album-b"))), third);
+            for ms in (0..3_000).step_by(20) {
+                let view = screen.view(third + Duration::from_millis(ms));
+                let awaited = waits && Duration::from_millis(ms) < ART_HOLD;
+                assert_eq!(view.awaiting, awaited, "{ms} ms after, {gap}");
+                assert!(
+                    awaited || matches!(view.cover, Cover::Sleeve),
+                    "the old cover is back {ms} ms after, {gap}"
+                );
+            }
+            // The album's art still counts when it comes.
+            let late = third + Duration::from_millis(3_000);
+            artwork(&mut screen, 8, Some(png(20)), late);
+            assert!(!is_sleeve(&screen, late));
+        }
     }
 
     #[test]

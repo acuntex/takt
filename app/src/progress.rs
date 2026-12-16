@@ -3,8 +3,8 @@
 //! The screen knows where playback is as the last status plus the time since (`target`). The
 //! smoother follows it frame by frame: it advances by rate x dt, never by frame count; a small
 //! error closes by changing the rate (a lagging server slows the line down, it never moves it
-//! back); a jump or a seek glides; a pause freezes. On a change of track the time is the new track's at
-//! once, and the edge runs home to its place.
+//! back); a jump or a seek glides; a pause freezes. On a change of track the time is the new
+//! track's at once, and the edge runs home to its place.
 
 use crate::anim::Curve;
 use std::time::Instant;
