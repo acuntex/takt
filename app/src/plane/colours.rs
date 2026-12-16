@@ -1,7 +1,9 @@
 //! The colour rule of the Plane screen: from the palette Music Assistant sends to every scene colour
 //! that follows the track. Constant colours live in [`crate::colours`]. Pure.
 
+use crate::batch::Ink;
 use crate::colours::{BRAND_DUSK, CREAM, NEON, SAND, SPLASH};
+use crate::draw::tint;
 use crate::palette::{clamp_spread, hue_gap, luma, mix, scale, set_luma, spread};
 use crate::status::Colors;
 
@@ -91,6 +93,33 @@ pub struct Scene {
     pub mark: Rgb,
     /// Hand, bar flash, line on the plane and mist on a known one.
     pub known: Rgb,
+}
+
+/// The colours on both sides of the track change's circle: `old` outside, `new` inside.
+#[derive(Clone, Copy)]
+pub struct Scenes<'a> {
+    pub old: &'a Scene,
+    pub new: &'a Scene,
+}
+
+impl<'a> From<&'a Scene> for Scenes<'a> {
+    /// The same on both sides: no circle runs.
+    fn from(scene: &'a Scene) -> Self {
+        Self {
+            old: scene,
+            new: scene,
+        }
+    }
+}
+
+impl Scenes<'_> {
+    /// The colour that `pick` takes from a scene, on both sides.
+    pub fn ink(&self, pick: impl Fn(&Scene) -> Rgb) -> Ink {
+        Ink {
+            old: tint(pick(self.old), 1.0),
+            new: tint(pick(self.new), 1.0),
+        }
+    }
 }
 
 /// The colours a track with `raw` gets. A field that is `None` is skipped; with no palette at all

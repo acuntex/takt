@@ -3,8 +3,8 @@
 
 use super::layout::Layout;
 use crate::bar::Place;
-use crate::batch::Batch;
-use crate::draw::{tint, Rect};
+use crate::batch::{Batch, Ink};
+use crate::draw::Rect;
 use crate::music::{Beat, Facts, Hit, Source};
 
 pub const SIDE: f32 = 560.0;
@@ -63,8 +63,8 @@ pub fn corners(layout: Layout, moves: &Moves) -> [(f32, f32); 4] {
 }
 
 /// Clears the sky's dots from around the moved cover, in the sky's colour.
-pub fn cut_out(batch: &mut Batch, layout: Layout, moves: &Moves, sky: [u8; 3]) {
-    batch.polygon(&corners(layout, moves), CLEAR, tint(sky, 1.0));
+pub fn cut_out(batch: &mut Batch, layout: Layout, moves: &Moves, sky: impl Into<Ink>) {
+    batch.polygon(&corners(layout, moves), CLEAR, sky);
 }
 
 /// The band's width at the top and how far its bottom lies to the left, as shares of the side.
@@ -420,9 +420,10 @@ mod tests {
     #[test]
     fn the_cut_out_keeps_its_distance_around_the_cover() {
         use crate::batch::tests::{coverage, top};
+        use crate::draw::tint;
         let layout = Layout { dx: -9.0, dy: 4.0 };
         let mut batch = Batch::default();
-        cut_out(&mut batch, layout, &Moves::REST, [10, 20, 30]);
+        cut_out(&mut batch, layout, &Moves::REST, tint([10, 20, 30], 1.0));
         let r = rect(layout);
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         for (by, share) in [(CLEAR - 1.0, 1.0), (CLEAR + 1.0, 0.0)] {
@@ -443,6 +444,7 @@ mod tests {
     mod moved {
         use super::super::*;
         use crate::batch::tests::coverage;
+        use crate::draw::tint;
 
         const AT: Layout = Layout { dx: 7.0, dy: -3.0 };
 
@@ -566,7 +568,7 @@ mod tests {
                 ..Moves::REST
             };
             let mut batch = Batch::default();
-            cut_out(&mut batch, AT, &moves, [1, 2, 3]);
+            cut_out(&mut batch, AT, &moves, tint([1, 2, 3], 1.0));
             let c = corners(AT, &moves);
             for i in 0..4 {
                 let (a, b) = (c[i], c[(i + 1) % 4]);

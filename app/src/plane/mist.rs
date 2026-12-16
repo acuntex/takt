@@ -2,10 +2,9 @@
 //! in the hand's colour, on a known one in the known colour. Its random numbers come from the
 //! beat's id, so the same music gives the same mist on every run.
 
-use super::colours::Scene;
+use super::colours::Scenes;
 use super::layout::Layout;
 use crate::batch::Batch;
-use crate::draw::tint;
 
 /// How long a burst lasts, in seconds.
 const SECS: f32 = 0.34;
@@ -133,8 +132,15 @@ impl Mist {
     }
 
     /// Puts the discs into `batch`, in the hand's colour at `energy` or the known colour.
-    pub fn draw(&self, batch: &mut Batch, layout: Layout, scene: &Scene, energy: f32) {
-        let (plain, known) = (tint(scene.hand(energy), 1.0), tint(scene.known, 1.0));
+    pub fn draw<'a>(
+        &self,
+        batch: &mut Batch,
+        layout: Layout,
+        scenes: impl Into<Scenes<'a>>,
+        energy: f32,
+    ) {
+        let scenes = scenes.into();
+        let (plain, known) = (scenes.ink(|s| s.hand(energy)), scenes.ink(|s| s.known));
         for (centre, radius, one) in self.discs(layout) {
             batch.disc(centre, radius, 0.0, if one { known } else { plain });
         }
@@ -311,6 +317,31 @@ mod tests {
         assert_eq!(at(REST), (800.0, REST.plane() - START));
         let moved = Layout { dx: 11.0, dy: -7.0 };
         assert_eq!(at(moved), (811.0, moved.plane() - START));
+    }
+
+    #[test]
+    fn the_mist_has_both_scenes_colours() {
+        let (old, new) = (
+            derive(None),
+            derive(Some(&crate::status::Colors {
+                primary: Some([40, 80, 200]),
+                ..Default::default()
+            })),
+        );
+        let m = mist(burst(2, 1.0, false), 0.0, 1.0);
+        let mut batch = Batch::default();
+        let scenes = Scenes {
+            old: &old,
+            new: &new,
+        };
+        m.draw(&mut batch, REST, scenes, 0.3);
+        let solid = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+        let (outside, inside) = (solid(old.hand(0.3)), solid(new.hand(0.3)));
+        assert!(!batch.vertices().is_empty() && outside != inside);
+        assert!(batch
+            .vertices()
+            .iter()
+            .all(|v| (v.old, v.new) == (outside, inside)));
     }
 
     #[test]

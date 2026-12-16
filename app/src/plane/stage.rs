@@ -702,7 +702,12 @@ impl Stage {
         }
         if pick_cover(content, view) != Pick::Nothing {
             let moves = self.moves();
-            cover::cut_out(&mut self.sky, self.layout, &moves, view.scene.sky);
+            cover::cut_out(
+                &mut self.sky,
+                self.layout,
+                &moves,
+                tint(view.scene.sky, 1.0),
+            );
         }
         if figure {
             let field = self.layout.figure();
