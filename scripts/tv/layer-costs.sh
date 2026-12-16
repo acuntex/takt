@@ -8,7 +8,13 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 : "${TRACK:?TRACK is required}" "${TV_HOST:?TV_HOST is required}"
 variants=("$@")
-[ ${#variants[@]} -gt 0 ] || variants=(none room lights vignette shadow cover ring sheen texts figure caption progress brand)
+if [ ${#variants[@]} -eq 0 ]; then
+  # The names are those of the app's table of layers.
+  names=$(sed -n 's/^ *(Layer::[A-Za-z0-9]*, "\([^"]*\)"),$/\1/p' "$here/../../app/src/layers.rs")
+  [ -n "$names" ] || { echo "no layer names found in app/src/layers.rs" >&2; exit 1; }
+  mapfile -t variants <<<"none
+$names"
+fi
 ssh_tv() { ssh -o BatchMode=yes "root@$TV_HOST" "$@" 2>/dev/null; }
 for v in "${variants[@]}"; do
   names=$v

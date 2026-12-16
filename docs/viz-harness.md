@@ -282,15 +282,34 @@ the script's header. The app's trace lines (`beat N since the clear`, `clear aft
 `title changed`, `artwork`) are in `/tmp/takt-app.log`. Beats due `-2.6 s` right after an app start
 are the backlog of a stream the app joined; after a clear they are on time.
 
+## Trying a build on the TV
+
+`scripts/tv/push-app.sh` copies only `takt-app` over the installed one and restarts the app, without
+a package or a reboot. It needs `TV_HOST` and the environment of `scripts/tv-ssh.sh` (`TV_PASSWORD`,
+or `TV_HELPER` for a helper of your own). The daemon is not touched. The app is closed and launched
+again, so ask first if someone is watching.
+
+```sh
+(cd app && cargo zigbuild --release --locked --target armv7-unknown-linux-gnueabi.2.24)
+TV_HOST=<tv-ip> scripts/tv/push-app.sh
+TV_HOST=<tv-ip> scripts/tv/push-app.sh --back   # the installed binary runs again
+```
+
+The installed binary stays beside the tried one as `takt-app.installed` in the app's directory, and
+`takt-app.tried` lists the hashes of the pushed ones (`takt-app.pushed` is a second name of the last
+one). A second push keeps the first backup, and after a new install `--back` keeps the newer binary.
+The script prints both hashes. `TAKT_APP_BIN` names another binary.
+
 ## What a layer costs in frames
 
 The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers of the playing
 screen to leave out at the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`,
 `ring`, `sheen`, `texts`, `figure`, `caption`, `progress`, `brand`. Without it every layer is drawn.
 `scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
-environment is that of `scenario.js`) and prints the last frame lines of each. `draw` in the frame
-line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits
-for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
+environment is that of `scenario.js`) and prints the last frame lines of each; without arguments it
+takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up to
+the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
+frame cost is in the GPU or the compositor and not in the app's CPU.
 
 The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
 it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and

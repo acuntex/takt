@@ -112,6 +112,16 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_holds_every_layer() {
+        let bits = 8 * std::mem::size_of_val(&Layers::default().off);
+        assert!(
+            ALL.len() <= bits,
+            "{} layers, the switch holds {bits}",
+            ALL.len()
+        );
+    }
+
+    #[test]
     fn the_variable_names_the_layers_to_leave_out() {
         std::env::set_var("TAKT_LAYERS", "ring");
         let layers = Layers::read();
