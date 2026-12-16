@@ -108,8 +108,8 @@ How well do the daemon's onsets alone give the tempo and the phase of the music?
 70 to 140 BPM, phase from the circular mean of the onsets) is replayed against Music Assistant's
 beats of the same track, so only tracks with beats (a second play) are scored. The variants take the
 phase from all onsets or from the low band only, over 8 or 24 s (with a re-lock when the short phase
-disagrees for 1 s), on the daemon's onsets (at most four a second) or on a looser cap (refractory
-120 ms):
+disagrees for 1 s), on the daemon's onsets (at most four a second before #342) or on a looser cap
+(refractory 120 ms):
 
 ```sh
 cd daemon && TAKT_DUMP_PCM=<dir>/pcm.raw cargo test --locked --release dump_onsets \
