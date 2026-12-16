@@ -10,7 +10,7 @@ exclude_globs = [
   "src/text.rs",          # FreeType through SDL_ttf
   "src/art.rs",           # generated textures
   "src/shapes.rs",        # generated icon and shape textures
-  "src/scene.rs",         # draws the playing screen through the renderer
+  "src/scene.rs",         # draws the empty screens through the renderer
   "src/draw.rs",          # the GL renderer
   "src/*_draw.rs",        # the dock, Settings and volume chip drawings
 ]
@@ -44,9 +44,6 @@ exclude_re = [
   # or its midpoint or step changed, the loop never ends (the run reports a timeout), so no test can
   # pin it.
   '^src/wrap\.rs:\d+:\d+: replace (< with <=|\+ with \*|- with [+/]) in ellipsize',
-  # `lines.len() > keep` against `>=`: with exactly `keep` lines the last one is re-ellipsized, and it
-  # already fits, so `ellipsize` returns it unchanged.
-  '^src/wrap\.rs:\d+:\d+: replace > with >= in fit',
   # `len > 0.0` against `>=` in `Path::at`: a zero-length pair has the same point at both ends, so the
   # dot sits on `a` whatever `t` is (0, or 1 from the NaN that `0 / 0` gives); no input tells them apart.
   '^src/figure\.rs:\d+:32: replace > with >= in Path::at',
@@ -61,16 +58,11 @@ exclude_re = [
   # value for both; only f32 rounding (about 1e-7 degrees) differs.
   '^src/react\.rs:\d+:28: replace - with \+ in Engine::sway',
   '^src/react\.rs:\d+:40: replace \+ with - in Engine::sway',
-  # `ms < 30.0` in `stage::ring`: at 30 ms the rise `ms / 30` and the fall `e^0` are both 1.
-  '^src/stage\.rs:\d+:\d+: replace < with <= in ring',
   # `target > value` in the dancer's `follow` picks the time constant: at `target == value` the step
   # is 0 whichever is used. In `nearest_start` a tie of two f32 distances would pick the earlier or
   # the later of two path seconds that sit on the same point.
   '^src/dance\.rs:\d+:\d+: replace > with >= in follow',
   '^src/dance\.rs:\d+:\d+: replace < with <= in nearest_start',
-  # `ms < 6_400.0` in `caption_alpha` meets the fade-out at 1.0 on both sides (both curves are at
-  # their end there), so `<` and `<=` give the same value.
-  '^src/motion\.rs:\d+:\d+: replace < with <= in caption_alpha',
   # `target > self.c` in `Confidence::step` picks the follower's time constant: at `target == c` the
   # step `(target - c) * ...` is 0 whichever constant is used.
   '^src/onsets\.rs:\d+:\d+: replace > with >= in Confidence::step',
@@ -144,7 +136,7 @@ exclude_re = [
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.
   '^src/plane/title\.rs:\d+:39: replace - with / in fit',
   # `lines.len() > LINES` against `>=`: with exactly three lines the last one is ellipsized again, and
-  # it already fits, so `ellipsize` returns it unchanged (as for `wrap::fit` above).
+  # it already fits, so `ellipsize` returns it unchanged.
   '^src/plane/title\.rs:\d+:20: replace > with >= in fit',
   # `/ SETTLE` against `* SETTLE`: SETTLE is 1 s, so both give the same value.
   '^src/plane/knowledge\.rs:\d+:39: replace / with \* in Knowledge::step',
