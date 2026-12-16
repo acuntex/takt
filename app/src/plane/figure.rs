@@ -116,6 +116,11 @@ pub struct Field {
 }
 
 impl Field {
+    /// A figure x in px.
+    pub fn x(&self, x: f32) -> f32 {
+        self.x + (x - AXIS) * self.unit
+    }
+
     fn at(&self, (x, y): Point) -> (f32, f32) {
         (
             self.x + (x - AXIS) * self.unit,
@@ -250,7 +255,8 @@ impl Figure {
     }
 
     /// On to `now`, the moment of `facts`; `place` is that of their newest beat. `gain` is the beat
-    /// reaction's share of every amount; at 0 the figure rests.
+    /// reaction's share of every amount; at 0 the figure rests. Says where the hand landed, if a
+    /// beat landed in this step.
     pub fn step(
         &mut self,
         now: Instant,
@@ -258,7 +264,7 @@ impl Figure {
         place: Option<Place>,
         gain: f32,
         pose: Pose,
-    ) {
+    ) -> Option<Landing> {
         let since = self
             .last
             .map(|last| now.saturating_duration_since(last).as_secs_f32());
@@ -314,6 +320,7 @@ impl Figure {
             BREATH * facts.loudness
         };
         self.breath += (breath - self.breath) * (1.0 - (-dt / BREATH_TAU).exp());
+        landing
     }
 
     /// A beat has sounded for the hand.
@@ -561,7 +568,7 @@ mod tests {
             self.frame as f32 * 0.02
         }
 
-        fn step(&mut self) {
+        fn step(&mut self) -> Option<Landing> {
             self.frame += 1;
             let since = self.t() - 2.0;
             let sounded = if since < -1e-4 {
@@ -605,7 +612,7 @@ mod tests {
             };
             let place = self.bar.step(&facts);
             let now = self.base + Duration::from_millis(u64::from(self.frame) * 20);
-            self.figure.step(now, &facts, place, self.gain, self.pose);
+            self.figure.step(now, &facts, place, self.gain, self.pose)
         }
 
         /// To `after` seconds after beat `i`.
@@ -670,7 +677,9 @@ mod tests {
     fn settled(pose: Pose) -> Figure {
         let mut play = Play::new(four);
         (play.pose, play.beats) = (pose, false);
-        (0..100).for_each(|_| play.step());
+        (0..100).for_each(|_| {
+            play.step();
+        });
         play.figure
     }
 
@@ -958,10 +967,14 @@ mod tests {
         let mut play = Play::new(four);
         (play.beats, play.loudness) = (false, 1.0);
         // The first step only takes the time.
-        (0..5).for_each(|_| play.step());
+        (0..5).for_each(|_| {
+            play.step();
+        });
         let eased = BREATH * (1.0 - (-0.8_f32).exp());
         assert!((play.figure.breath - eased).abs() < 1e-3);
-        (0..95).for_each(|_| play.step());
+        (0..95).for_each(|_| {
+            play.step();
+        });
         let radius = play.figure.radius(FIELD) / FIELD.unit;
         assert!((radius - RADIUS * (1.0 + BREATH)).abs() < 1e-3, "{radius}");
         let mut play = Play::new(four);
@@ -1028,9 +1041,36 @@ mod tests {
         play.step();
         assert_eq!(play.figure.tee(), (-8.0, 0.0), "the right end is higher");
         play.pose = Pose::Live;
-        (0..10).for_each(|_| play.step());
+        (0..10).for_each(|_| {
+            play.step();
+        });
         let half = play.figure.tee().0;
         assert!((half + 4.0).abs() < 1e-3, "half way after 0.2 s: {half}");
+    }
+
+    #[test]
+    fn step_tells_each_landing_once() {
+        let mut play = Play::new(four);
+        let landings: Vec<Landing> = (0..400).filter_map(|_| play.step()).collect();
+        // Beats sound from 2 s on, one every PERIOD, up to 8 s.
+        let beats = ((8.0 - 2.0) / PERIOD) as usize + 1;
+        assert_eq!(landings.len(), beats);
+        assert!(landings.iter().all(|l| l.age < 0.02 + 1e-4));
+        let mut resting = Play::new(four);
+        resting.pose = Pose::Rest;
+        assert!((0..400).all(|_| resting.step().is_none()));
+    }
+
+    #[test]
+    fn a_figure_x_in_px() {
+        let field = Field {
+            x: 900.0,
+            plane: 600.0,
+            unit: 4.0,
+        };
+        assert_eq!(field.x(AXIS), 900.0);
+        assert_eq!(field.x(AXIS + 10.0), 940.0);
+        assert_eq!(field.at((AXIS - 5.0, 0.0)).0, field.x(AXIS - 5.0));
     }
 
     /// The dip a kick of `strength` leaves in `figure`, `age` seconds old at its next step.
