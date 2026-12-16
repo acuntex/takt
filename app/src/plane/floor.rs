@@ -5,8 +5,9 @@
 use super::colours::Scene;
 use super::figure::SAME_ONSET;
 use super::layout::{Layout, CENTRE};
+use crate::bar::{Place, GUESS};
 use crate::draw::{Rect, HEIGHT, WIDTH};
-use crate::music::{Facts, Source};
+use crate::music::{FPeak, Facts, Source};
 use crate::palette::{luma, set_luma};
 use crate::viz::Band;
 
@@ -34,6 +35,21 @@ const RUNNER_SPEED: f32 = 1500.0;
 const RUNNER_LENGTH: (f32, f32) = (90.0, 170.0);
 const RUNNER_HEIGHT: (f32, f32) = (10.0, 16.0);
 const RUNNER_TOP: f32 = 8.0;
+
+/// The server's spectrum: its axis (HTK mel) from this to this many hertz.
+const MEL_FROM: f32 = 30.0;
+const MEL_TO: f32 = 16_000.0;
+/// The markers of the dominant frequency: the screen's half width they slide over, their width,
+/// height at no and more amplitude, top under the plane, and the amplitude they need to show.
+const MARKER_SPAN: f32 = 960.0;
+const MARKER_WIDTH: f32 = 56.0;
+const MARKER_HEIGHT: (f32, f32) = (10.0, 10.0);
+const MARKER_TOP: f32 = 42.0;
+const MARKER_LEAST: f32 = 0.05;
+/// The line of a known one: its height, how long it shows, and the shortest bar it shows for.
+const LINE: f32 = 6.0;
+const LINE_SECS: f32 = 0.15;
+const LINE_BAR: f32 = 1.2;
 
 /// A kick taken: how long ago and how strong, with the beat reaction's share in it.
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +131,59 @@ impl Kicks {
         }
         rects
     }
+}
+
+/// Mel of `hz`, as the server spaces its bands.
+fn mel(hz: f32) -> f32 {
+    2595.0 * (1.0 + hz / 700.0).log10()
+}
+
+/// Where `hz` lies on the spectrum's axis, 0 at its low end and 1 at its high end; `None` for no
+/// frequency.
+pub fn position(hz: f32) -> Option<f32> {
+    if !(hz.is_finite() && hz > 0.0) {
+        return None;
+    }
+    let (lo, hi) = (mel(MEL_FROM), mel(MEL_TO));
+    Some(((mel(hz) - lo) / (hi - lo)).clamp(0.0, 1.0))
+}
+
+/// The two markers of the dominant frequency, mirrored about the axis below the ridge's band of
+/// that frequency; `None` while it is weak, unheard, or the beat reaction is off.
+pub fn markers(layout: Layout, f_peak: FPeak, share: f32) -> Option<[Rect; 2]> {
+    let amplitude = f_peak.amplitude.min(1.0) * share;
+    if !(amplitude > MARKER_LEAST) {
+        return None;
+    }
+    let off = position(f_peak.hz)? * MARKER_SPAN;
+    let (centre, h) = (
+        layout.x(CENTRE),
+        MARKER_HEIGHT.0 + MARKER_HEIGHT.1 * amplitude,
+    );
+    let at = |x: f32| Rect {
+        x: x - MARKER_WIDTH / 2.0,
+        y: layout.plane() + MARKER_TOP,
+        w: MARKER_WIDTH,
+        h,
+    };
+    Some([at(centre - off), at(centre + off)])
+}
+
+/// The line on the plane while a known one sounds, if its bar is long enough to bear it.
+pub fn line(layout: Layout, facts: &Facts, place: Option<Place>, share: f32) -> Option<Rect> {
+    let beat = facts.beats[0].filter(|b| b.downbeat && b.age < LINE_SECS && share > 0.0)?;
+    let interval = match (facts.next, facts.beats[1]) {
+        (Some(next), _) => next.ahead + beat.age,
+        (None, Some(before)) => before.age - beat.age,
+        (None, None) => return None,
+    };
+    let count = place.map_or(GUESS, |place| place.count);
+    (interval * count as f32 >= LINE_BAR).then(|| Rect {
+        x: 0.0,
+        y: layout.plane(),
+        w: WIDTH as f32,
+        h: LINE,
+    })
 }
 
 /// The share of an onset's strength that kicks: before beats are known a fixed one, after it the
@@ -230,6 +299,122 @@ mod tests {
             .find(|(now, _)| (now - t).abs() < 0.005)
             .unwrap()
             .1
+    }
+
+    /// The frequency at `share` of the way along the server's mel axis.
+    fn hz_at(share: f32) -> f32 {
+        let (lo, hi) = (mel(MEL_FROM), mel(MEL_TO));
+        700.0 * (10f32.powf((lo + share * (hi - lo)) / 2595.0) - 1.0)
+    }
+
+    #[test]
+    fn a_frequency_lies_under_its_band() {
+        use crate::plane::ridge::{BAND, FLANK};
+        let layout = Layout {
+            dx: -DRIFT.0,
+            dy: DRIFT.1,
+        };
+        let centre = layout.x(CENTRE);
+        for i in 0..BANDS {
+            let f_peak = FPeak {
+                hz: hz_at((i as f32 + 0.5) / BANDS as f32),
+                amplitude: 1.0,
+            };
+            let [left, right] = markers(layout, f_peak, 1.0).unwrap();
+            let plateau = i as f32 * BAND + FLANK..(i + 1) as f32 * BAND - FLANK;
+            let off = right.x + right.w / 2.0 - centre;
+            assert!(plateau.contains(&off), "band {i}: {off}");
+            assert!((centre - (left.x + left.w / 2.0) - off).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn markers_hide_when_weak_or_unheard() {
+        let layout = Layout::at(0.0);
+        let peak = |hz, amplitude| FPeak { hz, amplitude };
+        assert!(markers(layout, peak(440.0, MARKER_LEAST), 1.0).is_none());
+        assert!(markers(layout, peak(0.0, 1.0), 1.0).is_none());
+        assert!(markers(layout, peak(f32::NAN, 1.0), 1.0).is_none());
+        assert!(markers(layout, peak(440.0, 1.0), 0.0).is_none());
+        let [left, right] = markers(layout, peak(20_000.0, 1.0), 1.0).unwrap();
+        assert!(left.x + left.w / 2.0 >= 0.0 - 1e-3);
+        assert!(right.x + right.w / 2.0 <= WIDTH as f32 + 1e-3);
+        assert_eq!(position(20_000.0), Some(1.0));
+        assert_eq!(position(10.0), Some(0.0));
+    }
+
+    #[test]
+    fn markers_grow_with_the_amplitude() {
+        let layout = Layout {
+            dx: 0.0,
+            dy: DRIFT.1,
+        };
+        let peak = |amplitude| FPeak {
+            hz: 440.0,
+            amplitude,
+        };
+        let [half, _] = markers(layout, peak(0.5), 1.0).unwrap();
+        let [full, _] = markers(layout, peak(1.0), 1.0).unwrap();
+        assert!(full.h > half.h);
+        assert_eq!(full.w, MARKER_WIDTH);
+        assert_eq!(full.y, layout.plane() + MARKER_TOP);
+        let [soft, _] = markers(layout, peak(1.0), 0.5).unwrap();
+        assert_eq!(soft.h, half.h, "the beat reaction scales them");
+    }
+
+    /// A one `age` old, flagged or not, the next beat `interval` after it.
+    fn one(age: f32, flagged: bool, interval: f32) -> Facts {
+        let mut facts = music(Source::Server, 1.0, None);
+        facts.downbeats = true;
+        facts.beats[0] = Some(Beat {
+            id: 1,
+            age,
+            strength: 1.0,
+            downbeat: flagged,
+        });
+        facts.next = Some(crate::music::Next {
+            ahead: interval - age,
+            strength: 1.0,
+            downbeat: false,
+        });
+        facts
+    }
+
+    #[test]
+    fn a_known_one_draws_the_line() {
+        let four = Some(Place {
+            beat: 1,
+            count: 4,
+            metre: Some(4),
+            w: 1.0,
+            known: true,
+            last: false,
+        });
+        for (dx, dy) in [(-DRIFT.0, -DRIFT.1), (DRIFT.0, DRIFT.1)] {
+            let layout = Layout { dx, dy };
+            let rect = line(layout, &one(0.05, true, 0.5), four, 1.0).unwrap();
+            assert_eq!((rect.x, rect.w), (0.0, WIDTH as f32));
+            assert_eq!((rect.y, rect.h), (layout.plane(), LINE));
+        }
+        let layout = Layout::at(0.0);
+        assert!(line(layout, &one(LINE_SECS + 0.01, true, 0.5), four, 1.0).is_none());
+        assert!(line(layout, &one(0.05, false, 0.5), four, 1.0).is_none());
+        assert!(line(layout, &one(0.05, true, 0.5), four, 0.0).is_none());
+        // Four beats of 0.29 s: a bar under 1.2 s.
+        assert!(line(layout, &one(0.05, true, 0.29), four, 1.0).is_none());
+        // Without a place the guessed four count; without a next beat the last two tell.
+        assert!(line(layout, &one(0.05, true, 0.31), None, 1.0).is_some());
+        let mut two = one(0.05, true, 0.5);
+        two.next = None;
+        two.beats[1] = Some(Beat {
+            id: 0,
+            age: 0.55,
+            strength: 1.0,
+            downbeat: false,
+        });
+        assert!(line(layout, &two, four, 1.0).is_some());
+        two.beats[1] = None;
+        assert!(line(layout, &two, four, 1.0).is_none(), "no interval known");
     }
 
     #[test]
