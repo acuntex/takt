@@ -68,7 +68,7 @@ impl Art {
             dock.seek_target(),
         )
         .filter(|_| playing.active);
-        plane.draw(renderer, fonts, view, cover, seek.as_ref())?;
+        plane.draw(renderer, fonts, view, cover, seek.as_ref(), behind)?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self.volume.get_or_insert_with(VolumeArt::build);

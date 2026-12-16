@@ -35,6 +35,19 @@ pub struct Places {
     pub album: At,
 }
 
+impl Places {
+    /// All four `by` px further down, off the screen for the settings sheet.
+    pub fn lowered(self, by: f32) -> Self {
+        let down = |(x, y): At| (x, y + by);
+        Self {
+            time: down(self.time),
+            knowledge: down(self.knowledge),
+            artist: down(self.artist),
+            album: down(self.album),
+        }
+    }
+}
+
 pub fn places(layout: Layout) -> Places {
     let below = |x: f32, by: f32| (layout.x(x), layout.plane() + by);
     Places {
@@ -171,5 +184,15 @@ mod tests {
         assert!(rest.album.1 > rest.artist.1);
         assert_eq!(moved.time, (rest.time.0 - 30.0, rest.time.1 + 10.0));
         assert_eq!(moved.album, (rest.album.0 - 30.0, rest.album.1 + 10.0));
+    }
+
+    #[test]
+    fn lowered_texts_keep_their_places_across_and_go_down_together() {
+        let rest = places(Layout { dx: 3.0, dy: 2.0 });
+        let low = rest.lowered(100.0);
+        assert_eq!(low.time, (rest.time.0, rest.time.1 + 100.0));
+        assert_eq!(low.knowledge, (rest.knowledge.0, rest.knowledge.1 + 100.0));
+        assert_eq!(low.artist, (rest.artist.0, rest.artist.1 + 100.0));
+        assert_eq!(low.album, (rest.album.0, rest.album.1 + 100.0));
     }
 }
