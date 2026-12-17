@@ -61,7 +61,7 @@ The screen holds 50 frames per second, the panel's rate.
 | In the music                        | What that means                                                         | On the screen                                                                                     |
 | ----------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Every beat                          | The steady pulse you tap your foot to                                   | The dot lands on the plane, the T's bar tips (on the one it dips), a ring runs up through the sky |
-| Every beat, once the tempo is known | The same pulse, once Takt has worked out how fast it is                 | The cover bends its knees and sways from side to side; the title ticks in colour                  |
+| Every beat, once the tempo is known | The same pulse, once its speed is known                                 | The cover bends its knees and sways from side to side; the title ticks in colour                  |
 | The first beat of a bar             | Beats come in small groups, often counted “1, 2, 3, 4”; this is the “1” | The T flashes and the cover goes deeper; needs a track that marks its downbeats                   |
 | A kick (low end)                    | The deep thump of the bass drum                                         | The T's stem gives way, the floor brightens and two runners shoot out along the plane             |
 | A hit in the middle range           | A sharp hit, such as a snare drum or a clap                             | The cover pops slightly                                                                           |
