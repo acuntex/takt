@@ -237,10 +237,35 @@ rate of 0 or a value that is no number ends the app with a message and a failure
 session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS`,
 `TAKT_VOLUME` and `TAKT_SENT` have no effect.
 
-An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
-hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
-shows the sleeve). Keep own recordings and their pictures outside the repository: real covers and
-titles never go into it.
+An own recording of `scripts/viz/record.js` plays as it is; `record.js` saves each cover beside
+`events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file shows the
+sleeve). `TAKT_SESSION_SPLASH=1` starts the splash at `TAKT_SESSION_AT`, and `TAKT_SHOT=-` writes a
+session's frames to stdout as raw RGBA instead of files. Keep own recordings and their pictures
+outside the repository: real covers and titles never go into it.
+
+## A video of a song
+
+`node scripts/viz/video.js <track-uri> [--fps 60] [--out <file.mp4>]` makes a 1920x1080 MP4 with
+sound of the app's screen for any track of Music Assistant, on the host and without the TV. It opens
+with the splash and the app's own transition while the song already sounds. `MA_WS_URL` and
+`MA_TOKEN_FILE` as for `scripts/ma/ma.mjs`; `ffmpeg` and GStreamer are needed. An NVIDIA card
+encodes (NVENC) where ffmpeg can use it, otherwise libx264 does.
+
+- It builds the daemon and the app, starts the daemon with `scripts/viz/shim` and plays the track on
+  the daemon's own player, "Takt video". Its identity is kept in
+  `${XDG_CACHE_HOME:-~/.cache}/takt-video/`: approve the player in Music Assistant once.
+- It fails while another player is playing, and stops none but its own.
+- A track without beats (a first play) is played a second time.
+- The sound is placed 500 ms after the silent player took it: the cushion of the real `pacat`, which
+  the stand-in does not have. With it a click track shows its beats 25 ms after the click, the
+  offset of Music Assistant's beats. Without it they would run half a second late, which matching
+  onsets cannot see on a steady 120 BPM.
+- Recording takes as long as the track, rendering about three times as long at 60 fps on a desktop
+  GPU.
+- The video lands in `~/Videos/takt/` unless `--out` says otherwise; never under `/tmp`. The work
+  folder `~/Videos/takt/.work-*` of the run is removed afterwards, and kept when something fails.
+- The video shows real covers and titles and holds copyrighted audio: it is for private use and
+  never goes into the repository.
 
 ## The README's pictures
 

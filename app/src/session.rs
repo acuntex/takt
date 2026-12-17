@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::bar::Place;
 use crate::client::Event;
 use crate::music::Facts;
+use crate::plane::stage::Stage;
 use crate::screen::{Screen, View};
 use crate::status::Status;
 use crate::{pixels, progress, viz};
@@ -212,6 +213,53 @@ impl Player {
     /// What is known about the music since the last `listen`, and the place of its newest beat.
     pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
         self.screen.facts()
+    }
+}
+
+/// A recording played into a screen and a stage, step by step.
+pub struct Session {
+    pub player: Player,
+    pub plane: Stage,
+    /// From when the stage is stepped; before that the recording is only read.
+    begins_ms: f64,
+}
+
+impl Session {
+    /// With `splash` the stage starts its splash at the span's first frame, as the app does at its
+    /// launch into a song that already plays.
+    pub fn new(player: Player, span: Span, splash: bool) -> Self {
+        let begins_ms = if splash { span.from * 1000.0 } else { 0.0 };
+        let start = player.at(begins_ms);
+        let plane = if splash {
+            Stage::with_splash(start)
+        } else {
+            // The drift counts from the recording's start, so a still is the same each time.
+            Stage::new(start)
+        };
+        Self {
+            player,
+            plane,
+            begins_ms,
+        }
+    }
+
+    /// On to `ms` after the recording's start. `prepare` gets the stage before it is stepped, to
+    /// put the view's pictures on it.
+    pub fn advance(
+        &mut self,
+        ms: f64,
+        prepare: impl FnOnce(&mut Stage, &View) -> Result<(), String>,
+    ) -> Result<View, String> {
+        let now = self.player.at(ms);
+        let view = self.player.view(now)?;
+        if ms >= self.begins_ms {
+            prepare(&mut self.plane, &view)?;
+        }
+        self.player.listen(now, view.playing);
+        if ms >= self.begins_ms {
+            self.plane.step(now, &view, self.player.facts());
+        }
+        Ok(view)
     }
 }
 
@@ -595,6 +643,54 @@ mod tests {
             playing |= view_a.playing;
         }
         assert!(playing, "something played");
+    }
+
+    /// Whether the stage of a session over 5 to 8 s still shows its splash after `ms`.
+    fn splashing_at(splash: bool, ms: f64) -> bool {
+        let player = Player::open(&fixture(), base()).expect("the fixture");
+        let span = Span {
+            from: 5.0,
+            to: 8.0,
+            fps: 30,
+        };
+        let mut session = Session::new(player, span, splash);
+        for (at, _) in span.steps().take_while(|(at, _)| *at <= ms) {
+            session.advance(at, |_, _| Ok(())).expect("a view");
+        }
+        session.plane.splashing()
+    }
+
+    #[test]
+    fn a_session_with_splash_begins_it_at_its_first_frame() {
+        assert!(splashing_at(true, 5_000.0), "not run through before it");
+        assert!(splashing_at(true, 6_000.0));
+        assert!(!splashing_at(true, 7_000.0), "over after 1.8 s");
+        assert!(!splashing_at(false, 5_000.0));
+    }
+
+    #[test]
+    fn pictures_are_prepared_only_while_the_stage_is_stepped() {
+        for (splash, first_ms) in [(true, 5_000.0), (false, 0.0)] {
+            let player = Player::open(&fixture(), base()).expect("the fixture");
+            let span = Span {
+                from: 5.0,
+                to: 6.0,
+                fps: 30,
+            };
+            let mut session = Session::new(player, span, splash);
+            let (mut steps, mut prepared) = (Vec::new(), Vec::new());
+            for (ms, _) in span.steps() {
+                steps.push(ms);
+                session
+                    .advance(ms, |_, _| {
+                        prepared.push(ms);
+                        Ok(())
+                    })
+                    .expect("a view");
+            }
+            steps.retain(|ms| *ms >= first_ms);
+            assert_eq!(prepared, steps, "splash {splash}");
+        }
     }
 
     #[test]
