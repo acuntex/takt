@@ -23,7 +23,9 @@ const session = (at) => ({ TAKT_SESSION: SESSION, TAKT_SESSION_AT: String(at) })
 const STILLS = {
   "session-3": session(3),
   "session-8": session(8),
-  "session-14.3": session(14.3),
+  // The track change: the old sinks, then the new rises in the circle of its colours.
+  "session-14.2": session(14.2),
+  "session-14.7": session(14.7),
   "session-20.5": session(20.5),
   "session-22.9": session(22.9),
   shapes: { TAKT_SHOT_SHAPES: "1" },

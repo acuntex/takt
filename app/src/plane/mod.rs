@@ -1,5 +1,6 @@
 //! The screen "Plane", one file per element.
 
+pub mod change;
 pub mod colours;
 pub mod cover;
 pub mod cutout;

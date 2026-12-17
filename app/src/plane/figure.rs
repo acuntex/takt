@@ -5,12 +5,11 @@
 
 use std::time::Instant;
 
-use super::colours::Scene;
+use super::colours::{Scene, Scenes};
 use super::hand::{neighbour, smooth, Hand, Landing, Point, AXIS, CROSSING, RADIUS};
 use crate::bar::Place;
-use crate::batch::Batch;
+use crate::batch::{Batch, Ink};
 use crate::colours::{CREAM, NEON};
-use crate::draw::tint;
 use crate::music::Facts;
 use crate::palette::mix;
 use crate::viz::Band;
@@ -128,18 +127,18 @@ impl Field {
     }
 }
 
-/// How the figure's shapes are put down: as they are in the colours of `scene`, or `grow` pixels
-/// thicker and all in its sky's colour.
+/// How the figure's shapes are put down: as they are in the colours of `scenes`, or `grow`
+/// pixels thicker and all in the sky's colour.
 #[derive(Clone, Copy)]
 struct Coat<'a> {
-    scene: &'a Scene,
+    scenes: Scenes<'a>,
     grow: f32,
 }
 
 impl Coat<'_> {
-    fn ink(&self, colour: Rgb) -> [f32; 4] {
+    fn ink(&self, colour: impl Fn(&Scene) -> Rgb) -> Ink {
         let cut = self.grow > 0.0;
-        tint(if cut { self.scene.sky } else { colour }, 1.0)
+        self.scenes.ink(|s| if cut { s.sky } else { colour(s) })
     }
 }
 
@@ -208,7 +207,7 @@ fn hard(strength: f32) -> f32 {
 struct Disc {
     at: (f32, f32),
     radius: f32,
-    colour: Rgb,
+    colour: Ink,
 }
 
 /// Puts `discs` close enough to be one shape: leaves out those that add nothing to the last one and
@@ -400,20 +399,29 @@ impl Figure {
     }
 
     /// Puts the figure's shapes into `batch`, back to front.
-    pub fn draw(&self, batch: &mut Batch, field: Field, scene: &Scene) {
-        self.put(batch, field, Coat { scene, grow: 0.0 });
+    pub fn draw<'a>(&self, batch: &mut Batch, field: Field, scenes: impl Into<Scenes<'a>>) {
+        let scenes = scenes.into();
+        self.put(batch, field, Coat { scenes, grow: 0.0 });
     }
 
     /// Clears the sky's dots from around T, hand and ribbon, in the sky's colour.
-    pub fn cut_out(&self, batch: &mut Batch, field: Field, scene: &Scene) {
-        self.put(batch, field, Coat { scene, grow: CLEAR });
+    pub fn cut_out<'a>(&self, batch: &mut Batch, field: Field, scenes: impl Into<Scenes<'a>>) {
+        let scenes = scenes.into();
+        self.put(
+            batch,
+            field,
+            Coat {
+                scenes,
+                grow: CLEAR,
+            },
+        );
     }
 
     fn put(&self, batch: &mut Batch, field: Field, coat: Coat) {
-        let Coat { scene, grow } = coat;
+        let grow = coat.grow;
         let (bar, stem) = match self.pose {
-            Pose::Logo => (NEON, CREAM),
-            _ => (self.bar_colour(scene), scene.t),
+            Pose::Logo => (coat.ink(|_| NEON), coat.ink(|_| CREAM)),
+            _ => (coat.ink(|s| self.bar_colour(s)), coat.ink(|s| s.t)),
         };
         let (tilt, dip) = self.tee();
         let (sin, cos) = tilt.to_radians().sin_cos();
@@ -421,11 +429,11 @@ impl Figure {
         let stroke = STROKE * field.unit;
         let on_bar = |x: f32| field.at((AXIS + x * cos, middle + x * sin));
         let neck = field.at((AXIS, middle + STEM_IN));
-        batch.capsule(neck, field.at((AXIS, FOOT)), stroke, grow, coat.ink(stem));
-        batch.capsule(on_bar(-BAR), on_bar(BAR), stroke, grow, coat.ink(bar));
+        batch.capsule(neck, field.at((AXIS, FOOT)), stroke, grow, stem);
+        batch.capsule(on_bar(-BAR), on_bar(BAR), stroke, grow, bar);
         for mark in &self.marks {
             let radius = mark.radius * smooth(mark.age / MARK_SECS) * field.unit;
-            batch.disc(on_bar(mark.x - AXIS), radius, grow, coat.ink(scene.mark));
+            batch.disc(on_bar(mark.x - AXIS), radius, grow, coat.ink(|s| s.mark));
         }
         self.ribbon(batch, field, coat);
         self.head(batch, field, coat);
@@ -448,37 +456,38 @@ impl Figure {
 
     /// The way flown, as discs that shrink towards its end and lie close enough to be one shape.
     fn ribbon(&self, batch: &mut Batch, field: Field, coat: Coat) {
-        let scene = coat.scene;
         let (span, root) = (self.hand.span(), self.radius(field));
-        let plain = scene.hand(self.energy);
+        let plain = coat.ink(|s| s.hand(self.energy));
+        let known = coat.ink(|s| s.known);
         let way = self.hand.trail().rev().filter(|s| s.age < span);
         let discs = way.map(|sample| Disc {
             at: field.at(sample.at),
             radius: root * (1.0 - sample.age / span).powf(TAPER),
-            colour: if sample.known { scene.known } else { plain },
+            colour: if sample.known { known } else { plain },
         });
         strung(discs, |disc| {
-            batch.disc(disc.at, disc.radius, coat.grow, coat.ink(disc.colour));
+            batch.disc(disc.at, disc.radius, coat.grow, disc.colour);
         });
     }
 
     /// The hand itself: pressed flat on the plane when it lands, stretched along its way in flight.
     fn head(&self, batch: &mut Batch, field: Field, coat: Coat) {
-        let Coat { scene, grow } = coat;
+        let grow = coat.grow;
         let radius = self.radius(field);
         let at = self.hand.at();
-        let plain = scene.hand(self.energy);
         let falls = self.hand.trail().next().is_some_and(|s| s.known);
         let hit = self.hit.filter(|_| self.hand.conducting());
         let down = |secs: f32| hit.filter(|hit| hit.touched && hit.age < secs);
         let lit = down(LIGHT_SECS);
-        let colour = match lit {
-            _ if falls => scene.known,
-            Some(hit) if hit.known => scene.known,
-            Some(hit) => scene.landed(plain, hit.share * (LIGHT + LIGHT_HARD * hit.strength)),
-            None => plain,
-        };
-        let ink = coat.ink(colour);
+        let ink = coat.ink(|scene| {
+            let plain = scene.hand(self.energy);
+            match lit {
+                _ if falls => scene.known,
+                Some(hit) if hit.known => scene.known,
+                Some(hit) => scene.landed(plain, hit.share * (LIGHT + LIGHT_HARD * hit.strength)),
+                None => plain,
+            }
+        });
         let Some(hit) = hit else {
             batch.disc(field.at(at), radius, grow, ink);
             return;
@@ -518,6 +527,7 @@ mod tests {
     use super::*;
     use crate::bar::Bar;
     use crate::batch::tests::{coverage, top};
+    use crate::draw::tint;
     use crate::music::{Beat, FPeak, Hit as Heard, Next, Source};
     use crate::plane::colours::derive;
     use crate::plane::hand::ICTUS;
@@ -659,7 +669,10 @@ mod tests {
     }
 
     fn own(scene: &Scene) -> Coat<'_> {
-        Coat { scene, grow: 0.0 }
+        Coat {
+            scenes: scene.into(),
+            grow: 0.0,
+        }
     }
 
     fn drawn(figure: &Figure) -> Batch {
@@ -1215,7 +1228,7 @@ mod tests {
         let disc = |x: f32, y: f32, radius: f32| Disc {
             at: (x, y),
             radius,
-            colour: NEON,
+            colour: tint(NEON, 1.0).into(),
         };
         let strung = |discs: &[Disc]| {
             let mut put = Vec::new();
@@ -1382,6 +1395,47 @@ mod tests {
         play.to(30, 0.3);
         assert_eq!(play.marks().len(), 3);
         assert_eq!(play.figure.marks.capacity(), room);
+    }
+
+    #[test]
+    fn two_scenes_are_drawn_at_once_each_as_if_alone() {
+        let (old, new) = (scene(), two_tone());
+        let mut play = Play::new(four);
+        // In flight, on an ordinary beat, and on a one with its flash and marks.
+        for (beat, after) in [(5, 0.4), (6, 0.02), (8, 0.02), (8, 0.2)] {
+            let figure = &play.to(beat, after).figure;
+            for cut in [false, true] {
+                let batch = |scenes: Scenes| {
+                    let mut batch = Batch::default();
+                    if cut {
+                        figure.cut_out(&mut batch, FIELD, scenes);
+                    } else {
+                        figure.draw(&mut batch, FIELD, scenes);
+                    }
+                    batch
+                };
+                let both = batch(Scenes {
+                    old: &old,
+                    new: &new,
+                });
+                let (outside, inside) = (batch((&old).into()), batch((&new).into()));
+                let alone = outside.vertices().iter().zip(inside.vertices());
+                assert_eq!(both.vertices().len(), outside.vertices().len());
+                for (v, (outside, inside)) in both.vertices().iter().zip(alone) {
+                    assert_eq!((v.old, v.new), (outside.old, inside.new));
+                    assert_eq!(outside.old, outside.new, "one scene is both");
+                }
+            }
+        }
+    }
+
+    /// A scene with none of the colours of `scene`.
+    fn two_tone() -> Scene {
+        derive(Some(&crate::status::Colors {
+            primary: Some([40, 80, 200]),
+            accent: Some([220, 160, 40]),
+            ..Default::default()
+        }))
     }
 
     #[test]
