@@ -2,6 +2,7 @@
 
 pub mod change;
 pub mod colours;
+pub mod controls;
 pub mod cover;
 pub mod cutout;
 pub mod dim;
@@ -14,6 +15,7 @@ pub mod icon;
 pub mod knowledge;
 pub mod layout;
 pub mod legend;
+pub mod legend_draw;
 pub mod mist;
 pub mod ridge;
 pub mod sky;

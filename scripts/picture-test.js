@@ -32,6 +32,8 @@ const STILLS = {
   splash: { TAKT_SHOT_SPLASH_MS: "1500" },
   // Nothing listens on that port: the screen without a daemon, with the card over it.
   about: { TAKT_SETTINGS: "about", TAKT_DAEMON: "127.0.0.1:9" },
+  // The controls without a track: inert discs and the Settings pill with its legends.
+  controls: { TAKT_DOCK: "settings", TAKT_DAEMON: "127.0.0.1:9" },
 };
 
 // The pixels of an 8-bit RGB or RGBA PNG without interlacing, which is what the app writes.

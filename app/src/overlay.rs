@@ -10,10 +10,11 @@ use crate::control::{self, Transport};
 use crate::dock::{Do, Dock, Playing};
 use crate::event::Key;
 use crate::luna::Spawn;
+use crate::plane::controls;
 use crate::plane::layout::Layout;
 use crate::restart::{self, Hint};
 use crate::settings::{self, Act, Settings};
-use crate::{about_draw, dock_draw, restart_draw, settings_draw};
+use crate::{about_draw, restart_draw, settings_draw};
 
 /// A layer over the playing screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,28 +46,22 @@ pub enum Effect {
     Settings(Act),
 }
 
-/// A remote key. `quiet` is whether the screen rests after a long pause (a media key then does not
-/// raise the controls).
-#[allow(clippy::too_many_arguments)]
+/// A remote key.
 pub fn key(
     key: Key,
     hint: &mut Hint,
     settings: &mut Settings,
     dock: &mut Dock,
     playing: &Playing,
-    quiet: bool,
     now: Instant,
     spawn: &mut dyn Spawn,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
     if let Some(transport) = control::media(key) {
         effects.push(Effect::Media(transport));
+        // It raises nothing: the disc on the cover shows it, and open controls stay as they are.
         if playing.active {
             dock.sent(transport, now);
-            // Not over Settings, and not on a screen resting after a long pause.
-            if !settings.is_open() && !quiet {
-                dock.raise(now);
-            }
         }
     }
     // The hint takes its keys before the dock and Settings do; Back closes only the hint.
@@ -127,7 +122,7 @@ pub fn pointer(
             }
         }
         Layer::Controls => {
-            let hit = dock_draw::hit(x, y);
+            let hit = controls::hit(x, y, layout);
             match kind {
                 Pointer::Move => dock.pointer_moved(hit, playing, now),
                 Pointer::Press => dock.pointer_pressed(hit, playing, now),
@@ -234,21 +229,20 @@ mod tests {
             assert!(self.hint.visible());
         }
 
-        fn key_with(&mut self, key: Key, playing: &Playing, quiet: bool) -> Vec<Effect> {
+        fn key_with(&mut self, key: Key, playing: &Playing) -> Vec<Effect> {
             super::key(
                 key,
                 &mut self.hint,
                 &mut self.settings,
                 &mut self.dock,
                 playing,
-                quiet,
                 self.now,
                 &mut self.luna,
             )
         }
 
         fn key(&mut self, key: Key) -> Vec<Effect> {
-            self.key_with(key, &TRACK, false)
+            self.key_with(key, &TRACK)
         }
 
         fn pointer(&mut self, kind: Pointer, (x, y): (f32, f32), playing: &Playing) -> Vec<Effect> {
@@ -283,11 +277,11 @@ mod tests {
     }
 
     fn pill() -> (f32, f32) {
-        spot(|x, y| dock_draw::hit(x, y).is_some_and(|h| h.focus == Focus::Settings))
+        spot(|x, y| controls::hit(x, y, REST).is_some_and(|h| h.focus == Focus::Settings))
     }
 
     fn play_button() -> (f32, f32) {
-        spot(|x, y| dock_draw::hit(x, y).is_some_and(|h| h.focus == Focus::Play))
+        spot(|x, y| controls::hit(x, y, REST).is_some_and(|h| h.focus == Focus::Play))
     }
 
     fn row(row: Row) -> (f32, f32) {
@@ -332,7 +326,7 @@ mod tests {
                         open.push(Thing::Hint);
                     }
                     if controls {
-                        w.dock.raise(w.now);
+                        w.dock.key(Key::Down, &TRACK, w.now);
                     }
                     if settings {
                         w.settings.open(w.now);
@@ -400,27 +394,37 @@ mod tests {
     }
 
     #[test]
-    fn a_media_key_sends_its_command_and_shows_it_only_with_a_track() {
-        // (a track, Settings open, resting, raised)
-        for (track, settings, quiet, raised) in [
-            (true, false, false, true),
-            (false, false, false, false),
-            (true, true, false, false),
-            (true, false, true, false),
-        ] {
-            let case = format!("track {track}, settings {settings}, quiet {quiet}");
+    fn a_media_key_sends_its_command_and_raises_nothing() {
+        // (a track, Settings open)
+        for (track, settings) in [(true, false), (false, false), (true, true)] {
+            let case = format!("track {track}, settings {settings}");
             let mut w = World::new();
             if settings {
                 w.settings.open(w.now);
             }
             let playing = if track { TRACK } else { NO_TRACK };
-            let effects = w.key_with(Key::Next, &playing, quiet);
+            let effects = w.key_with(Key::Next, &playing);
             assert_eq!(effects, [Effect::Media(Transport::Next)], "{case}");
-            assert_eq!(w.dock.visible(), raised, "{case}");
-            let shown = w.dock.pending().map(|(focus, _)| focus);
-            assert_eq!(shown, track.then_some(Focus::Next), "{case}");
+            assert!(!w.dock.visible(), "{case}: only the disc shows");
+            let shown = w.dock.last_sent().map(|(transport, _)| transport);
+            assert_eq!(shown, track.then_some(Transport::Next), "{case}");
             assert_eq!(w.settings.is_open(), settings, "{case}: Settings stays");
         }
+    }
+
+    #[test]
+    fn open_controls_stay_open_through_a_media_key_and_wait_anew() {
+        let mut w = World::new();
+        w.key(Key::Ok);
+        w.key(Key::Right);
+        assert!(w.dock.visible());
+        let later = w.now + std::time::Duration::from_secs(5);
+        w.now = later;
+        w.key(Key::Pause);
+        assert!(w.dock.visible(), "it stays open");
+        assert_eq!(w.dock.focus(), Focus::Next, "the focus stays where it was");
+        w.dock.tick(later + std::time::Duration::from_millis(5_900));
+        assert!(w.dock.visible(), "its six seconds began again");
     }
 
     #[test]
@@ -435,9 +439,9 @@ mod tests {
     fn open_settings_is_handled_here() {
         let mut w = World::new();
         // Without a track a raised dock starts on the pill.
-        assert_eq!(w.key_with(Key::Left, &NO_TRACK, false), []);
+        assert_eq!(w.key_with(Key::Left, &NO_TRACK), []);
         assert_eq!(w.dock.focus(), Focus::Settings);
-        assert_eq!(w.key_with(Key::Ok, &NO_TRACK, false), []);
+        assert_eq!(w.key_with(Key::Ok, &NO_TRACK), []);
         assert!(w.settings.is_open());
         assert!(!w.dock.visible());
     }

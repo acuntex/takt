@@ -1,156 +1,57 @@
-//! Draws the dock from its model: the panel, the seek bar, three round buttons and the state.
-//!
-//! The shapes are built once per palette; the two time labels and the state line are rebuilt when
-//! their text changes. Positions follow the mockup on the 1920x1080 canvas.
+//! Draws the controls (S 10): three discs under the stem, the Settings pill at the right and the
+//! legends beside them, sliding up from below the screen; and the disc on the cover after a
+//! command. Where everything stands is `plane::controls`; the focus look is `button`'s.
 
 use std::time::Instant;
 
-use crate::button::{button_scale, Feel};
-use crate::dock::{Focus, Hit};
-use crate::draw::{tint, Rect, Renderer, Texture};
+use crate::batch::Batch;
+use crate::button::{self, Feel, Rest, Shape, FOCUS_MS};
+use crate::colours::{CREAM, INK};
+use crate::control::Transport;
+use crate::dock::Focus;
+use crate::draw::{tint, Rect, Renderer};
 use crate::label::Label;
-use crate::palette::mix;
-use crate::palette::Palette;
-use crate::pixels::Rgba;
-use crate::shapes::{self, Icon};
+use crate::palette::{mix, scale};
+use crate::plane::controls::{self, Glyph};
+use crate::plane::layout::Layout;
+use crate::plane::legend::{self, Item};
+use crate::plane::legend_draw::Legends;
 use crate::text::Fonts;
 
-/// How far the dock sits below its place while hidden.
-const SLIDE: f32 = 230.0;
+/// The word on the Settings pill.
+const SETTINGS: &str = "Settings";
+const SETTINGS_SIZE: i32 = 32;
 
-pub const PANEL: Rect = Rect {
-    x: 96.0,
-    y: 850.0,
-    w: 1728.0,
-    h: 176.0,
-};
-const BUTTON: f32 = 84.0;
-const BIG: f32 = 102.0;
-const GAP: f32 = 26.0;
-/// The vertical middle of the button row and the state line.
-const ROW_Y: f32 = PANEL.y + PANEL.h - 14.0 - 55.0;
-/// The vertical middle of the seek row.
-const SEEK_Y: f32 = PANEL.y + 20.0 + 20.0;
-const TIME_W: f32 = 96.0;
-/// The Settings pill: right edge on the dock's inner edge, centred on the second row.
-const PILL: Rect = Rect {
-    x: 1556.0,
-    y: 923.0,
-    w: 220.0,
-    h: 68.0,
-};
-/// What an inert control keeps of its opacity.
-const INERT: f32 = 0.3;
-/// The dock's focus comes in more slowly than the other buttons', until the controls are redrawn
-/// (issue #305).
-const FOCUS_MS: f32 = 180.0;
-
-/// Where everything sits, in canvas pixels.
-pub struct Layout {
-    pub track: Rect,
-    pub prev: Rect,
-    pub play: Rect,
-    pub next: Rect,
-    pub settings: Rect,
-}
-
-pub fn layout() -> Layout {
-    let track = Rect {
-        x: PANEL.x + 48.0 + TIME_W + 24.0,
-        y: SEEK_Y - 4.0,
-        w: PANEL.w - 2.0 * (48.0 + TIME_W + 24.0),
-        h: 8.0,
-    };
-    let total = BUTTON + GAP + BIG + GAP + BUTTON;
-    let left = PANEL.x + PANEL.w / 2.0 - total / 2.0;
-    let square = |x: f32, side: f32| Rect {
-        x,
-        y: ROW_Y - side / 2.0,
-        w: side,
-        h: side,
-    };
-    Layout {
-        track,
-        prev: square(left, BUTTON),
-        play: square(left + BUTTON + GAP, BIG),
-        next: square(left + BUTTON + GAP + BIG + GAP, BUTTON),
-        settings: PILL,
-    }
-}
-
-/// The control under a point, with how far along the seek bar it is. The bar's hit area is taller
-/// than the bar itself, the buttons' are their circles' squares.
-pub fn hit(x: f32, y: f32) -> Option<Hit> {
-    let l = layout();
-    for (rect, focus) in [
-        (l.prev, Focus::Prev),
-        (l.play, Focus::Play),
-        (l.next, Focus::Next),
-        (l.settings, Focus::Settings),
-    ] {
-        if rect.contains(x, y) {
-            return Some(Hit { focus, ratio: 0.0 });
-        }
-    }
-    let bar = Rect {
-        y: SEEK_Y - 20.0,
-        h: 40.0,
-        ..l.track
-    };
-    if bar.contains(x, y) {
-        let ratio = ((x - l.track.x) / l.track.w).clamp(0.0, 1.0);
-        return Some(Hit {
-            focus: Focus::Seek,
-            ratio,
-        });
-    }
-    None
-}
-
-/// How long one spreading ring of a pending command takes, in milliseconds.
-const PULSE_MS: u128 = 900;
+type Rgb = [u8; 3];
 
 /// What the drawing needs from the app each frame.
-pub struct Show<'a> {
-    /// 0 hidden, 1 fully shown; the slide and the fade follow it.
+pub struct Show {
+    /// 0 hidden, 1 fully shown: the row slides with it.
     pub amount: f32,
     /// The frame's time, the one clock every tween reads.
     pub now: Instant,
-    /// A track is playing or paused: otherwise the bar and the transport are inert.
+    /// A track is playing or paused: otherwise the transport is inert.
     pub active: bool,
+    /// The track has a length: the seek can be reached.
+    pub seekable: bool,
     pub focus: Focus,
     /// The control the button is held down on.
     pub pressed: Option<Focus>,
-    /// A command sent from this control, not yet seen in the status, and since when.
-    pub pending: Option<(Focus, Instant)>,
     pub playing: bool,
-    pub position_ms: Option<u64>,
-    pub duration_ms: Option<u64>,
-    /// A seek target to show instead of the position.
-    pub seek_ms: Option<u64>,
-    pub palette: &'a Palette,
+    /// The last command sent and when: the disc on the cover.
+    pub sent: Option<(Transport, Instant)>,
+    /// The floor the row stands on.
+    pub floor: Rgb,
+    pub layout: Layout,
 }
 
 pub struct DockArt {
-    panel: Texture,
-    small: Texture,
-    big: Texture,
-    small_ring: Texture,
-    big_ring: Texture,
-    knob: Texture,
-    prev: Texture,
-    next: Texture,
-    play: Texture,
-    pause: Texture,
-    elapsed: Label,
-    remaining: Label,
-    state: Label,
-    pill: Texture,
-    pill_sand: Label,
-    pill_ink: Label,
-    /// The focus and the press of each control, at `focus as usize`; the seek bar's press is not
-    /// drawn.
+    /// The focus and the press of each control, at `focus as usize`.
     feel: [Feel; 5],
+    /// The legends at the left and at the right.
+    legends: [Legends; 2],
+    word: Label,
+    batch: Batch,
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour on.
@@ -163,39 +64,41 @@ pub fn clock(ms: u64) -> String {
     }
 }
 
+/// The glyph of a command, for the disc on the cover.
+fn glyph_of(transport: Transport) -> Glyph {
+    match transport {
+        Transport::Play => Glyph::Play,
+        Transport::Pause => Glyph::Pause,
+        Transport::Next => Glyph::Next,
+        Transport::Prev => Glyph::Prev,
+    }
+}
+
+/// The legends beside the controls: at the left, and at the right.
+fn legends(show: &Show) -> (&'static [Item], &'static [Item]) {
+    if !show.active {
+        (&legend::INERT, &[])
+    } else if show.focus == Focus::Seek {
+        (&legend::SEEK, &legend::CLOSE)
+    } else if show.seekable {
+        (&legend::ROW, &legend::CLOSE)
+    } else {
+        (&legend::ROW_NO_SEEK, &legend::CLOSE)
+    }
+}
+
 impl DockArt {
-    /// The shapes are white and tinted when drawn, so one set serves every palette.
-    pub fn build(renderer: &Renderer, now: Instant) -> Self {
-        let up = |image: Rgba| renderer.upload(&image);
+    pub fn build(now: Instant) -> Self {
         Self {
-            panel: up(shapes::rounded(PANEL.w as u32, PANEL.h as u32, 40.0)),
-            small: up(shapes::disc(BUTTON as u32)),
-            big: up(shapes::disc(BIG as u32)),
-            small_ring: up(shapes::ring(BUTTON as u32, 3.0)),
-            big_ring: up(shapes::ring(BIG as u32, 3.0)),
-            knob: up(shapes::disc(28)),
-            prev: up(shapes::icon(Icon::Prev, 38)),
-            next: up(shapes::icon(Icon::Next, 38)),
-            play: up(shapes::icon(Icon::Play, 46)),
-            pause: up(shapes::icon(Icon::Pause, 46)),
-            elapsed: Label::new(),
-            remaining: Label::new(),
-            state: Label::new(),
-            pill: up(shapes::rounded(PILL.w as u32, PILL.h as u32, 34.0)),
-            pill_sand: Label::new(),
-            pill_ink: Label::new(),
             feel: [Feel::new(now); 5],
+            legends: [Legends::new(), Legends::new()],
+            word: Label::new(),
+            batch: Batch::default(),
         }
     }
 
     pub fn draw(&mut self, renderer: &Renderer, fonts: &Fonts, show: &Show) -> Result<(), String> {
-        if show.amount <= 0.0 {
-            return Ok(());
-        }
-        let p = show.palette;
         let now = show.now;
-        // Focus and the press look glide: each control has its own tween, so a fast run of keys
-        // leaves two or three fading at once.
         let order = [
             Focus::Seek,
             Focus::Prev,
@@ -207,309 +110,122 @@ impl DockArt {
             let held = show.pressed == Some(focus);
             feel.set(now, show.focus == focus, held, FOCUS_MS);
         }
-        // The slide and the fade follow the dock's own tween, which is already eased.
-        let alpha = (show.amount * 1.3).min(1.0);
-        let dy = SLIDE * (1.0 - show.amount);
-        let tint = |c, a: f32| tint(c, a * alpha);
-        let at = |r: Rect| Rect { y: r.y + dy, ..r };
-
-        renderer.draw(&self.panel, at(PANEL), tint(p.bg, 0.78));
-
-        // The seek row.
-        let l = layout();
-        let seekable = show.active && show.position_ms.is_some() && show.duration_ms.is_some();
-        if let (Some(position), Some(duration)) = (
-            show.position_ms.filter(|_| show.active),
-            show.duration_ms.filter(|_| show.active),
-        ) {
-            let shown = show.seek_ms.unwrap_or(position).min(duration);
-            let ratio = (shown as f64 / duration as f64).clamp(0.0, 1.0) as f32;
-            let seek_focus = self.feel[Focus::Seek as usize].focused(now);
-            let grow = 3.0 * seek_focus;
-            let track = Rect {
-                y: l.track.y - grow + dy,
-                h: l.track.h + 2.0 * grow,
-                ..l.track
-            };
-            renderer.fill(track, tint(p.text, 0.18));
-            renderer.fill(
-                Rect {
-                    w: track.w * ratio,
-                    ..track
-                },
-                tint(p.acc, 1.0),
-            );
-            let knob_alpha = if show.seek_ms.is_some() {
-                1.0
-            } else {
-                seek_focus
-            };
-            if knob_alpha > 0.0 {
-                let knob = Rect {
-                    x: track.x + track.w * ratio - 14.0,
-                    y: track.y + track.h / 2.0 - 14.0,
-                    w: 28.0,
-                    h: 28.0,
-                };
-                let color = if show.seek_ms.is_some() { p.acc } else { p.lt };
-                renderer.draw(&self.knob, knob, tint(color, knob_alpha));
-            }
-            self.elapsed
-                .set(renderer, fonts, 26, &clock(shown), p.text)?;
-            self.remaining.set(
-                renderer,
-                fonts,
-                26,
-                &format!("\u{2212}{}", clock(duration - shown)),
-                p.text,
-            )?;
-            if let Some(texture) = &self.elapsed.texture {
-                let rect = Rect {
-                    x: PANEL.x + 48.0,
-                    y: SEEK_Y - texture.height as f32 / 2.0 + dy,
-                    w: texture.width as f32,
-                    h: texture.height as f32,
-                };
-                renderer.draw(texture, rect, tint(self.elapsed.color(), 0.85));
-            }
-            if let Some(texture) = &self.remaining.texture {
-                let rect = Rect {
-                    x: PANEL.x + PANEL.w - 48.0 - texture.width as f32,
-                    y: SEEK_Y - texture.height as f32 / 2.0 + dy,
-                    w: texture.width as f32,
-                    h: texture.height as f32,
-                };
-                renderer.draw(texture, rect, tint(self.remaining.color(), 0.85));
-            }
+        if show.amount > 0.0 {
+            self.row(renderer, fonts, show)?;
         }
-
-        if !show.active {
-            // Nothing to seek: the bar rests empty and dim, like the inert buttons.
-            renderer.fill(
-                Rect {
-                    y: l.track.y + dy,
-                    ..l.track
-                },
-                tint(p.text, 0.18 * INERT),
-            );
-        }
-
-        // The buttons: a ring, filled light when focused, with the icon inside.
-        let buttons = [
-            (Focus::Prev, l.prev, &self.prev, false),
-            (
-                Focus::Play,
-                l.play,
-                if show.playing {
-                    &self.pause
-                } else {
-                    &self.play
-                },
-                true,
-            ),
-            (Focus::Next, l.next, &self.next, false),
-        ];
-        for (control, rect, icon, big) in buttons {
-            let focused = self.feel[control as usize].focused(now);
-            let held = self.feel[control as usize].held(now);
-            let rect = at(rect);
-            // A sent command waits for the daemon: a ring spreads from the control and fades.
-            if let Some((_, since)) = show
-                .pending
-                .filter(|(focus, _)| *focus == control && show.active)
-            {
-                let phase = (now.saturating_duration_since(since).as_millis() % PULSE_MS) as f32
-                    / PULSE_MS as f32;
-                let ring = if big {
-                    &self.big_ring
-                } else {
-                    &self.small_ring
-                };
-                let grow = 1.0 + 0.3 * phase;
-                let spread = rect.scaled(grow);
-                renderer.draw(ring, spread, tint(p.text, 0.6 * (1.0 - phase)));
-            }
-            let live = if show.active { 1.0 } else { INERT };
-            let (disc, ring) = if big {
-                (&self.big, &self.big_ring)
-            } else {
-                (&self.small, &self.small_ring)
-            };
-            // Unfocused: a ring, and for Play a faint fill. Focused: the light disc. They cross-fade.
-            if focused < 1.0 {
-                let rest = 1.0 - focused;
-                if big {
-                    renderer.draw(disc, rect, tint(p.text, 0.1 * rest * live));
-                }
-                renderer.draw(ring, rect, tint(p.text, 0.4 * rest * live));
-            }
-            if focused > 0.0 {
-                let scale = button_scale(focused, held, 0.08);
-                let grown = rect.scaled(scale);
-                renderer.draw(disc, grown, tint(p.lt, focused * live));
-            }
-            let side = icon.width as f32;
-            let at_icon = Rect {
-                x: rect.x + (rect.w - side) / 2.0,
-                y: rect.y + (rect.h - side) / 2.0,
-                w: side,
-                h: side,
-            };
-            renderer.draw(icon, at_icon, tint(mix(p.lt, p.onlt, focused), 1.0 * live));
-        }
-
-        // The Settings pill: a sliders icon and the word, light when focused.
-        {
-            let focused = self.feel[Focus::Settings as usize].focused(now);
-            let held = self.feel[Focus::Settings as usize].held(now);
-            let scale = button_scale(focused, held, 0.06);
-            let rect = at(PILL);
-            let grown = rect.scaled(scale);
-            renderer.draw(&self.pill, grown, tint(p.text, 0.08 * (1.0 - focused)));
-            renderer.draw(&self.pill, grown, tint(p.lt, focused));
-            let sand = mix(p.text, p.bg, 0.35);
-            self.pill_sand.set(renderer, fonts, 30, "Settings", sand)?;
-            self.pill_ink.set(renderer, fonts, 30, "Settings", p.onlt)?;
-            let centre = grown.y + grown.h / 2.0;
-            // Three 3 px strokes with a 10 px knob each, drawn as quads inside a 34 px box.
-            let (ix, iy) = (grown.x + 26.0 * scale, centre - 17.0 * scale);
-            let (icon_sand, icon_ink) = (tint(sand, 1.0 - focused), tint(p.onlt, focused));
-            for (row, knob) in [(0.0_f32, 0.3_f32), (1.0, 0.7), (2.0, 0.45)] {
-                let y = iy + (4.0 + row * 13.0) * scale;
-                for color in [icon_sand, icon_ink] {
-                    renderer.fill(
-                        Rect {
-                            x: ix,
-                            y,
-                            w: 34.0 * scale,
-                            h: 3.0 * scale,
-                        },
-                        color,
-                    );
-                    renderer.fill(
-                        Rect {
-                            x: ix + (34.0 - 10.0) * knob * scale,
-                            y: y - 3.5 * scale,
-                            w: 10.0 * scale,
-                            h: 10.0 * scale,
-                        },
-                        color,
-                    );
-                }
-            }
-            for (label, color_alpha) in
-                [(&self.pill_sand, 1.0 - focused), (&self.pill_ink, focused)]
-            {
-                if let Some(texture) = &label.texture {
-                    let w = texture.width as f32 * scale;
-                    let h = texture.height as f32 * scale;
-                    let x = grown.x + (26.0 + 34.0 + 14.0) * scale;
-                    renderer.draw(
-                        texture,
-                        Rect {
-                            x,
-                            y: centre - h / 2.0,
-                            w,
-                            h,
-                        },
-                        tint(label.color(), color_alpha),
-                    );
-                }
-            }
-        }
-
-        // The state line.
-        let line = if show.seek_ms.is_some() && seekable {
-            "Seeking"
-        } else if show.playing {
-            "Playing"
-        } else {
-            "Paused"
-        };
-        self.state.set(renderer, fonts, 30, line, p.text)?;
-        if let Some(texture) = self.state.texture.as_ref().filter(|_| show.active) {
-            let rect = Rect {
-                x: PANEL.x + 48.0,
-                y: ROW_Y - texture.height as f32 / 2.0 + dy,
-                w: texture.width as f32,
-                h: texture.height as f32,
-            };
-            renderer.draw(texture, rect, tint(self.state.color(), 0.85));
-        }
+        self.disc(renderer, show);
         Ok(())
     }
+
+    fn row(&mut self, renderer: &Renderer, fonts: &Fonts, show: &Show) -> Result<(), String> {
+        let (now, floor) = (show.now, show.floor);
+        let dy = controls::slide(show.amount);
+        let rest = Rest {
+            fill: scale(floor, controls::REST_FILL),
+            outline: mix(floor, CREAM, controls::REST_OUTLINE),
+            width: controls::REST_WIDTH,
+        };
+        self.batch.clear();
+        let discs = [
+            (Focus::Prev, Glyph::Prev),
+            (
+                Focus::Play,
+                if show.playing {
+                    Glyph::Pause
+                } else {
+                    Glyph::Play
+                },
+            ),
+            (Focus::Next, Glyph::Next),
+        ];
+        for (focus, glyph) in discs {
+            let Some(shape) = controls::shape(focus).map(|s| s.offset((0.0, dy))) else {
+                continue;
+            };
+            let (drawn, colour) = if show.active {
+                let feel = &self.feel[focus as usize];
+                let (f, held) = (feel.focused(now), feel.held(now));
+                let drawn = button::draw(&mut self.batch, shape, rest, CREAM, (f, held));
+                (drawn, button::content(f, CREAM))
+            } else {
+                let inert = Rest { width: 0.0, ..rest };
+                let drawn = button::draw(&mut self.batch, shape, inert, CREAM, (0.0, 0.0));
+                (drawn, mix(floor, CREAM, controls::INERT_GLYPH))
+            };
+            let size = drawn.radius * controls::GLYPH;
+            for part in controls::glyph(glyph, drawn.middle(), size) {
+                self.batch.polygon(&part, 0.0, tint(colour, 1.0));
+            }
+        }
+        let feel = &self.feel[Focus::Settings as usize];
+        let (f, held) = (feel.focused(now), feel.held(now));
+        let pill = controls::shape(Focus::Settings).map(|s| s.offset((0.0, dy)));
+        let drawn = pill.map(|pill| button::draw(&mut self.batch, pill, rest, CREAM, (f, held)));
+        renderer.batch(&self.batch);
+        if let Some(drawn) = drawn {
+            word(
+                renderer,
+                fonts,
+                &mut self.word,
+                drawn,
+                button::content(f, CREAM),
+            )?;
+        }
+        let (left, right) = legends(show);
+        let colour = mix(floor, CREAM, controls::LEGEND);
+        let [at_left, at_right] = &mut self.legends;
+        at_left.draw(renderer, fonts, left, (legend::LEFT, false), colour, dy)?;
+        at_right.draw(renderer, fonts, right, (legend::CLOSE_X, false), colour, dy)
+    }
+
+    /// The disc on the cover, scaling in and out over its time.
+    fn disc(&mut self, renderer: &Renderer, show: &Show) {
+        let Some((transport, since)) = show.sent.filter(|_| show.active) else {
+            return;
+        };
+        let age = show.now.saturating_duration_since(since).as_secs_f32() * 1000.0;
+        let k = controls::shown(age, controls::DISC_MS);
+        if k <= 0.0 {
+            return;
+        }
+        let centre = controls::disc_centre(show.layout);
+        self.batch.clear();
+        self.batch
+            .disc(centre, controls::DISC_R * k, 0.0, tint(CREAM, 1.0));
+        for part in controls::glyph(glyph_of(transport), centre, controls::DISC_GLYPH * k) {
+            self.batch.polygon(&part, 0.0, tint(INK, 1.0));
+        }
+        renderer.batch(&self.batch);
+    }
+}
+
+/// The word on the Settings pill, centred on it and scaled with it.
+fn word(
+    renderer: &Renderer,
+    fonts: &Fonts,
+    label: &mut Label,
+    drawn: Shape,
+    colour: Rgb,
+) -> Result<(), String> {
+    label.set(renderer, fonts, SETTINGS_SIZE, SETTINGS, CREAM)?;
+    if let Some(t) = &label.texture {
+        let k = drawn.radius / (controls::PILL.2 / 2.0);
+        let (w, h) = (t.width as f32 * k, t.height as f32 * k);
+        let (x, y) = drawn.middle();
+        let at = Rect {
+            x: (x - w / 2.0).round(),
+            y: (y - h / 2.0).round(),
+            w,
+            h,
+        };
+        renderer.draw(t, at, tint(colour, 1.0));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn inside(outer: Rect, inner: Rect) -> bool {
-        inner.x >= outer.x
-            && inner.y >= outer.y
-            && inner.x + inner.w <= outer.x + outer.w
-            && inner.y + inner.h <= outer.y + outer.h
-    }
-
-    #[test]
-    fn everything_sits_inside_the_panel_and_the_buttons_do_not_touch() {
-        let l = layout();
-        for part in [l.track, l.prev, l.play, l.next] {
-            assert!(inside(PANEL, part));
-        }
-        assert!(l.prev.x + l.prev.w < l.play.x);
-        assert!(l.play.x + l.play.w < l.next.x);
-        assert!(
-            l.track.y + l.track.h < l.prev.y,
-            "seek row above the buttons"
-        );
-    }
-
-    fn centre(r: Rect) -> (f32, f32) {
-        (r.x + r.w / 2.0, r.y + r.h / 2.0)
-    }
-
-    #[test]
-    fn a_point_maps_to_the_control_under_it() {
-        let l = layout();
-        for (rect, focus) in [
-            (l.prev, Focus::Prev),
-            (l.play, Focus::Play),
-            (l.next, Focus::Next),
-        ] {
-            let (x, y) = centre(rect);
-            assert_eq!(hit(x, y).map(|h| h.focus), Some(focus));
-        }
-        let (_, y) = centre(l.track);
-        let mid = hit(l.track.x + l.track.w / 2.0, y).expect("the bar");
-        assert_eq!(mid.focus, Focus::Seek);
-        assert!((mid.ratio - 0.5).abs() < 0.001);
-        assert_eq!(
-            hit(l.track.x - 1.0, y).map(|h| h.focus),
-            None,
-            "outside the bar"
-        );
-        assert_eq!(
-            hit(l.track.x + l.track.w - 0.1, y + 15.0).map(|h| h.ratio.round()),
-            Some(1.0)
-        );
-    }
-
-    #[test]
-    fn the_gaps_the_panel_and_what_is_above_it_hit_nothing() {
-        let l = layout();
-        assert!(hit(l.prev.x + l.prev.w + 3.0, centre(l.prev).1).is_none());
-        assert!(hit(PANEL.x + 5.0, PANEL.y + PANEL.h - 5.0).is_none());
-        assert!(hit(900.0, PANEL.y - 30.0).is_none());
-        assert!(hit(-5.0, -5.0).is_none());
-    }
-
-    #[test]
-    fn the_buttons_are_centred_in_the_panel() {
-        let l = layout();
-        let middle = (l.prev.x + l.next.x + l.next.w) / 2.0;
-        assert!((middle - (PANEL.x + PANEL.w / 2.0)).abs() < 0.01);
-    }
 
     #[test]
     fn the_clock_reads_minutes_and_seconds_and_hours_when_needed() {

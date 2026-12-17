@@ -69,9 +69,9 @@ const DAEMON: &str = "127.0.0.1:3927";
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a hidden window looks for events: nothing is drawn meanwhile.
 const HIDDEN_POLL: Duration = Duration::from_millis(100);
-/// The dock's slide in, and out at 0.7 times that (the motion guide).
-const DOCK_IN_MS: f32 = 450.0;
-const DOCK_OUT_MS: f32 = 315.0;
+/// The controls' slide in and out (S 8.3).
+const DOCK_IN_MS: f32 = plane::controls::IN_MS;
+const DOCK_OUT_MS: f32 = plane::controls::OUT_MS;
 /// The Settings panel's rise, and its leaving at 0.7 times that.
 const SETTINGS_IN_MS: f32 = 500.0;
 const SETTINGS_OUT_MS: f32 = 350.0;
@@ -457,7 +457,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                             &mut settings,
                             &mut dock,
                             &playing,
-                            plane.asleep(),
                             started,
                             &mut luna,
                         );

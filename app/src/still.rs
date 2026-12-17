@@ -17,15 +17,17 @@
 //!   their edges.
 //! - `TAKT_SHOT_CIRCLE=<share>`: shapes, text and a picture in two colours cut by the track change's
 //!   circle (`sheet_draw::circle`), its radius that share of the full one, instead of the screen.
-//! - `TAKT_DOCK=play|prev|next|settings|seek`: the dock with the focus there.
+//! - `TAKT_DOCK=play|prev|next|settings|seek|seek+<n>`: the controls with the focus there; `seek+<n>`
+//!   steps the seek forward n times (10 s each).
 //! - `TAKT_POINTER=<x>,<y>`: the pointer there, as a hover would (with a track only).
 //! - `TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done|dim`: the Settings panel
 //!   with the focus on that row; `reveal` shows a PIN, `name` and `longname` edit the name, `about`
 //!   opens the card and `dim` shows the panel dimmed.
 //! - `TAKT_VOLUME=<0-100>|muted`: the volume chip.
+//! - `TAKT_SENT=play|pause|next|prev`: the disc on the cover after that command.
 //! - `TAKT_SESSION=<dir>`: the screen at a moment of a recorded session (see `session`), without a
-//!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and `TAKT_VOLUME`
-//!   switches have no effect.
+//!   daemon; the other `TAKT_SHOT_*`, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS`, `TAKT_VOLUME`
+//!   and `TAKT_SENT` switches have no effect.
 //! - `TAKT_SESSION_AT=<s>`: that moment, in seconds from the recording's start.
 //! - `TAKT_SESSION_TO=<s>`: a series up to that second (without it): `<name>-0000.png` and on,
 //!   beside `TAKT_SHOT`. Without it there is one picture, at `TAKT_SHOT` itself.
@@ -34,12 +36,17 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::dock::{Do, Dock, Playing};
+use crate::control::Transport;
+use crate::dock::{Dock, Playing};
 use crate::event::Key;
+use crate::plane::controls;
 use crate::plane::stage::Stage;
 use crate::session::Span;
 use crate::settings::{Row, Settings, FOCUS_ORDER};
-use crate::{dock_draw, restart, screen};
+use crate::{restart, screen};
+
+/// How long before the still a `TAKT_SENT` command was sent: its disc stands at its full size.
+const SENT_AGO_MS: u64 = 400;
 
 /// What the `TAKT_*` switches ask for. Read once at the start.
 pub struct Still {
@@ -56,6 +63,7 @@ pub struct Still {
     pointer: Option<(f32, f32)>,
     settings: Option<String>,
     volume: Option<String>,
+    sent: Option<String>,
     /// `TAKT_SESSION`, `_AT`, `_TO` and `_FPS` as given.
     session: [Option<String>; 4],
 }
@@ -98,6 +106,7 @@ impl Still {
                 }),
             settings: get("TAKT_SETTINGS"),
             volume: get("TAKT_VOLUME"),
+            sent: get("TAKT_SENT"),
             session: ["", "_AT", "_TO", "_FPS"].map(|part| get(&format!("TAKT_SESSION{part}"))),
         })
     }
@@ -213,13 +222,24 @@ impl Still {
         plane: &mut Stage,
     ) -> (f32, f32) {
         let mut dock_amount = 0.0;
+        // TAKT_SENT=<command> shows its disc on the cover, at its full size.
+        let sent = match self.sent.as_deref() {
+            Some("play") => Some(Transport::Play),
+            Some("pause") => Some(Transport::Pause),
+            Some("next") => Some(Transport::Next),
+            Some("prev") => Some(Transport::Prev),
+            _ => None,
+        };
+        if let Some(transport) = sent.filter(|_| playing.active) {
+            dock.sent(transport, at - Duration::from_millis(SENT_AGO_MS));
+        }
         if let Some(focus) = &self.dock {
             show_dock_for_shot(dock, focus, playing, at);
             dock_amount = 1.0;
         }
         // TAKT_POINTER=x,y puts the pointer there, as a hover would.
         if let Some((x, y)) = self.pointer.filter(|_| playing.active) {
-            dock.pointer_moved(dock_draw::hit(x, y), playing, at);
+            dock.pointer_moved(controls::hit(x, y, plane.layout()), playing, at);
             dock_amount = 1.0;
         }
         // TAKT_SHOT_QUIET_S=n shows the screen n seconds without input.
@@ -279,15 +299,28 @@ fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Inst
     dock.close();
     dock.key(Key::Down, playing, now);
     match focus {
-        "prev" => dock.key(Key::Left, playing, now),
-        "next" => dock.key(Key::Right, playing, now),
+        "prev" => {
+            dock.key(Key::Left, playing, now);
+        }
+        "next" => {
+            dock.key(Key::Right, playing, now);
+        }
         "settings" => {
             dock.key(Key::Right, playing, now);
-            dock.key(Key::Right, playing, now)
+            dock.key(Key::Right, playing, now);
         }
-        "seek" => dock.key(Key::Up, playing, now),
-        _ => Do::Nothing,
-    };
+        seek if seek.starts_with("seek") => {
+            dock.key(Key::Up, playing, now);
+            let steps = seek
+                .strip_prefix("seek+")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            for _ in 0..steps {
+                dock.key(Key::Right, playing, now);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -445,6 +478,36 @@ mod tests {
             posed(&[("TAKT_DOCK", "play"), ("TAKT_SETTINGS", "pin")], &track());
         assert_eq!(amounts, (0.0, 1.0));
         assert!(!dock.visible());
+    }
+
+    #[test]
+    fn a_sent_still_shows_its_command_and_raises_nothing() {
+        let Posed { dock, at, .. } = posed(&[("TAKT_SENT", "next")], &track());
+        let (transport, since) = dock.last_sent().expect("sent");
+        assert_eq!(transport, Transport::Next);
+        let age = at.saturating_duration_since(since).as_secs_f32() * 1000.0;
+        assert_eq!(
+            crate::plane::controls::shown(age, crate::plane::controls::DISC_MS),
+            1.0
+        );
+        assert!(!dock.visible());
+        for (name, sent) in [
+            ("play", Transport::Play),
+            ("pause", Transport::Pause),
+            ("prev", Transport::Prev),
+        ] {
+            let Posed { dock, .. } = posed(&[("TAKT_SENT", name)], &track());
+            assert_eq!(dock.last_sent().map(|(t, _)| t), Some(sent), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_seek_still_steps_as_far_as_it_names() {
+        let Posed { dock, .. } = posed(&[("TAKT_DOCK", "seek+3")], &track());
+        assert_eq!(dock.focus(), Focus::Seek);
+        assert_eq!(dock.seek_target(), Some(40_000));
+        let Posed { dock, .. } = posed(&[("TAKT_DOCK", "seek")], &track());
+        assert_eq!(dock.seek_target(), None);
     }
 
     #[test]

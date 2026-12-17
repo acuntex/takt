@@ -1,16 +1,17 @@
 //! The TV volume chip: when it shows. Pure; the drawing is `volume_draw`.
 //!
-//! The chip appears for 1.5 s after each volume or mute change the daemon reports, with a 250 ms
-//! fade in and out. The first report after the app starts or the link comes back only records the
-//! level: nothing changed, so nothing shows. The app never changes the volume.
+//! The chip appears for 1.5 s after each volume or mute change the daemon reports; it comes in
+//! over 250 ms and leaves over 200 ms (S 8.3). The first report after the app starts or the link
+//! comes back only records the level: nothing changed, so nothing shows. The app never changes the
+//! volume.
 
 use std::time::{Duration, Instant};
 
 use crate::anim::{Curve, Tween};
 
 const HOLD: Duration = Duration::from_millis(1500);
-const IN_MS: f32 = 250.0;
-const OUT_MS: f32 = 250.0;
+const IN_MS: f32 = crate::plane::controls::IN_MS;
+const OUT_MS: f32 = crate::plane::controls::OUT_MS;
 
 pub struct Chip {
     /// The last level and mute state seen; `None` before the first report or after a lost link.
@@ -18,7 +19,7 @@ pub struct Chip {
     /// The status count when the link was lost: a report still carrying it is the old one the screen
     /// held while offline, not news.
     stale_seq: Option<u64>,
-    /// How long the chip stays: until this, then it fades out.
+    /// How long the chip stays: until this, then it leaves.
     hold_until: Option<Instant>,
     fade: Tween,
 }
@@ -68,11 +69,11 @@ impl Chip {
         }
     }
 
-    /// Time passing: after the hold the chip starts to fade out.
+    /// Time passing: after the hold the chip starts to leave.
     pub fn update(&mut self, now: Instant) {
         if self.hold_until.is_some_and(|until| now >= until) {
             self.hold_until = None;
-            self.fade.set(now, 0.0, OUT_MS, Curve::InOut);
+            self.fade.set(now, 0.0, OUT_MS, Curve::CoverOut);
         }
     }
 
@@ -106,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_fades_in_over_250_ms_holds_1500_ms_and_fades_out_over_250_ms() {
+    fn a_change_comes_in_over_250_ms_holds_1500_ms_and_leaves_over_200_ms() {
         let t0 = Instant::now();
         let mut chip = Chip::new(t0);
         chip.observe((Some(30), false), true, 1, t0);
@@ -124,9 +125,10 @@ mod tests {
             "no fade has begun before the hold is over"
         );
         chip.update(at(t0, 2500));
-        let fading = chip.amount(at(t0, 2625));
-        assert!(fading > 0.0 && fading < 1.0, "{fading}");
-        assert_eq!(chip.amount(at(t0, 2800)), 0.0);
+        let fading = chip.amount(at(t0, 2600));
+        assert!(fading > 0.5 && fading < 1.0, "accelerating: {fading}");
+        assert!(chip.amount(at(t0, 2699)) > 0.0);
+        assert_eq!(chip.amount(at(t0, 2700)), 0.0);
     }
 
     #[test]

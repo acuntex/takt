@@ -13,6 +13,7 @@ exclude_globs = [
   "src/draw.rs",          # the GL renderer
   "src/*_draw.rs",        # the dock, Settings and volume chip drawings
   "src/plane/empty_draw.rs", # the empty screens' drawing
+  "src/plane/legend_draw.rs", # the key hints' drawing
 ]
 
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
@@ -108,13 +109,14 @@ exclude_re = [
   # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
   # the hand would fly for ever (the run reports a timeout), so no test can pin it.
   '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
-  # The stage's drawing (`Stage::draw`, `draw_splash`, `draw_track`, `draw_cover`, `write_texts`,
-  # `draw_texts`, `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
-  # window and a context; what it draws is decided by tested functions (`Change`, `Stage::wants` and
-  # `accepts`, `Stage::change`, `moves`, `title` and `circle`, `lay_sky`,
-  # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
+  # The stage's drawing (`Stage::draw`, `draw_splash`, `draw_track`, `draw_cover`, `draw_seek`,
+  # `write_texts`, `draw_texts`, `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through
+  # the GL renderer, which needs a window and a context; what it draws is decided by tested functions
+  # (`Change`, `Stage::wants` and `accepts`, `Stage::change`, `moves`, `title` and `circle`,
+  # `lay_sky`, `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`,
+  # `Dim::step`, and for the seek `controls::stretch`, `handle` and `label`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_splash|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_splash|Stage::draw_track|Stage::draw_cover|Stage::draw_seek|write_texts|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.
@@ -161,6 +163,21 @@ exclude_re = [
   # `run < HOME_MS` against `<=` in the edge's way home in `Line::apply`: at exactly 500 ms nothing is
   # left of the way, so the edge stands at its place either way.
   '^src/progress\.rs:\d+:20: replace < with <= in Line::apply',
+  # `Batch::ring`: with `||` in its guard, a ring of no radius or no width goes on to capsules of
+  # radius 0 or less, which `capsule` leaves out. At a length of exactly 0 `atan2(0, 0)` is the
+  # axis 0 as well. `/ RING_STEP` against `*` gives more and shorter chords of the same ring, and
+  # `axis - turn` walks the same half circles the other way round.
+  '^src/batch\.rs:\d+:\d+: replace && with \|\| in Batch::ring',
+  '^src/batch\.rs:\d+:\d+: replace > with >= in Batch::ring',
+  '^src/batch\.rs:\d+:35: replace / with \* in Batch::ring',
+  '^src/batch\.rs:\d+:30: replace \+ with - in Batch::ring',
+  # `focused > 0.0` and `rest.width > 0.0` against `>=` in `button::draw`: at 0 the ring would be 0 px
+  # wide, which draws nothing.
+  '^src/button\.rs:\d+:\d+: replace > with >= in draw$',
+  # The seek label meets the T when `left < t1 && left + w > t0`; `<=` and `>=` differ only for a pill
+  # whose edge lies exactly on the T's edge, at one f32 that no handle's place lands on.
+  '^src/plane/controls\.rs:\d+:\d+: replace < with <= in label$',
+  '^src/plane/controls\.rs:\d+:\d+: replace > with >= in label$',
   # A mist disc is drawn while `height > LOW`; `>=` differs only on a height of exactly -2 px.
   '^src/plane/mist\.rs:\d+:25: replace > with >= in Mist::discs',
 ]
