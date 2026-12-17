@@ -207,7 +207,10 @@ async function render(dir, fps, out) {
   // An encoder that gives up says why itself.
   ffmpeg.stdin.on("error", () => app.kill());
   app.stdout.pipe(ffmpeg.stdin);
+  ffmpeg.done.then((code) => code !== 0 && app.kill());
   const ended = await Promise.all([app.done, ffmpeg.done]);
+  // Half a video is no video, and would stand in the next run's way.
+  if (ended.some((code) => code !== 0)) fs.rmSync(out, { force: true });
   assert.deepStrictEqual(ended, [0, 0], `render failed (app, ffmpeg: ${ended}; see render.log)`);
 }
 
@@ -217,6 +220,7 @@ async function main() {
     if (!process.env[name]) throw new Error(`${name} is required (see scripts/ma/ma.mjs)`);
   const folder = path.join(os.homedir(), "Videos", "takt");
   if (asked.out && fs.existsSync(asked.out)) throw new Error(`${asked.out} exists already`);
+  if (spawnSync("ffmpeg", ["-version"]).status !== 0) throw new Error("ffmpeg is required");
   await portFree(3927);
   build("daemon");
   build("app");
@@ -254,14 +258,11 @@ async function main() {
       await take(ma, playerId, asked.uri, dir);
       if (!beats()) console.log("still no beats: the video shows the screen without them");
     }
-    const playing = readJsonl(path.join(dir, "events.jsonl")).find(
-      (e) => e.name === "status" && e.data.state === "playing"
-    );
-    const data = playing ? playing.data : {};
-    const out = path.resolve(
-      asked.out || path.join(folder, song.fileName(data.artist, data.title))
-    );
-    if (fs.existsSync(out)) throw new Error(`${out} exists already`);
+    const track = song.playingTrack(readJsonl(path.join(dir, "events.jsonl"))) || {};
+    // A given file was checked before anything started.
+    const named = () =>
+      song.freeName(path.join(folder, song.fileName(track.artist, track.title)), fs.existsSync);
+    const out = path.resolve(asked.out || named());
     fs.mkdirSync(path.dirname(out), { recursive: true });
     daemon.kill();
     console.log("rendering");

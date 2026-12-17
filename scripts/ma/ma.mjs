@@ -112,7 +112,8 @@ async function main() {
     setTimeout(() => process.exit(0), 50);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+// Node resolves links in a module's URL, not in argv.
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
     main().catch((error) => {
         console.error(error.message || error);
         process.exitCode = 1;

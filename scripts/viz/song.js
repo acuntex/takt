@@ -78,21 +78,35 @@ function soundtrack(pcm, chunks, fromMs, toMs, offsetMs) {
   return out;
 }
 
-// From when the music is both reported and heard up to the end of its sound, or to the next title.
+const playingStatus = (e) => e.name === "status" && e.data.state === "playing";
+
+// What the first title played is, from the first status that names it.
+function playingTrack(events) {
+  const named = events.find((e) => playingStatus(e) && e.data.title);
+  return named ? named.data : null;
+}
+
+// From the first sound of the recording to its last, or to the next title.
 function videoWindow(events, chunks, offsetMs) {
-  const playing = events.find((e) => e.name === "status" && e.data.state === "playing");
-  if (!playing) throw new Error("the recording never reports playing");
+  if (!events.some(playingStatus)) throw new Error("the recording never reports playing");
   const taken = runs(chunks);
   if (!taken.length) throw new Error("the recording holds no audio");
   const heard = (run, byte) => run.zero + byte / BYTES_PER_MS + offsetMs;
-  const next = events.find(
-    (e) => e.name === "status" && e.t > playing.t && e.data.title !== playing.data.title
-  );
+  const title = playingTrack(events)?.title;
+  const next = events.find((e) => playingStatus(e) && e.data.title && e.data.title !== title);
   const end = heard(taken[taken.length - 1], taken[taken.length - 1].to);
   return {
-    fromMs: Math.max(playing.t, heard(taken[0], taken[0].from)),
+    fromMs: Math.max(events[0].t, heard(taken[0], taken[0].from)),
     toMs: next ? Math.min(end, next.t) : end,
   };
+}
+
+// `file`, or with a number after its name when `taken` says it is there.
+function freeName(file, taken) {
+  const { dir, name, ext } = path.parse(file);
+  let free = file;
+  for (let n = 2; taken(free); n++) free = path.join(dir, `${name} (${n})${ext}`);
+  return free;
 }
 
 function hasBeats(events) {
@@ -119,8 +133,10 @@ module.exports = {
   USAGE,
   busyPlayer,
   fileName,
+  freeName,
   hasBeats,
   parseArgs,
+  playingTrack,
   soundtrack,
   videoCodec,
   videoWindow,

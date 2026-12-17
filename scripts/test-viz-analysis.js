@@ -12,7 +12,8 @@ const sleep = require("timers/promises").setTimeout;
 const { analyze, maxOf } = require("./viz/analyze.js");
 const { informationGain } = require("./viz/pulse.js");
 const song = require("./viz/song.js");
-const { busyPlayer, fileName, hasBeats, parseArgs, soundtrack, videoCodec, videoWindow } = song;
+const { busyPlayer, fileName, freeName, hasBeats, parseArgs, playingTrack } = song;
+const { soundtrack, videoCodec, videoWindow } = song;
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -179,9 +180,10 @@ for (let ms = 5060; ms < 6040; ms++) assert.strictEqual(at(track, 4000, ms), 100
 assert.strictEqual(at(soundtrack(audio, chunked, 8500, 9000, 0), 8500, 8500), 2000);
 
 const status = (t, state) => ({ t, name: "status", data: { state } });
-// The video starts when the music is both reported and heard, and ends with the sound.
-const early = videoWindow([status(4000, "idle"), status(4500, "playing")], chunked, 0);
+// The video starts with the sound (the status is only sampled once a second) and ends with it.
+const early = videoWindow([status(4000, "idle"), status(5600, "playing")], chunked, 0);
 assert.ok(Math.abs(early.fromMs - 5000) <= 5 && Math.abs(early.toMs - 9000) <= 5);
+// Never before the recording's first line.
 assert.strictEqual(videoWindow([status(5600, "playing")], chunked, 0).fromMs, 5600);
 assert.throws(() => videoWindow([status(1, "idle")], chunked, 0), /playing/);
 assert.throws(() => videoWindow([status(1, "playing")], [], 0), /audio/);
@@ -189,6 +191,23 @@ assert.throws(() => videoWindow([status(1, "playing")], [], 0), /audio/);
 // The next title ends the video, whatever the player still takes of it.
 const titled = (t, title) => ({ t, name: "status", data: { state: "playing", title } });
 assert.strictEqual(videoWindow([titled(4500, "a"), titled(8500, "b")], chunked, 0).toMs, 8500);
+
+// A status without a title yet is no other title.
+const untitled = [titled(3900, null), titled(4900, "a"), titled(5500, "a")];
+assert.ok(Math.abs(videoWindow(untitled, chunked, 0).toMs - 9000) <= 5);
+assert.strictEqual(playingTrack(untitled).title, "a");
+assert.strictEqual(playingTrack([status(1, "idle")]), null);
+
+// A video that is already there keeps its name.
+assert.strictEqual(
+  freeName("/srv/a.mp4", () => false),
+  "/srv/a.mp4"
+);
+const there = new Set(["/srv/a.mp4", "/srv/a (2).mp4"]);
+assert.strictEqual(
+  freeName("/srv/a.mp4", (f) => there.has(f)),
+  "/srv/a (3).mp4"
+);
 
 const viz = (data) => ({ t: 1, name: "viz", data });
 assert.strictEqual(hasBeats([viz({ stream: { beat: false }, beats: [] })]), false);
