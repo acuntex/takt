@@ -60,6 +60,8 @@ pub(super) struct Frame<'a> {
     pub figure: &'a Figure,
     /// How far the key hints are in (they give way to the controls and Settings).
     pub hints: f32,
+    /// The share of the resting dots' radii.
+    pub grow: f32,
 }
 
 impl EmptyScreen {
@@ -86,7 +88,7 @@ impl EmptyScreen {
             self.batch.rect(SCREEN, 0.0, scenes.ink(|s| s.sky));
             let ring = words.ring.then(|| empty::ring(frame.seconds));
             self.sky
-                .draw_ring(&mut self.batch, layout, ring, f32::INFINITY);
+                .draw_ring(&mut self.batch, layout, ring, f32::INFINITY, frame.grow);
             frame
                 .figure
                 .cut_out(&mut self.batch, layout.figure(), scenes);
@@ -121,6 +123,12 @@ impl EmptyScreen {
         Ok(())
     }
 
+    /// The resting dots at the share `grow` of their radii, without their ring: on a track's stage
+    /// as they shrink away.
+    pub fn rest(&self, batch: &mut Batch, layout: Layout, grow: f32) {
+        self.sky.draw_ring(batch, layout, None, f32::INFINITY, grow);
+    }
+
     /// The splash: the dark, the resting dots as far as its front, the neon line, the floor as far
     /// as it has dropped in, and the figure. Colours by the circle the renderer holds.
     pub fn draw_splash(&mut self, renderer: &Renderer, frame: &SplashFrame) {
@@ -130,7 +138,8 @@ impl EmptyScreen {
             self.batch.clear();
             self.batch.rect(SCREEN, 0.0, scenes.ink(|s| s.sky));
             let front = frame.splash.front();
-            self.sky.draw_ring(&mut self.batch, layout, None, front);
+            self.sky
+                .draw_ring(&mut self.batch, layout, None, front, 1.0);
             frame
                 .figure
                 .cut_out(&mut self.batch, layout.figure(), scenes);

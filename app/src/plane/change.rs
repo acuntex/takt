@@ -345,6 +345,8 @@ impl Change {
             if self.texts == Texts::Shown {
                 self.texts = Texts::Leaving(0.0);
             }
+            // The stage lets its dots go with the empty screen: whatever rises brings them anew.
+            self.dots_of = None;
         }
         let empty = without_track();
         if self.gate.colour && self.coming.is_none() && self.scene != empty {
@@ -1283,6 +1285,18 @@ mod tests {
         let title = title.expect("the title rises");
         assert!((title - TITLE_LATER).abs() <= 2.0 * FRAME_S, "{title}");
         assert!(change.settled());
+    }
+
+    #[test]
+    fn the_same_cover_after_an_empty_stage_brings_its_dots_again() {
+        let mut change = standing_after_a_splash();
+        to_empty(&mut change, 2.0);
+        let made = Some((1, Some(Art::Image(1))));
+        let mut dots = false;
+        for _ in 0..100 {
+            dots |= change.step(FRAME_S, &target(GREEN), made).dots;
+        }
+        assert!(dots && change.settled());
     }
 
     #[test]

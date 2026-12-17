@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use super::change::{Art, Change, Gate, Target, TEXTS_LEAVE};
+use super::change::{Art, Change, Gate, Target, DOTS, TEXTS_LEAVE};
 use super::colours::{self, without_track, Scene, Scenes};
 use super::controls::{self, Seek};
 use super::cover::{Groove, Moves};
@@ -15,7 +15,7 @@ use super::empty;
 use super::empty_draw::{self, EmptyScreen, SplashFrame};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
-use super::hand::Landing;
+use super::hand::{smooth, Landing};
 use super::knowledge::Knowledge;
 use super::layout::{away, Layout, CENTRE, PLANE};
 use super::legend::{self, Seen, Visit};
@@ -374,6 +374,9 @@ pub struct Stage {
     showing: Option<Empty>,
     /// How long a track has waited for the empty screen's words to leave, in seconds.
     away: f32,
+    /// How far the resting dots have grown, before the easing: on the empty screen they grow, on
+    /// a track's stage they shrink.
+    rest: f32,
     /// What the worker was last asked for, until its plan is taken.
     wanted: Option<Subject>,
     /// The view's mode, but a pause waits for the end of a track change.
@@ -431,6 +434,7 @@ impl Stage {
             idle: None,
             showing: None,
             away: 0.0,
+            rest: 0.0,
             wanted: None,
             mode: Mode::Paused,
             figure: Figure::new(),
@@ -643,6 +647,9 @@ impl Stage {
         self.layout = self.splash.map_or(drift, |splash| splash.layout(drift));
         self.change.hold(gate);
         self.change(dt, view);
+        let up = self.showing.is_some() && idle(view).is_some();
+        let by = if up { dt } else { -dt } / DOTS;
+        self.rest = (self.rest + by).clamp(0.0, 1.0);
         // Told of every frame, so that a screen that comes back shows its hints again; the
         // splash shows none, and its screen's six seconds begin after it. The screen is the one
         // the stage shows: on the way to an empty screen there are none.
@@ -655,7 +662,7 @@ impl Stage {
         self.hints = self.visit.shows(seen, self.seconds);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
         // Nothing plays on an empty screen, whatever is left of the music's facts.
-        let facts = facts.filter(|_| idle(view).is_none());
+        let facts = facts.filter(|_| idle(view).is_none() && self.showing.is_none());
         let gain = view.beat_reaction.gain();
         let figure_pose = figure_pose(self.splash, idle(view).is_some(), self.mode);
         let quiet = Facts::quiet();
@@ -797,6 +804,7 @@ impl Stage {
                 words: idle_words(&self.idle, kind, self.aside),
                 figure: &self.figure,
                 hints,
+                grow: smooth(self.rest),
             };
             let (old, new) = self.change.scenes();
             let (old, new) = (*old, *new);
@@ -881,6 +889,9 @@ impl Stage {
         }
         if renderer.layer(Layer::Sky) {
             self.lay_sky(scenes);
+            if self.rest > 0.0 {
+                self.empty.rest(&mut self.sky, layout, smooth(self.rest));
+            }
             renderer.batch(&self.sky);
             if let Some((words, down)) = self.title() {
                 if let Some((texture, left, top)) = &words.cut_out {
@@ -1942,9 +1953,16 @@ mod tests {
         assert_eq!(stage.hints, 0.0, "no hints on the way down");
         assert!(stage.change.cover().is_some_and(|sunk| sunk > 0.0));
         assert_eq!(stage.mode, Mode::Brand(Empty::Nothing));
-        run(&mut stage, &nothing, now, 80);
+        assert_eq!(
+            stage.rest, 0.0,
+            "the resting dots wait for the empty screen"
+        );
+        let now = run(&mut stage, &nothing, now, 80);
         assert_eq!(stage.showing, Some(Empty::Nothing));
         assert!(stage.shown.front.is_none());
+        assert!(stage.rest > 0.0 && stage.rest < 0.25, "{}", stage.rest);
+        run(&mut stage, &nothing, now, 440);
+        assert_eq!(stage.rest, 1.0, "grown in 450 ms");
     }
 
     #[test]
@@ -1954,16 +1972,20 @@ mod tests {
         assert_eq!(stage.showing, Some(Empty::Nothing));
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
+        assert_eq!(stage.rest, 1.0);
         let now = run(&mut stage, &v, now, 20);
         assert_eq!(stage.showing, Some(Empty::Nothing));
+        assert!(stage.rest < 1.0, "they shrink from the title event");
         let now = run(&mut stage, &v, now, 60);
         assert_eq!(stage.showing, None);
         assert!(
             stage.change.cover().is_some_and(|sunk| sunk > 0.5),
             "it rises"
         );
+        assert!(stage.rest > 0.0, "still shrinking on the track's stage");
         run(&mut stage, &v, now, 1_000);
         assert!(stage.change.settled() && stage.idle.is_none());
+        assert_eq!(stage.rest, 0.0);
     }
 
     #[test]
@@ -1983,6 +2005,7 @@ mod tests {
         for _ in 0..10 {
             now = run(&mut stage, &nothing, now, 20);
             assert_eq!(stage.showing, None);
+            assert_eq!(stage.rest, 0.0);
         }
         for _ in 0..60 {
             now = run(&mut stage, &v, now, 20);
