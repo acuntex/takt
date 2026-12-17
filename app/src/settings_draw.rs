@@ -82,12 +82,14 @@ pub struct Show<'a> {
     pub version: &'a str,
 }
 
-/// The line beside the title: the player, once it is known, and the version.
-fn header(player: &str, version: &str) -> String {
-    match player {
-        "" => format!("Takt {version}"),
-        _ => format!("{player} \u{b7} Takt {version}"),
+/// The line beside the title: the player, once it is known, and the version,
+/// with a long name cut so that the line keeps within `room`.
+fn header(player: &str, version: &str, room: i32, width: &dyn Fn(&str) -> i32) -> String {
+    if player.is_empty() {
+        return format!("Takt {version}");
     }
+    let rest = format!(" \u{b7} Takt {version}");
+    format!("{}{rest}", ellipsize(player, room - width(&rest), width))
 }
 
 /// The note under the rows: the focused row's, the edit's, or that the name was saved.
@@ -438,9 +440,12 @@ impl SettingsArt {
             CREAM,
         )?;
         on_baseline(renderer, fonts, title, Face::Display, (x, sheet::TITLE_Y));
-        let sub = header(show.player, show.version);
-        self.sub.set(renderer, fonts, NOTE_SIZE, &sub, SAND)?;
         let beside = (x + width(&self.title) + AFTER_TITLE, sheet::TITLE_Y);
+        let room = sheet::CONTENT_RIGHT - beside.0 + x - sheet::CONTENT_X;
+        let sub = header(show.player, show.version, room as i32, &|s| {
+            fonts.width(Face::Sans, NOTE_SIZE, s)
+        });
+        self.sub.set(renderer, fonts, NOTE_SIZE, &sub, SAND)?;
         on_baseline(renderer, fonts, &self.sub, Face::Sans, beside);
         let names = [
             "SETUP PIN",
@@ -562,8 +567,17 @@ mod tests {
 
     #[test]
     fn the_header_names_the_player_only_when_there_is_one() {
-        assert_eq!(header("Den", "0.2.0"), "Den \u{b7} Takt 0.2.0");
-        assert_eq!(header("", "0.2.0"), "Takt 0.2.0");
+        let ten = |s: &str| 10 * s.chars().count() as i32;
+        assert_eq!(header("Den", "0.2.0", 690, &ten), "Den \u{b7} Takt 0.2.0");
+        assert_eq!(header("", "0.2.0", 690, &ten), "Takt 0.2.0");
+    }
+
+    #[test]
+    fn a_long_player_name_is_cut_and_the_version_stays() {
+        let ten = |s: &str| 10 * s.chars().count() as i32;
+        let line = header(&"W".repeat(40), "0.2.0", 300, &ten);
+        assert!(line.ends_with("\u{2026} \u{b7} Takt 0.2.0"), "{line}");
+        assert!(ten(&line) <= 300, "{line}");
     }
 
     #[test]
