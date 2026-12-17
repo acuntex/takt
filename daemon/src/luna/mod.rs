@@ -127,7 +127,7 @@ struct Luna {
     ls_gmain_attach: LSGmainAttachFn,
     ls_call: LSCallFn,
     /// `LSCallOneReply` is exported by this TV's library but not guaranteed on older firmware;
-    /// the foreground query falls back to `LSCall`, which yields one reply without `subscribe`.
+    /// one-shot calls then fall back to `LSCall`, which keeps each call until it is cancelled.
     ls_call_one_reply: Option<LSCallFn>,
     ls_message_get_payload: LSMessageGetPayloadFn,
     ls_message_reply: LSMessageReplyFn,
@@ -339,8 +339,8 @@ unsafe fn lscall_with(
 
 /// Issues a one-shot call on the current (glib worker) thread.
 ///
-/// `LSCallOneReply` is used when the library exports it; otherwise the plain `LSCall` is already
-/// one-shot for a payload without `subscribe`, which is all the foreground query and `setMuted` need.
+/// `LSCallOneReply` ends the call after its answer. Where the library does not export it, the plain
+/// `LSCall` still answers once without `subscribe`, but LS2 keeps the call until it is cancelled.
 unsafe fn lscall_one_reply(
     uri: &str,
     payload: &str,
@@ -919,7 +919,8 @@ unsafe extern "C" fn volume_poll_cb(context: *mut c_void) -> c_int {
     let context = unsafe { &mut *(context as *mut VolumeContext) };
     // A one-shot getVolume still uses FFI on the glib thread; the daemon never shells out.
     let raw = context as *mut VolumeContext as *mut c_void;
-    match unsafe { lscall(ROOT_GET_VOLUME, "{}", Some(volume_cb), raw) } {
+    // One reply, or LS2 keeps every poll's call until cancelled and the daemon grows.
+    match unsafe { lscall_one_reply(ROOT_GET_VOLUME, "{}", Some(volume_cb), raw) } {
         Ok(()) => {
             context.poll_failures = 0;
             1
