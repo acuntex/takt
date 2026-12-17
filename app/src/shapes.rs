@@ -1,4 +1,4 @@
-//! Small white, anti-aliased pictures the renderer tints: rounded panels, discs and rings.
+//! Small white, anti-aliased pictures the renderer tints: discs, rings and the symbol.
 //!
 //! Every shape is a coverage test sampled 4x4 per pixel, like `art::triangle`; the colour and the
 //! alpha come from the draw call, so one texture serves every palette.
@@ -30,17 +30,6 @@ fn render(width: u32, height: u32, inside: impl Fn(f32, f32) -> bool) -> Rgba {
     }
 }
 
-/// A rectangle with rounded corners.
-pub fn rounded(width: u32, height: u32, radius: f32) -> Rgba {
-    let (w, h) = (width as f32, height as f32);
-    let r = radius.min(w / 2.0).min(h / 2.0);
-    render(width, height, |x, y| {
-        let dx = (r - x).max(x - (w - r)).max(0.0);
-        let dy = (r - y).max(y - (h - r)).max(0.0);
-        dx * dx + dy * dy <= r * r
-    })
-}
-
 /// A filled circle.
 pub fn disc(diameter: u32) -> Rgba {
     ring(diameter, diameter as f32 / 2.0)
@@ -54,15 +43,6 @@ pub fn ring(diameter: u32, thickness: f32) -> Rgba {
         let inner = (r - thickness).max(0.0);
         d2 <= r * r && d2 >= inner * inner
     })
-}
-
-/// A chevron `width` x `height` with a `stroke` px line and round ends, pointing left or right.
-pub fn chevron(width: u32, height: u32, stroke: f32, left: bool) -> Rgba {
-    let r = stroke / 2.0;
-    let (w, h) = (width as f32, height as f32);
-    let (tip, back) = if left { (r, w - r) } else { (w - r, r) };
-    let points = [(back, r), (tip, h / 2.0), (back, h - r)];
-    render_banded(width, height, r, |x, y| distance_to(&points, x, y))
 }
 
 /// The Takt symbol's stroke (the logo's path, 9 units wide with round caps and joins) in a square
@@ -184,15 +164,6 @@ mod tests {
         let ring = ring(40, 4.0);
         assert_eq!(alpha(&ring, 20, 20), 0);
         assert_eq!(alpha(&ring, 20, 1), 255);
-    }
-
-    #[test]
-    fn a_rounded_rectangle_has_clear_corners_and_a_solid_body() {
-        let panel = rounded(100, 60, 20.0);
-        assert_eq!(alpha(&panel, 0, 0), 0);
-        assert_eq!(alpha(&panel, 99, 59), 0);
-        assert_eq!(alpha(&panel, 50, 30), 255);
-        assert_eq!(alpha(&panel, 50, 0), 255, "the straight edge is square");
     }
 
     #[test]

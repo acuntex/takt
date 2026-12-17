@@ -140,16 +140,6 @@ impl Rect {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
-
-    /// The same centre, both sides times `s`.
-    pub fn scaled(&self, s: f32) -> Rect {
-        Rect {
-            x: self.x - self.w * (s - 1.0) / 2.0,
-            y: self.y - self.h * (s - 1.0) / 2.0,
-            w: self.w * s,
-            h: self.h * s,
-        }
-    }
 }
 
 pub fn vertices(r: Rect) -> [f32; 16] {
@@ -617,20 +607,6 @@ mod tests {
         assert!(!r.contains(20.0, 60.0), "the bottom edge is out");
         assert!(!r.contains(9.9, 30.0));
         assert!(!r.contains(20.0, 19.9));
-    }
-
-    #[test]
-    fn scaling_keeps_the_centre() {
-        let r = Rect {
-            x: 10.0,
-            y: 20.0,
-            w: 40.0,
-            h: 80.0,
-        };
-        let out = r.scaled(1.5);
-        assert_eq!((out.x, out.y, out.w, out.h), (0.0, 0.0, 60.0, 120.0));
-        let out = r.scaled(0.5);
-        assert_eq!((out.x, out.y, out.w, out.h), (20.0, 40.0, 20.0, 40.0));
     }
 
     #[test]
