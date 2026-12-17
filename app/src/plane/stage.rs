@@ -445,11 +445,7 @@ impl Stage {
             (Subject::Track(track, art), Some((t, a, _))) => (t, a) == (track, art),
             _ => false,
         };
-        let stands = match subject {
-            Subject::Track(track, None) => self.change.has_texts(track),
-            _ => self.ready(view),
-        };
-        if made || stands {
+        if made || self.ready(view) {
             // A plan on its way is not wanted any more.
             self.wanted = None;
             return None;
@@ -1496,6 +1492,7 @@ mod tests {
                 stage.idle = parts_of(plan).words.map(|words| (idle, words));
             }
         }
+        assert!(stage.wants(view).is_none(), "asked for twice");
     }
 
     /// `stage` with `view` for `ms` at 50 frames a second from `from`; when it ends.
@@ -1630,14 +1627,46 @@ mod tests {
             now = run(&mut stage, &next, now, 20);
             gone |= stage.title().is_none();
             deepest.0 = deepest.0.max(stage.moves().map_or(0.0, |m| m.sink));
+            if let Some((words, sunk)) = stage.title() {
+                let fitted = &words.title.0;
+                let height = title::pitch(fitted.size) * fitted.lines.len() as f32;
+                assert!(sunk <= height + BELOW, "{sunk} of {height}");
+            }
             deepest.1 = deepest.1.max(stage.title().map_or(0.0, |t| t.1));
         }
-        assert!(deepest.0 > cover::SIDE, "{deepest:?}");
+        assert_eq!(deepest.0, cover::SIDE + BELOW, "just out of sight");
         let fitted = &stage.shown.words.as_ref().unwrap().title.0;
         let height = title::pitch(fitted.size) * fitted.lines.len() as f32;
         assert!(gone && deepest.1 > height, "{deepest:?} of {height}");
         assert_eq!(stage.moves(), Some(Moves::REST));
         assert_eq!(stage.title().map(|t| t.1), Some(0.0));
+    }
+
+    #[test]
+    fn only_a_cover_from_under_the_floor_begins_upright() {
+        let mut v = view(Mode::Playing);
+        v.cover = Cover::Sleeve;
+        let (mut stage, _) = standing(&v);
+        let dancing = Moves {
+            degrees: 2.0,
+            ..Moves::REST
+        };
+        stage.moves = dancing;
+        stage.change(0.02, &v);
+        assert_eq!(stage.moves, dancing, "nothing changes");
+        // The late artwork takes the sleeve's place in the middle of its dance.
+        v.cover = cover_image();
+        v.cover_id += 2;
+        supply(&mut stage, &v);
+        stage.change(0.02, &v);
+        assert!(stage.change.shows(&Target::of(&v)));
+        assert_eq!(stage.moves, dancing, "in place");
+        let next = next_track(&v);
+        supply(&mut stage, &next);
+        stage.change(0.02, &next);
+        assert_eq!(stage.moves, dancing, "it sinks as it stands");
+        stage.change(0.5, &next);
+        assert_eq!(stage.moves, Moves::REST);
     }
 
     #[test]

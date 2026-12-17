@@ -480,8 +480,8 @@ impl Screen {
 
     /// The colours of a status; `changed` says that it brought a new title.
     fn take_colours(&mut self, colours: Option<Colors>, changed: bool, now: Instant) {
-        // A title this young, or the first one, has its own colours still to come.
-        let own = changed || self.status.is_none() || self.title_is_young(now);
+        // A title this young has its own colours still to come.
+        let own = self.title_is_young(now);
         if changed {
             if let Some((early, _)) = self.early_colours.take() {
                 self.colours = early;
@@ -1942,6 +1942,51 @@ mod tests {
         let after = screen.view(late(now, EARLY_MS + 10));
         assert_eq!(after.cover_id, view.cover_id);
         assert!(matches!(after.cover, Cover::Image(image) if image.data[0] == 20));
+    }
+
+    #[test]
+    fn a_cover_is_early_from_exactly_one_window_after_the_title() {
+        for (ms, waits) in [(EARLY_MS - 1, false), (EARLY_MS, true)] {
+            let now = Instant::now();
+            let mut screen = Screen::starting(now);
+            feed(&mut screen, status("One", 7), now);
+            artwork(&mut screen, 7, Some(png(10)), now);
+            let old = screen.view(now).cover_id;
+            let at = now + Duration::from_millis(ms);
+            artwork(&mut screen, 8, Some(png(20)), at);
+            assert_eq!(screen.view(at).cover_id == old, waits, "{ms} ms");
+        }
+    }
+
+    #[test]
+    fn an_early_cover_is_not_that_of_a_title_without_artwork() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+        screen.apply(
+            Event::Status(Box::new(bound(status("Two", 8), 0))),
+            late(now, 100),
+        );
+        assert!(screen.view(late(now, 100)).awaiting);
+        let view = screen.view(late(now, 100) + ART_HOLD);
+        assert!(matches!(view.cover, Cover::Sleeve));
+    }
+
+    #[test]
+    fn what_has_waited_in_vain_belongs_to_the_old_title() {
+        let now = Instant::now();
+        let mut screen = with_cover(now);
+        artwork(&mut screen, 8, Some(png(20)), late(now, 0));
+        screen.apply(Event::Status(Box::new(status("One", 8))), late(now, 3_000));
+        artwork(&mut screen, 9, Some(png(30)), late(now, 5_000));
+        // The third cover keeps its id as the next event takes it over.
+        let shown = screen.view(late(now, 8_000));
+        assert!(matches!(&shown.cover, Cover::Image(image) if image.data[0] == 30));
+        screen.apply(Event::Status(Box::new(status("Two", 9))), late(now, 8_000));
+        let view = screen.view(late(now, 8_000));
+        assert!(view.awaiting && view.cover_id == shown.cover_id);
+        let view = screen.view(late(now, 8_000) + ART_HOLD);
+        assert!(matches!(view.cover, Cover::Sleeve), "not the new title's");
     }
 
     #[test]

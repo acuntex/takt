@@ -173,6 +173,9 @@ exclude_re = [
   '^src/plane/wave\.rs:\d+:46: replace < with <= in Swell::step',
   # A dot's ink with `lift >= 0.0`: `set_luma(ink, luma(ink) + 0.0)` gives the same ink back.
   '^src/plane/sky\.rs:\d+:31: replace > with >= in Sky::draw',
+  # `run < HOME_MS` against `<=` in the edge's way home in `Line::apply`: at exactly 500 ms nothing is
+  # left of the way, so the edge stands at its place either way.
+  '^src/progress\.rs:\d+:20: replace < with <= in Line::apply',
   # A mist disc is drawn while `height > LOW`; `>=` differs only on a height of exactly -2 px.
   '^src/plane/mist\.rs:\d+:25: replace > with >= in Mist::discs',
 ]

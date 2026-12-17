@@ -665,6 +665,41 @@ mod tests {
         assert!(other * 50 < sleeve.dots.len(), "{other} differ");
     }
 
+    #[test]
+    fn a_dot_lies_on_a_letter_where_its_picture_is_opaque() {
+        let ascent = 200.0;
+        let (left, top) = (cover::INITIALS_AT.0, cover::INITIALS_AT.1 - ascent);
+        // Each dot's pixel in the picture.
+        let pixels: Vec<(i32, i32)> = grid()
+            .map(|(x, y)| place(x, y))
+            .map(|(u, v)| (u * cover::SIDE - left, v * cover::SIDE - top))
+            .map(|(x, y)| (x.floor() as i32, y.floor() as i32))
+            .collect();
+        // The picture ends right before the pixels of some dots, on both sides.
+        let next = |from: i32, of: fn(&(i32, i32)) -> i32| {
+            pixels.iter().map(of).filter(|v| *v > from).min().unwrap()
+        };
+        let (w, h) = (next(200, |p| p.0), next(150, |p| p.1));
+        // The first column is opaque: past the right end the next row's would count.
+        let opaque = |x: i32, y: i32| x == 0 || (x / 20 + y / 20) % 2 == 0;
+        let image = Rgba {
+            width: w as u32,
+            height: h as u32,
+            data: (0..w * h)
+                .flat_map(|i| [0, 0, 0, if opaque(i % w, i / w) { 128 } else { 127 }])
+                .collect(),
+        };
+        let zones = Zones::of(Some((&image, ascent)));
+        let mut letters = 0;
+        for (&(x, y), zone) in pixels.iter().zip(&zones.0) {
+            let inside = (0..w).contains(&x) && (0..h).contains(&y);
+            let letter = inside && opaque(x, y);
+            assert_eq!(*zone == Zone::Letter, letter, "{x}, {y} of {w}, {h}");
+            letters += usize::from(letter);
+        }
+        assert!(letters > 50, "{letters}");
+    }
+
     /// A swell with one wave of `strength` from `x` on the plane, `age` seconds old.
     fn swell(x: f32, age: f32, strength: f32) -> Swell {
         use super::super::wave::tests::beat;

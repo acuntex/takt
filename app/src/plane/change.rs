@@ -334,11 +334,6 @@ impl Change {
         self.track != Some(self.texts_of)
     }
 
-    /// Whether the last texts put under the plane are those of `track`.
-    pub fn has_texts(&self, track: u64) -> bool {
-        self.track.is_some() && self.texts_of == track
-    }
-
     /// Whether the words and the cover of `target` stand on the stage, or are on their way up.
     pub fn shows(&self, target: &Target) -> bool {
         self.track == Some(target.track)
@@ -493,7 +488,7 @@ mod tests {
             let wanted = (target.track, target.art);
             let on_stage = match target.art {
                 Some(_) => self.change.art == target.art && self.change.words == target.track,
-                None => self.change.has_texts(target.track),
+                None => self.change.texts_of == target.track,
             };
             let asked = self.asked.map(|(_, wanted)| wanted);
             if !on_stage && self.made != Some(wanted) && asked != Some(wanted) {
@@ -933,7 +928,7 @@ mod tests {
             ..target(GREEN)
         };
         let made = Some((2, None));
-        assert!(change.has_texts(1) && !change.outdated());
+        assert!(change.texts_of == 1 && !change.outdated());
         change.step(0.0, &next, made);
         assert!(
             change.texts() && change.outdated(),
@@ -948,7 +943,7 @@ mod tests {
         assert_eq!(change.title(), None);
         assert!(change.cover().is_some() && !swap.texts && !change.texts());
         let swap = change.step(COVER_SINKS - TITLE_SINKS + 0.001, &next, made);
-        assert!(swap.texts && change.texts() && change.has_texts(2));
+        assert!(swap.texts && change.texts() && change.texts_of == 2);
         assert!(!change.outdated() && !swap.words && !swap.cover);
         assert_eq!((change.cover(), change.title()), (None, None));
         // They stay as the art comes, and come once.
@@ -958,6 +953,23 @@ mod tests {
         };
         let swap = change.step(1.0, &next, Some((2, next.art)));
         assert!(swap.cover && !swap.texts && change.texts());
+    }
+
+    #[test]
+    fn the_circle_starts_just_before_the_cover_rises() {
+        let mut change = standing();
+        let next = Target {
+            track: 2,
+            art: Some(Art::Image(2)),
+            ..target(WINE)
+        };
+        let made = Some((2, next.art));
+        change.step(0.0, &next, made);
+        change.step(COVER_SINKS - CIRCLE_AHEAD - 0.01, &next, made);
+        assert_eq!(change.scenes(), (&scene(GREEN), &scene(GREEN)));
+        change.step(0.02, &next, made);
+        assert_eq!(change.scenes(), (&scene(GREEN), &scene(WINE)));
+        assert!(change.cover().is_some(), "the old one still sinks");
     }
 
     #[test]

@@ -489,6 +489,8 @@ mod tests {
             // At the same place and size in the sleeve's own shares.
             let share = |v: f32, side: f32| v / side;
             assert!((share(l.w, r.w) - 300.0 / SIDE).abs() < 1e-5);
+            assert!((share(l.h, r.h) - 280.0 / SIDE).abs() < 1e-5);
+            assert!((share(l.x - r.x, r.w) - INITIALS_AT.0 / SIDE).abs() < 1e-5);
             assert!((share(l.y - r.y, r.h) - (INITIALS_AT.1 - ascent) / SIDE).abs() < 1e-5);
         }
     }
