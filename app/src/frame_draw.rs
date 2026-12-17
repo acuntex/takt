@@ -36,7 +36,7 @@ pub struct Moment<'a> {
     pub playing: &'a Playing,
     /// The dock and how far it is in (0 to 1).
     pub dock: (&'a Dock, f32),
-    /// Settings and how far the panel is up (0 to 1).
+    /// Settings and how far the sheet is up (0 to 1).
     pub settings: (&'a Settings, f32),
     /// The restart hint and how far its buttons are in; `None` draws none.
     pub hint: Option<(restart::View, f32)>,
@@ -113,7 +113,7 @@ impl Art {
     }
 }
 
-/// The layer's full-screen dimmer, above the panel.
+/// The layer's full-screen dimmer, above the sheet.
 fn draw_layer_dimmer(renderer: &Renderer, layer_dim: f32) {
     if layer_dim <= 0.0 {
         return;
@@ -127,7 +127,7 @@ fn draw_layer_dimmer(renderer: &Renderer, layer_dim: f32) {
     renderer.fill(full, [0.0, 0.0, 0.0, layer_dim]);
 }
 
-/// Draws the Settings panel at `amount` (0 closed, 1 open).
+/// Draws the Settings sheet at `amount` (0 closed, 1 open).
 fn draw_settings(
     art: &mut (Option<SettingsArt>, Option<AboutArt>),
     renderer: &Renderer,
