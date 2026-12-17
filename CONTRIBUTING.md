@@ -5,11 +5,11 @@ rewrites.
 
 ## Before the first command
 
-- The daemon depends on `syncspin-client` from crates.io, pinned to `=0.6.0`; a local `syncspin`
+- The daemon depends on `syncspin-client` from crates.io, pinned to `=0.7.0`; a local `syncspin`
   checkout is not needed.
-- Tools: Rust stable with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm, `gitleaks`,
-  `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for builds and
-  deploys `cargo-zigbuild` plus a `zig` binary.
+- Tools: Rust stable (1.89 or newer) with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm,
+  `gitleaks`, `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for
+  builds and deploys `cargo-zigbuild` plus a `zig` binary.
 - Once per clone: `pnpm install --frozen-lockfile`, then `pnpm exec lefthook install`. A clone that
   used pre-commit before runs `pre-commit uninstall` first.
 - `TV_PASSWORD` and the MA token files live outside the repository and are never committed.
@@ -19,13 +19,12 @@ rewrites.
 The same commands as in `AGENTS.md` and in CI:
 
 ```sh
-node --check web/app.js && node --check web/visual.js && node --check web/progress.js
-node scripts/test-visual.js && node scripts/test-progress.js
+node scripts/test-viz-analysis.js && node scripts/test-viz-calibrate.js
+node scripts/test-picture-test.js
 node scripts/version-check.js
 node scripts/skills-check.js
 pnpm exec prettier --check .
 (for t in tests/hooks/*.sh; do bash "$t" || exit 1; done)
-node scripts/tv/ui-test.js            # headless Chrome
 
 (cd daemon && cargo fmt --check && cargo test --locked \
   && cargo clippy --all-targets --all-features --locked -- -D warnings)
@@ -44,10 +43,11 @@ device check and the release follow [`docs/release-process.md`](docs/release-pro
 line is changed: add the test. A mutant that cannot change behaviour is exempted in
 `daemon/.cargo/mutants.toml` or `app/.cargo/mutants.toml` with the reason written next to it; never
 accept a survivor as a number. Locally:
-`cd daemon && cargo mutants --in-place --in-diff <(git diff --relative=daemon origin/main...)`
-(`--in-place` because the daemon embeds `../web`). Weekly and on demand, `Mutants` also sweeps both
-crates in shards; it reports and does not gate. The app's drawing modules are left out as a whole
-(`app/.cargo/mutants.toml`): a mutant there changes a look, not logic.
+`cd daemon && cargo mutants --in-diff <(git diff --relative=daemon origin/main...)`; for the app:
+`cd app && cargo mutants --in-place --in-diff <(git diff --relative=app origin/main...)`
+(`--in-place` because its tests read files outside the crate). Weekly and on demand, `Mutants` also
+sweeps both crates in shards; it reports and does not gate. The app's drawing modules are left out
+as a whole (`app/.cargo/mutants.toml`): a mutant there changes a look, not logic.
 
 ## What does not happen here
 
@@ -55,9 +55,8 @@ crates in shards; it reports and does not gate. The app's drawing modules are le
 - No secrets in the repository: neither tokens nor passwords nor the player's identity file.
 - No private paths, device names or hostnames in docs or commits that could be published. Working
   notes belong in `.work/` or `docs/superpowers/` (both git-ignored), not in the tree.
-- No change to `web/` without bumping the `?v=` query in `web/index.html` and
-  `packaging/app-index.html`: the assets are embedded in the binary and the TV caches. The device
-  check is described in [`docs/release-process.md`](docs/release-process.md).
+- A change to the screen is checked on the TV before the merge or named as unchecked
+  ([`docs/release-process.md`](docs/release-process.md)).
 
 ## Commits
 

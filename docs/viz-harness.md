@@ -204,9 +204,8 @@ s.
 `node scripts/viz/plays.js <dir>` turns a `record.js` recording into one line per play (a skip back
 to a title heard before is a new play): seconds, beats and the rate, when the first beat came, the
 share of the pulse locked and its tempo, onsets, clears and the artwork revision against the bound
-one. With `TV_HOST` set it appends what the app logged about beats, clears and covers
-(`takt-app: beat ...`, `takt-app: clear ...`), so the daemon's and the app's view of a play sit side
-by side.
+one. With `TV_HOST` set it appends what the app logged about titles and covers (its `title changed`
+and `artwork` lines), so the daemon's and the app's view of a play sit side by side.
 
 ## A picture of a moment
 
@@ -242,6 +241,23 @@ An own recording of `scripts/viz/record.js` plays as it is. Its covers are not i
 hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
 shows the sleeve). Keep own recordings and their pictures outside the repository: real covers and
 titles never go into it.
+
+## The README's pictures
+
+The pictures in `docs/assets/` are the app's own stills, drawn with software GL (the environment of
+`scripts/picture-test.js`), with the cover art of `scripts/viz/cover.js` and invented titles. They
+show no real covers, songs or people. Each is drawn with `TAKT_SHOT=<file>.png`.
+
+- `screen-playing.png`: the made-up session with `TAKT_SESSION_AT=20.5`.
+- `screen-settings.png` and `screen-idle.png`: `node scripts/app-fake-daemon.js playing <port>` with
+  `TAKT_SETTINGS=reaction`, and `... empty <port>`, each with `TAKT_DAEMON=127.0.0.1:<port>` and
+  `TAKT_SHOT_MIN_MS=2500`.
+- `figure.gif`: one bar of the session (`TAKT_SESSION_AT=19.0`, `TAKT_SESSION_TO=21.4`,
+  `TAKT_SESSION_FPS=25`, `TAKT_SHOT=<out>/f.png`), cropped and scaled with
+  `ffmpeg -framerate 25 -i <out>/f-%04d.png -vf "crop=500:500:717:390,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=none" -loop 0 docs/assets/figure.gif`.
+- `moving.webp`: the session (`TAKT_SESSION_AT=19.0`, `TAKT_SESSION_TO=23.8`, `TAKT_SESSION_FPS=20`,
+  `TAKT_SHOT=<out>/m.png`), then
+  `ffmpeg -framerate 20 -i <out>/m-%04d.png -vf scale=640:-1:flags=lanczos -c:v libwebp_anim -lossless 0 -q:v 75 -loop 0 docs/assets/moving.webp`.
 
 ## The picture test
 
@@ -294,5 +310,6 @@ and the line of a known one), `cover` (behind title and floor instead while the 
 Without it every layer is drawn. `scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is
 a Music Assistant URI; the environment is that of `scenario.js`) and prints the last frame lines of
 each; without arguments it takes every name from the table in `app/src/layers.rs`. `draw` in the
-frame line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app
-waits for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
+frame line is the time up to the swap: when it sits at the output's period (20 ms at 50 Hz, 16.7 ms
+at 60 Hz) the app waits for a buffer, so the frame cost is in the GPU or the compositor and not in
+the app's CPU.

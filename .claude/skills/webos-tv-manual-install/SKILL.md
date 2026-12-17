@@ -44,7 +44,7 @@ defaults to `scripts/tv-ssh.sh` in the repository, and `IPK` overrides the newes
 
 ## Reboot rule
 
-- **Binary / web asset update:** no reboot. Relaunch the app, assets are embedded and versioned.
+- **Binary update:** no reboot. Close and reopen the app.
 - **New app, new app ID, or appinfo title/vendor change:** the launcher and `listApps` cache the old
   metadata. Reboot the TV once (`scripts/install-tv.sh --reboot`). The manual install itself is
   already complete before the reboot; the reboot only re-registers the package.
@@ -82,7 +82,6 @@ files outside it.
 - The package ID `com.github.acuntex.takt` is mirrored by the app directory, service directory, LS2
   roles, init.d entry and the constants in `scripts/install-tv.sh`; change them together.
 - After `--uninstall` the launcher entry stays until a reboot.
-- `Web App` UI changes are compiled into the binary via `include_str!`; rebuild and reinstall.
 - Uninstall/install kills the daemon; playback stops. Music Assistant pauses only when another app
   takes the screen (the daemon's held foreground subscription), not when the service is restarted
   manually.

@@ -34,8 +34,7 @@ role automatically, approve the client key once in the MA interface.
   stored as `beat_reaction`; `POST /api/config` takes the same three names.
 - **Player name and TV audio delay** are Settings rows on the TV. The delay applies immediately; the
   name needs a restart. Run `scripts/install-tv.sh` again, which stops and starts the service.
-- **The delay row stops at 200 ms.** Larger values (up to the protocol's 5000 ms) can be written to
-  `output_delay_ms` in the file or via `POST /api/config`; the row then shows the value in force.
+- **The delay row** steps in 10 ms from 0 to 5000 ms, the protocol's maximum.
 - **Auto-open** has no row. Set `auto_open` in the file while the service is stopped.
 - **Server** is not editable on the TV on purpose. Change `server` in the file while the service is
   stopped, or `POST /api/config` with the PIN; a new server also needs a restart.
@@ -46,9 +45,8 @@ role automatically, approve the client key once in the MA interface.
 ## HTTP API
 
 The daemon advertises two optional roles: `artwork@v1`, with one 640×640 album channel (JPEG, 1 MiB
-limit), and `color@v1`, with the six-field palette the server supplies for the track. The TV UI does
-not render either yet: the artwork endpoint and the `artwork_revision` and `color` status fields are
-daemon-side groundwork.
+limit), and `color@v1`, with the six-field palette the server supplies for the track. The TV screen
+draws the cover from the artwork endpoint and takes its colours from the `color` status field.
 
 | Endpoint                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
