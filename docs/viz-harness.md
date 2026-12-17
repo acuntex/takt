@@ -290,11 +290,11 @@ The script prints both hashes. `TAKT_APP_BIN` names another binary.
 
 The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers to leave out at
 the next start of the app: `cover`, `title`, `floor`, `texts`, `figure`, `sky`, `ridge`, `mist`. The
-screen draws `sky` (with its waves), `ridge`, `cover`, `title`, `floor` (with the kick's runners,
-the markers and the line of a known one), `texts`, `figure` and `mist`; the empty screens obey
-`sky`, `floor`, `title`, `texts` and `figure`. Without it every layer is drawn.
-`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
-environment is that of `scenario.js`) and prints the last frame lines of each; without arguments it
-takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up to
-the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
-frame cost is in the GPU or the compositor and not in the app's CPU.
+screen draws `sky` (with its waves), `ridge`, `title`, `floor` (with the kick's runners, the markers
+and the line of a known one), `cover` (behind title and floor instead while the stage sinks it),
+`texts`, `figure` and `mist`; the empty screens obey `sky`, `floor`, `title`, `texts` and `figure`.
+Without it every layer is drawn. `scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is
+a Music Assistant URI; the environment is that of `scenario.js`) and prints the last frame lines of
+each; without arguments it takes every name from the table in `app/src/layers.rs`. `draw` in the
+frame line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app
+waits for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
