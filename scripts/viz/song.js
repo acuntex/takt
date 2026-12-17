@@ -119,9 +119,8 @@ function videoCodec(nvenc) {
     ? ["h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
     : ["libx264", "-crf", "18"];
   // Players read HD video as BT.709; ffmpeg would convert with BT.601 and say nothing.
-  const colours = ["-vf", "scale=out_color_matrix=bt709", "-colorspace", "bt709"];
-  const tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
-  return ["-c:v", ...encoder, "-pix_fmt", "yuv420p", ...colours, ...tags];
+  const tags = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+  return ["-vf", `scale=out_color_matrix=bt709,${tags}`, "-c:v", ...encoder, "-pix_fmt", "yuv420p"];
 }
 
 // A time for the app's session switches, never later than `ms`.

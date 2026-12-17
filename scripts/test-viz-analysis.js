@@ -224,7 +224,7 @@ assert.strictEqual(appSeconds(0), "0.000");
 // The colours of HD video, said so in the file.
 for (const nvenc of [true, false]) {
   const args = videoCodec(nvenc).join(" ");
-  assert.ok(args.includes("out_color_matrix=bt709") && args.includes("-colorspace bt709"), args);
+  assert.ok(args.includes("out_color_matrix=bt709") && args.includes("color_trc=bt709"), args);
 }
 assert.strictEqual(partOf("/srv/a (2).mp4"), "/srv/a (2).part.mp4");
 
