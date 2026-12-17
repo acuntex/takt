@@ -378,9 +378,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if input.is_some_and(event::quits) {
                     return Ok(());
                 }
-                // A key or a click during the splash ends it, and does nothing else.
-                if plane.splashing() && input.is_some_and(event::skips) {
-                    plane.skip(&view);
+                // A key or a click during the splash ends it; no key or pointer event does anything
+                // else then.
+                if plane.splashing() && input.is_some_and(event::splash_eats) {
+                    if input.is_some_and(event::skips) {
+                        plane.skip(&view);
+                    }
                     continue;
                 }
                 // Activity restarts the long pause's clock; the input that wakes a resting screen
