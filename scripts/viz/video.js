@@ -122,8 +122,16 @@ async function status() {
 
 const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 
+// Music Assistant tells a player that connects what its queue last held, and that title would pass
+// for the one asked for. An empty queue takes it back.
+async function forget(ma, playerId) {
+  await ma("player_queues/clear", { queue_id: playerId });
+  for (let tries = 0; tries < 50 && (await status()).title; tries++) await sleep(100);
+}
+
 // Plays the track once on our player and records it into `dir`.
 async function take(ma, { playerId, clientId }, uri, dir) {
+  await forget(ma, playerId);
   const recorder = start(process.execPath, [path.join(__dirname, "record.js"), dir], {
     env: { ...process.env, TAKT_DAEMON: DAEMON },
     stdio: "inherit",
@@ -149,7 +157,7 @@ async function take(ma, { playerId, clientId }, uri, dir) {
     if (!size && Date.now() - began > 30000) throw new Error("no audio came within 30 s");
     if (Date.now() - began > (now.duration_ms || 1200000) + 60000) break;
   }
-  await ma("player_queues/stop", { queue_id: playerId });
+  await ma("player_queues/clear", { queue_id: playerId });
   recorder.kill("SIGINT");
   await recorder.done;
 }
