@@ -28,7 +28,7 @@ body:
     id: webos
     attributes:
       label: webOS version
-      placeholder: e.g. 4.10.0 (Chromium 53)
+      placeholder: e.g. 4.10.0
     validations:
       required: true
 
