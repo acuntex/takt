@@ -26,6 +26,13 @@ const FOOT: f32 = 86.0;
 /// The stem's upper end lies this far under the crossing, so that its round cap stays in the bar.
 const STEM_IN: f32 = STROKE / 2.0;
 
+/// What the logo covers in figure units: left, top, right, bottom (the bar tilted, no hand).
+pub fn logo_box() -> (f32, f32, f32, f32) {
+    let (sin, cos) = REST_TILT.to_radians().sin_cos();
+    let (half, lift) = (BAR * cos + STROKE, BAR * sin.abs() + STROKE);
+    (AXIS - half, CROSSING.1 - lift, AXIS + half, FOOT + STROKE)
+}
+
 /// The logo's and the rest pose's tilt in degrees (the right end higher), and the way there.
 const REST_TILT: f32 = -8.0;
 const REST_SECS: f32 = 0.4;

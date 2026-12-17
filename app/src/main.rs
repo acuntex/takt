@@ -253,6 +253,15 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         Some(_) => plane::stage::Stage::new(Instant::now()),
         None => plane::stage::Stage::with_splash(Instant::now()),
     };
+    if let Some((still, side)) = still.as_ref().and_then(|s| Some((s, s.icon?))) {
+        use plane::icon::{place, ICON_FIELD, SUPERSAMPLE};
+        renderer.clear(ICON_FIELD);
+        let mut batch = batch::Batch::default();
+        let field = place(side * SUPERSAMPLE as f32);
+        plane::figure::Figure::logo().draw(&mut batch, field, &plane::colours::without_track());
+        renderer.batch(&batch);
+        return pixels::save_png(&renderer.read_frame(), &still.path);
+    }
     if let Some((still, ms)) = still.as_ref().and_then(|s| Some((s, s.splash_ms?))) {
         // A still of the splash shows it at that time on a fixed clock, without waiting.
         let start = Instant::now();

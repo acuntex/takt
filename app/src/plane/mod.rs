@@ -10,6 +10,7 @@ mod empty_draw;
 pub mod figure;
 pub mod floor;
 pub mod hand;
+pub mod icon;
 pub mod knowledge;
 pub mod layout;
 pub mod legend;
