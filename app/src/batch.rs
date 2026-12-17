@@ -380,31 +380,39 @@ pub(crate) mod tests {
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
 
-    /// How much of the colour the screen shows at `(x, y)`, as the GPU would draw the batch: for
-    /// every triangle holding the point the shader's coverage, the largest of them (an opaque
-    /// colour drawn over itself stays itself).
-    pub(crate) fn coverage(batch: &Batch, (x, y): (f32, f32)) -> f32 {
-        let mut most = 0.0_f32;
-        for t in batch.vertices().as_chunks::<3>().0 {
-            let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos];
-            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            if area == 0.0 {
-                continue;
-            }
-            let wa = ((b[0] - x) * (c[1] - y) - (b[1] - y) * (c[0] - x)) / area;
-            let wb = ((c[0] - x) * (a[1] - y) - (c[1] - y) * (a[0] - x)) / area;
-            let wc = 1.0 - wa - wb;
-            if wa < -1e-6 || wb < -1e-6 || wc < -1e-6 {
-                continue;
-            }
-            let local =
-                [0, 1].map(|i| wa * t[0].local[i] + wb * t[1].local[i] + wc * t[2].local[i]);
-            let d = distance(local, t[0].shape);
-            // As the shader: a shape thinner than a pixel covers only that share of it.
-            let thin = (2.0 * t[0].shape[0].min(t[0].shape[1])).clamp(0.0, 1.0);
-            most = most.max((0.5 - d).clamp(0.0, 1.0) * thin);
+    /// How much of its colour a triangle shows at `(x, y)`, as the GPU would draw it: the shader's
+    /// coverage, 0 outside the triangle.
+    fn share(t: &[Vertex; 3], (x, y): (f32, f32)) -> f32 {
+        let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos];
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area == 0.0 {
+            return 0.0;
         }
-        most
+        let wa = ((b[0] - x) * (c[1] - y) - (b[1] - y) * (c[0] - x)) / area;
+        let wb = ((c[0] - x) * (a[1] - y) - (c[1] - y) * (a[0] - x)) / area;
+        let wc = 1.0 - wa - wb;
+        if wa < -1e-6 || wb < -1e-6 || wc < -1e-6 {
+            return 0.0;
+        }
+        let local = [0, 1].map(|i| wa * t[0].local[i] + wb * t[1].local[i] + wc * t[2].local[i]);
+        let d = distance(local, t[0].shape);
+        // As the shader: a shape thinner than a pixel covers only that share of it.
+        let thin = (2.0 * t[0].shape[0].min(t[0].shape[1])).clamp(0.0, 1.0);
+        (0.5 - d).clamp(0.0, 1.0) * thin
+    }
+
+    /// How much of the colour the screen shows at a point: the largest share of any triangle (an
+    /// opaque colour drawn over itself stays itself).
+    pub(crate) fn coverage(batch: &Batch, at: (f32, f32)) -> f32 {
+        let triangles = batch.vertices().as_chunks::<3>().0;
+        triangles.iter().map(|t| share(t, at)).fold(0.0, f32::max)
+    }
+
+    /// The old colour on top at a point: of the last triangle that covers at least half of it.
+    pub(crate) fn top(batch: &Batch, at: (f32, f32)) -> Option<[u8; 4]> {
+        let triangles = batch.vertices().as_chunks::<3>().0;
+        let on = triangles.iter().rev().find(|t| share(t, at) >= 0.5)?;
+        Some(on[0].old)
     }
 
     /// Points around `centre`, `step` apart, `reach` to every side.

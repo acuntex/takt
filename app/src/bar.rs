@@ -3,9 +3,6 @@
 //! one. A metre is set by equal bars between flagged ones; a bar without flags is guessed in four.
 //! Pure: it reads beats one by one.
 
-// The first element that reads the place is the new figure.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::music::{Facts, Source};
 
 /// Where one beat stands in its bar.

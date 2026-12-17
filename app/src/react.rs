@@ -72,7 +72,8 @@ impl Intensity {
         }
     }
 
-    fn gain(self) -> f32 {
+    /// The share of every amount.
+    pub fn gain(self) -> f32 {
         match self {
             Intensity::Off => 0.0,
             Intensity::Subtle => 0.5,

@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::bar::Place;
 use crate::client::Event;
+use crate::music::Facts;
+use crate::plane::colours::{derive, Scene};
 use crate::react::Reaction;
 use crate::screen::{Screen, View};
 use crate::status::Status;
@@ -215,6 +218,16 @@ impl Player {
         reaction
     }
 
+    /// What is known about the music since the last `react`, and the place of its newest beat.
+    pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
+        self.screen.facts()
+    }
+
+    /// The new screen's colours for the palette of the last status.
+    pub fn scene(&self) -> Scene {
+        derive(self.screen.colours())
+    }
+
     pub fn idle(&self) -> &idle::Idle {
         &self.idle
     }
@@ -240,7 +253,9 @@ fn cover(dir: &Path, revision: u64) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::music::Source;
     use crate::screen::{Cover, Mode};
+    use crate::status::Colors;
     use crate::still::Still;
 
     fn fixture() -> PathBuf {
@@ -307,6 +322,60 @@ mod tests {
         assert_eq!((read[0].number, read[1].number), (1, 2));
         assert_eq!(read[1].name, "viz");
         assert_eq!(read[0].data["state"], "idle");
+    }
+
+    /// What the new screen hears of the fixture at `seconds`, stepped as a still does.
+    fn heard(seconds: f64) -> (Facts, Option<Place>) {
+        let base = base();
+        let mut player = Player::open(&fixture(), base).expect("a player");
+        let span = Span {
+            from: seconds,
+            to: seconds,
+            fps: 50,
+        };
+        for (ms, _) in span.steps() {
+            let now = player.at(ms);
+            let view = player.view(now).expect("a view");
+            player.react(now, view.playing, false);
+        }
+        player.facts().expect("facts")
+    }
+
+    #[test]
+    fn the_session_gives_the_facts_of_each_stage() {
+        let (first_play, place) = heard(3.0);
+        assert_eq!((first_play.source, place), (Source::Onsets, None));
+        assert!(first_play.onsets[0].is_some(), "kicks before the lock");
+        let (locked, place) = heard(8.0);
+        assert_eq!(locked.source, Source::Pulse);
+        assert!(place.is_some_and(|p| !p.known && p.count == 4));
+        // The second title begins at 14 s with flagged ones: its bar is counted from there.
+        let (title, place) = heard(14.3);
+        assert_eq!(title.source, Source::Server);
+        assert!(title.beats[1].is_none(), "nothing of the old title");
+        assert!(place.is_some_and(|p| p.known && p.beat == 1 && p.metre.is_none()));
+        let (known, place) = heard(21.0);
+        assert!(known.downbeats && known.next.is_some());
+        let place = place.expect("a place");
+        assert_eq!((place.known, place.metre, place.w), (true, Some(4), 1.0));
+    }
+
+    #[test]
+    fn the_scene_has_the_colours_of_the_playing_track() {
+        let base = base();
+        let mut player = Player::open(&fixture(), base).expect("a player");
+        player.view(player.at(3000.0)).expect("a view");
+        // The first title's palette in the fixture.
+        let colours = Colors {
+            background_dark: Some([58, 16, 48]),
+            background_light: Some([245, 232, 236]),
+            primary: Some([194, 54, 122]),
+            accent: Some([255, 122, 89]),
+            on_dark: Some([255, 240, 230]),
+            on_light: Some([30, 12, 24]),
+        };
+        assert_eq!(player.scene(), derive(Some(&colours)));
+        assert_ne!(player.scene(), derive(None));
     }
 
     #[test]

@@ -4,9 +4,6 @@
 //! each element of the screen decides what it makes of the facts. Pure: it reads dated frames and
 //! the clock.
 
-// The first element that reads the facts is the new figure.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::time::{Duration, Instant};
 
 use crate::calib;

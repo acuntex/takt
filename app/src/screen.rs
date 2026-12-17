@@ -5,7 +5,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::bar::{Bar, Place};
 use crate::client::Event;
+use crate::music::{Facts, Music};
 use crate::palette::Palette;
 use crate::pixels::{self, Rgba};
 use crate::status::{Colors, State, Status};
@@ -166,6 +168,10 @@ pub struct Screen {
     /// The beats and levels the daemon announced, waiting for their moment.
     viz: crate::viz::Queue,
     react: crate::react::Engine,
+    /// The same beats and levels as facts for the new screen, and the place of the newest beat.
+    music: Music,
+    bar: Bar,
+    facts: Option<(Facts, Option<Place>)>,
     status_seq: u64,
     status: Option<Status>,
     /// When `status` arrived, for the position between two statuses.
@@ -215,6 +221,9 @@ impl Screen {
             viz: crate::viz::Queue::default(),
             react: crate::react::Engine::new(crate::react::Intensity::default(), now)
                 .with_availability(now),
+            music: Music::new(now),
+            bar: Bar::new(),
+            facts: None,
             status_seq: 0,
             status: None,
             at: now,
@@ -270,15 +279,16 @@ impl Screen {
                 // A clear from a moment on voids only what is still to come; the effects of what
                 // is playing now keep going.
                 if batch.clear == Some(crate::viz::Clear::All) {
-                    self.react.clear(now);
+                    self.clear_music(now);
                 }
                 self.viz.apply(*batch);
             }
             Event::Offline => {
                 self.online = false;
                 self.viz.reset();
-                self.react.clear(now);
+                self.clear_music(now);
                 self.react.reset_calibration();
+                self.music.reset_calibration();
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
             }
@@ -312,8 +322,29 @@ impl Screen {
         if self.react.intensity() != wanted {
             self.react.set_intensity(wanted, now);
         }
-        self.react.push(self.viz.take_due(now + crate::react::LEAD));
+        let frames = self.viz.take_due(now + crate::react::LEAD);
+        self.music.push(frames.clone());
+        let facts = self.music.step(now, playing, &self.viz);
+        self.facts = Some((facts, self.bar.step(&facts)));
+        self.react.push(frames);
         self.react.step(now, playing, moving)
+    }
+
+    /// What is known about the music since the last [`Self::react`], and the place of its newest
+    /// beat in the bar.
+    pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
+        self.facts
+    }
+
+    /// Nothing heard so far counts any more. The bar goes on: only a new title begins it anew.
+    fn clear_music(&mut self, now: Instant) {
+        self.react.clear(now);
+        self.music.clear();
+    }
+
+    /// The colours of the last status as Music Assistant sent them.
+    pub fn colours(&self) -> Option<&Colors> {
+        self.status.as_ref()?.color.as_ref()
     }
 
     /// Time passing: the flicker guard of a lost link runs out without any event.
@@ -350,14 +381,15 @@ impl Screen {
             && status.state != State::Playing
         {
             self.viz.flush();
-            self.react.clear(now);
+            self.clear_music(now);
         }
         let changed = self.status.as_ref().is_some_and(|old| {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
         if changed {
             self.track += 1;
-            self.react.clear(now);
+            self.clear_music(now);
+            self.bar.clear();
             // Music Assistant may send the new cover just before the new title: a cover that came
             // a moment ago is the new track's and stays. Otherwise whatever revision is known so
             // far belongs to the previous track: its cover must not stay under the new title, and
@@ -725,6 +757,22 @@ mod tests {
             now,
         );
         assert!(matches!(screen.view(now).cover, Cover::Image(_)));
+    }
+
+    #[test]
+    fn a_new_title_starts_the_bar_anew_and_the_same_title_does_not() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, status("One", 1), now);
+        let one = |i: u32| i.is_multiple_of(3);
+        for i in 0..12 {
+            screen.bar.beat(one(i), Some(one(i + 1)));
+        }
+        screen.apply(Event::Status(Box::new(status("One", 2))), now);
+        let place = screen.bar.beat(true, Some(false));
+        assert_eq!((place.metre, place.w), (Some(3), 1.0));
+        screen.apply(Event::Status(Box::new(status("Two", 2))), now);
+        let place = screen.bar.beat(false, None);
+        assert_eq!((place.beat, place.metre, place.known), (1, None, false));
     }
 
     /// The previous track's cover must not be on the screen under a new title: either it was

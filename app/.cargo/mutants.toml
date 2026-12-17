@@ -124,4 +124,14 @@ exclude_re = [
   '^src/music\.rs:\d+:21: replace \+ with - in Music::pulse_beat',
   '^src/music\.rs:\d+:18: replace \+= with (-=|\*=) in Music::pulse_beat',
   '^src/music\.rs:\d+:56: replace / with \* in Music::half_period',
+  # `s.age < span` in `Figure::ribbon` against `<=`: the span is eased all the time, so a sample is
+  # exactly as old as it only by a coincidence of f32, and then its radius is 0.
+  '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::ribbon',
+  # `up < 0.5` and `u < REBOUND` against `<=` in `Flight::at`: the two curves meet there, so both give
+  # the same point.
+  '^src/plane/hand\.rs:\d+:26: replace < with <= in Flight::at',
+  '^src/plane/hand\.rs:\d+:14: replace < with <= in Flight::at',
+  # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
+  # the hand would fly for ever (the run reports a timeout), so no test can pin it.
+  '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
 ]
