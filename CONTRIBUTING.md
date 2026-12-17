@@ -43,8 +43,9 @@ device check and the release follow [`docs/release-process.md`](docs/release-pro
 line is changed: add the test. A mutant that cannot change behaviour is exempted in
 `daemon/.cargo/mutants.toml` or `app/.cargo/mutants.toml` with the reason written next to it; never
 accept a survivor as a number. Locally:
-`cd daemon && cargo mutants --in-diff <(git diff --relative=daemon origin/main...)`; in `app/` add
-`--in-place`, because its tests read files outside the crate. Weekly and on demand, `Mutants` also
+`cd daemon && cargo mutants --in-diff <(git diff --relative=daemon origin/main...)`; for the app:
+`cd app && cargo mutants --in-place --in-diff <(git diff --relative=app origin/main...)`
+(`--in-place` because its tests read files outside the crate). Weekly and on demand, `Mutants` also
 sweeps both crates in shards; it reports and does not gate. The app's drawing modules are left out
 as a whole (`app/.cargo/mutants.toml`): a mutant there changes a look, not logic.
 
