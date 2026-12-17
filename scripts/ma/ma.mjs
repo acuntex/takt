@@ -14,27 +14,16 @@
 //   MA_TOKEN_FILE  required, path to a local 0600 file holding the MA token
 
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
-const URL = process.env.MA_WS_URL || "";
-const TOKEN_FILE = process.env.MA_TOKEN_FILE || "";
-
-if (!URL) {
-    console.error("MA_WS_URL is required, e.g. ws://<music-assistant-host>:8095/ws");
-    process.exit(1);
-}
-if (!TOKEN_FILE) {
-    console.error("MA_TOKEN_FILE is required: a local 0600 file holding the MA token");
-    process.exit(1);
-}
-
-function connect() {
-    const socket = new WebSocket(URL);
+function connect(url) {
+    const socket = new WebSocket(url);
     let nextId = 0;
     const pending = new Map();
 
     const ready = new Promise((resolve, reject) => {
         socket.addEventListener("open", resolve);
-        socket.addEventListener("error", () => reject(new Error(`cannot connect to ${URL}`)));
+        socket.addEventListener("error", () => reject(new Error("cannot connect to Music Assistant")));
     });
 
     socket.addEventListener("message", (event) => {
@@ -67,15 +56,30 @@ function connect() {
     };
 }
 
-async function main() {
-    const [mode, command, argsJson] = process.argv.slice(2);
-    const token = fs.readFileSync(TOKEN_FILE, "utf8").trim();
-    const client = connect();
+// A connection that is logged in with the token in `tokenFile`; `call` resolves with MA's answer.
+export async function open(url, tokenFile) {
+    const token = fs.readFileSync(tokenFile, "utf8").trim();
+    const client = connect(url);
     await client.ready;
     const auth = await client.call("auth", { token });
     if (auth.error_code) {
+        client.close();
         throw new Error(`auth failed: ${JSON.stringify(auth)}`);
     }
+    return client;
+}
+
+async function main() {
+    const [mode, command, argsJson] = process.argv.slice(2);
+    const url = process.env.MA_WS_URL || "";
+    const tokenFile = process.env.MA_TOKEN_FILE || "";
+    if (!url) {
+        throw new Error("MA_WS_URL is required, e.g. ws://<music-assistant-host>:8095/ws");
+    }
+    if (!tokenFile) {
+        throw new Error("MA_TOKEN_FILE is required: a local 0600 file holding the MA token");
+    }
+    const client = await open(url, tokenFile);
 
     if (!mode || mode === "players") {
         const response = await client.call("players/all");
@@ -106,7 +110,9 @@ async function main() {
     setTimeout(() => process.exit(0), 50);
 }
 
-main().catch((error) => {
-    console.error(error.message || error);
-    process.exitCode = 1;
-});
+if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+    main().catch((error) => {
+        console.error(error.message || error);
+        process.exitCode = 1;
+    });
+}
