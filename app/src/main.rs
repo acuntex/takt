@@ -247,12 +247,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return pixels::save_png(&renderer.read_frame(), &still.path);
     }
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
-    // so the screen does not change at the switch. Fonts, textures and the daemon come after. A
-    // screen still shows its own picture, without the splash.
-    let mut plane = match still {
-        Some(_) => plane::stage::Stage::new(Instant::now()),
-        None => plane::stage::Stage::with_splash(Instant::now()),
-    };
+    // so the screen does not change at the switch. Fonts, textures and the daemon come after.
     if let Some((still, side)) = still.as_ref().and_then(|s| Some((s, s.icon?))) {
         use plane::icon::{place, ICON_FIELD, SUPERSAMPLE};
         renderer.clear(ICON_FIELD);
@@ -274,8 +269,10 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return pixels::save_png(&renderer.read_frame(), &still.path);
     }
     let start = Instant::now();
-    plane.step(start, &Screen::starting(start).view(start), None);
-    plane.draw_splash(&renderer);
+    let mut first = plane::stage::Stage::with_splash(start);
+    first.step(start, &Screen::starting(start).view(start), None);
+    first.draw_splash(&renderer);
+    drop(first);
     // SAFETY: the window and its context are alive.
     unsafe { (sdl.SDL_GL_SwapWindow)(window) };
     let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
@@ -328,6 +325,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .and_then(|fonts| plane::stage::make(fonts, content))
         },
     );
+    // The splash's clock starts here, so the setup above takes nothing of its rise. A screen still
+    // shows its own picture, without the splash.
+    let mut plane = match still {
+        Some(_) => plane::stage::Stage::new(Instant::now()),
+        None => plane::stage::Stage::with_splash(Instant::now()),
+    };
     let mut line = progress::Line::default();
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;

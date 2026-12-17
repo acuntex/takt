@@ -28,7 +28,7 @@ pub struct Line {
 }
 
 /// The lines of a recording, in their order. A line that is no JSON object with a `t` and a
-/// `name` is skipped. The only reader of the format: `replay::load_lines` uses it too.
+/// `name` is skipped. The only reader of the format.
 pub fn lines(text: &str) -> Vec<Line> {
     let mut first = None;
     text.lines()
