@@ -127,6 +127,9 @@ async function take(ma, { playerId, clientId }, uri, dir) {
   });
   await sleep(1000);
   await nobodyElsePlays(ma, clientId);
+  // This one track and nothing after it, whatever the queue was set to.
+  await ma("player_queues/autoplay", { queue_id: playerId, autoplay_enabled: false });
+  await ma("player_queues/repeat", { queue_id: playerId, repeat_mode: "off" });
   await ma("player_queues/play_media", { queue_id: playerId, media: uri, option: "replace" });
   const chunks = path.join(dir, "chunks.jsonl");
   const began = Date.now();
