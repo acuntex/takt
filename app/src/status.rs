@@ -54,6 +54,8 @@ pub struct Status {
     pub seeking: bool,
     /// The TV's volume on its 0 to 100 scale, when it has reported one.
     pub volume: Option<u8>,
+    /// The audio route of the TV's last volume reading, such as `mastervolume_ext_speaker_arc`.
+    pub volume_scenario: Option<String>,
     pub muted: bool,
     pub server: String,
     pub player_name: String,
@@ -65,6 +67,16 @@ pub struct Status {
 impl Status {
     pub fn parse(json: &str) -> Result<Self, String> {
         serde_json::from_str(json).map_err(|e| format!("status: {e}"))
+    }
+
+    /// The TV's own level. An external speaker (ARC, optical) rules the loudness itself: the TV
+    /// cannot know it, whatever number it reports.
+    pub fn tv_level(&self) -> Option<u8> {
+        let external = self
+            .volume_scenario
+            .as_deref()
+            .is_some_and(|s| s.starts_with("mastervolume_ext_speaker"));
+        self.volume.filter(|_| !external)
     }
 }
 
@@ -102,6 +114,7 @@ mod tests {
                 metadata_revision: 12,
                 seeking: true,
                 volume: Some(23),
+                volume_scenario: Some("mastervolume_tv_speaker".into()),
                 muted: true,
                 server: "192.0.2.10:8927".into(),
                 player_name: "Living Room".into(),

@@ -2,8 +2,8 @@
 //!
 //! The chip appears for 1.5 s after each volume or mute change the daemon reports; it comes in
 //! over 250 ms and leaves over 200 ms (S 8.3). The first report after the app starts or the link
-//! comes back only records the level: nothing changed, so nothing shows. The app never changes the
-//! volume.
+//! comes back only records the level: nothing changed, so nothing shows. Without a level there is
+//! no chip at all. The app never changes the volume.
 
 use std::time::{Duration, Instant};
 
@@ -56,8 +56,9 @@ impl Chip {
         }
         self.stale_seq = None;
         let Some(level) = volume else {
-            // No level yet: forget, so the next report is not a change.
-            self.seen = None;
+            // No level (yet, or an external speaker rules): no chip, and forget, so the next
+            // report is not a change.
+            *self = Self::new(now);
             return;
         };
         let current = (level, muted);
@@ -187,6 +188,19 @@ mod tests {
             chip.amount(at(t0, 6300)) > 0.9,
             "after that, changes show again"
         );
+    }
+
+    #[test]
+    fn losing_the_level_takes_the_chip_away_and_the_next_report_does_not_bring_it_back() {
+        let t0 = Instant::now();
+        let mut chip = Chip::new(t0);
+        chip.observe((Some(30), false), true, 1, t0);
+        chip.observe((Some(31), false), true, 2, at(t0, 100));
+        chip.observe((None, true), true, 3, at(t0, 600));
+        assert_eq!(chip.shown(), None);
+        // The level is back while the old chip would still be up: recorded, not shown.
+        chip.observe((Some(31), false), true, 4, at(t0, 700));
+        assert_eq!(chip.amount(at(t0, 1000)), 0.0);
     }
 
     #[test]
