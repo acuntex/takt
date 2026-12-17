@@ -32,6 +32,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use syncspin_client::{AudioFormat, AudioFrame, Codec, Sink as ClientSink};
 
 use super::process::{Sink as ProcessSink, DEFAULT_DECODER, DEFAULT_PLAYER};
+use crate::onset::LEAD;
 use crate::visual::SharedAudioVisual;
 
 /// Encoded frames the client may queue ahead of the decoder.
@@ -122,6 +123,10 @@ enum Command {
     },
     Write {
         data: Vec<u8>,
+        done: SyncSender<Result<()>>,
+    },
+    Silence {
+        samples: u32,
         done: SyncSender<Result<()>>,
     },
     Flush {
@@ -216,6 +221,25 @@ impl ClientSink for GstSink {
         };
         self.counters.frames.fetch_add(1, Ordering::Relaxed);
         request(&self.commands, |done| Command::Write { data, done })?
+    }
+
+    /// Fills the gap dropped frames left, so the audio after it stays on the server timeline.
+    ///
+    /// The player's buffer keeps running while frames are dropped and holds [`LEAD`] at most. A
+    /// shorter gap leaves it thinner by that much, and everything after would be heard early;
+    /// silence of the same length restores it. After a gap of [`LEAD`] or more it has run dry, and
+    /// `pacat` prebuffers back onto the timeline by itself.
+    fn skipped(&mut self, duration: Duration) -> Result<()> {
+        if duration >= LEAD {
+            return Ok(());
+        }
+        // Whole sample frames at 48 kHz, so the channels stay in place.
+        let samples = ((duration.as_micros() * 48 + 500) / 1000) as u32;
+        eprintln!(
+            "[takt] filling {} ms of dropped audio with silence",
+            duration.as_millis()
+        );
+        request(&self.commands, |done| Command::Silence { samples, done })?
     }
 
     /// Drops decoded audio buffered in the daemon's bridge.
@@ -352,6 +376,11 @@ impl Runner {
                     self.refresh(&pipeline);
                     let _ = done.send(result);
                 }
+                Command::Silence { samples, done } => {
+                    let result = runtime.block_on(pipeline.write_silence(samples));
+                    self.refresh(&pipeline);
+                    let _ = done.send(result);
+                }
                 Command::Flush { done } => {
                     runtime.block_on(pipeline.flush());
                     self.refresh(&pipeline);
@@ -422,6 +451,17 @@ impl Pipeline {
     async fn write(&self, data: &[u8]) -> Result<()> {
         match &self.sink {
             Some(sink) => sink.write_pcm(data).await,
+            None => Err(anyhow!("the audio pipeline is not open")),
+        }
+    }
+
+    /// Hands the player `samples` sample frames of silence.
+    async fn write_silence(&self, samples: u32) -> Result<()> {
+        match &self.sink {
+            Some(sink) => {
+                sink.write_silence(samples).await;
+                Ok(())
+            }
             None => Err(anyhow!("the audio pipeline is not open")),
         }
     }

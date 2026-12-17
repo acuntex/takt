@@ -8,6 +8,7 @@
 #   silent            stay alive without producing any output
 #   delayed           sleep 0.5s, emit FAKE_GST_MARKER once, then stay alive silently
 #   stdin             copy encoded stdin to FAKE_GST_STDIN_FILE, stay alive silently
+#   echo              copy stdin to stdout, so what the sink forwards reaches the player
 #   exit              exit immediately (after recording the PID)
 # It records its PID so the test can cross-check liveness against the supervisor's child
 # handle.
@@ -15,7 +16,7 @@
 # Environment:
 #   FAKE_GST_PID_FILE    path to write this process's PID to (default /tmp/fake-gst.pid)
 #   FAKE_GST_MARKER      marker bytes emitted in stream/delayed mode (default TAKT_PCM_FRAME)
-#   FAKE_GST_MODE        stream | burst | file | silent | delayed | stdin | exit (default stream)
+#   FAKE_GST_MODE        stream | burst | file | silent | delayed | stdin | echo | exit (default stream)
 #   FAKE_GST_BURST_BYTES bytes emitted in burst mode (default 150000)
 #   FAKE_GST_PCM_FILE    raw PCM file emitted in file mode (default /tmp/fake-gst.pcm)
 #   FAKE_GST_STDIN_FILE  file receiving the encoded stream in stdin mode (default /tmp/fake-gst.stdin)
@@ -39,6 +40,9 @@ case "$mode" in
         # decoder exit to the pump even though this fake never produces PCM.
         exec 3>&1
         exec cat > "$stdin_file"
+        ;;
+    echo)
+        exec cat
         ;;
     burst)
         # Emit a bounded block, then stay alive without further output. `exec` keeps the

@@ -455,3 +455,76 @@ async fn the_sink_reports_the_players_underruns_after_the_next_command() {
     handle.stop().await.expect("stop the pipeline");
     env.cleanup();
 }
+
+/// Runs a sink whose fake decoder echoes its input: writes one frame, reports `skipped`, writes a
+/// second frame and returns what the player received.
+async fn played_around_a_skip(skipped: Duration) -> Vec<u8> {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare();
+    std::env::set_var("FAKE_PACAT_MODE", "cat");
+    std::env::set_var("FAKE_GST_MODE", "echo");
+    let (mut sink, handle) = start();
+    sink.open_stream(flac_format()).expect("open the stream");
+    let out = env.tmp.join("pacat.out");
+    let mut write = |data: &[u8]| {
+        sink.write(
+            AudioFrame::Encoded {
+                codec: Codec::Flac,
+                data,
+            },
+            std::time::Instant::now(),
+        )
+        .expect("write a frame");
+    };
+
+    write(b"frame-1!");
+    let first = b"fLaC\x80\x00\x00\x22frame-1!";
+    assert!(file_starts_with(&out, first, Duration::from_secs(5)).await);
+    sink.skipped(skipped).expect("report the gap");
+    sink.write(
+        AudioFrame::Encoded {
+            codec: Codec::Flac,
+            data: b"frame-2!",
+        },
+        std::time::Instant::now(),
+    )
+    .expect("write a frame");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let played = loop {
+        let played = std::fs::read(&out).expect("read the player's input");
+        if played.ends_with(b"frame-2!") {
+            break played;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second frame did not arrive"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    handle.stop().await.expect("stop the pipeline");
+    env.cleanup();
+    played
+}
+
+#[tokio::test]
+async fn skipped_audio_is_replaced_by_silence_of_its_length() {
+    let played = played_around_a_skip(Duration::from_millis(100)).await;
+
+    let mut expected = b"fLaC\x80\x00\x00\x22frame-1!".to_vec();
+    // 100 ms of S16LE stereo at 48 kHz.
+    expected.extend([0u8; 19_200]);
+    expected.extend(b"frame-2!");
+    assert_eq!(played.len(), expected.len());
+    assert!(
+        played == expected,
+        "the silence sits between the two frames"
+    );
+}
+
+#[tokio::test]
+async fn a_skip_that_drained_the_player_adds_no_silence() {
+    let played = played_around_a_skip(Duration::from_millis(500)).await;
+
+    assert_eq!(played, b"fLaC\x80\x00\x00\x22frame-1!frame-2!");
+}
