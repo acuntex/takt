@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use crate::bar::{Bar, Place};
 use crate::client::Event;
 use crate::music::{Facts, Music};
-use crate::palette::Palette;
 use crate::pixels::{self, Rgba};
 use crate::plane::colours::{derive, Scene};
 use crate::status::{Colors, State, Status};
@@ -98,8 +97,7 @@ pub struct View {
     pub album: String,
     /// 0 to 1.
     pub progress: f32,
-    pub palette: Palette,
-    /// The new screen's colours, held like `palette`.
+    /// The screen's colours, derived from what the server sends.
     pub scene: Scene,
     pub cover: Cover,
     /// The artwork of a new title has not come yet and may still: nothing stands for its cover.
@@ -712,7 +710,6 @@ impl Screen {
             artist,
             album,
             progress: self.progress(now),
-            palette: Palette::resolve(colours.as_ref()),
             scene: derive(colours.as_ref()),
             cover: match (image, &self.held) {
                 (Some(image), _) => Cover::Image(Arc::clone(image)),
@@ -1565,14 +1562,14 @@ mod tests {
     #[test]
     fn the_palette_follows_the_status() {
         let (mut screen, now) = (Screen::new(), Instant::now());
-        let brand = screen.view(now).palette;
+        let brand = screen.view(now).scene;
         let mut s = status("One", 0);
         s.color = Some(Colors {
             background_dark: Some([10, 40, 20]),
             ..Colors::default()
         });
         feed(&mut screen, s, now);
-        assert_ne!(screen.view(now).palette, brand);
+        assert_ne!(screen.view(now).scene, brand);
     }
 
     fn colours(title: &str, dark: [u8; 3]) -> Status {
@@ -1587,22 +1584,22 @@ mod tests {
     #[test]
     fn empty_colours_between_songs_hold_the_old_palette() {
         let (mut screen, now) = (Screen::new(), Instant::now());
-        let brand = screen.view(now).palette;
+        let brand = screen.view(now).scene;
         feed(&mut screen, colours("One", [10, 40, 20]), now);
-        let one = screen.view(now).palette;
+        let one = screen.view(now).scene;
         assert_ne!(one, brand);
         // The server sends an all-empty colour object for about a second between two songs.
         let mut gap = status("Two", 0);
         gap.color = Some(Colors::default());
         let later = now + Duration::from_millis(1000);
         feed(&mut screen, gap, later);
-        assert_eq!(screen.view(later).palette, one);
+        assert_eq!(screen.view(later).scene, one);
         feed(
             &mut screen,
             colours("Two", [60, 20, 40]),
             later + Duration::from_millis(1000),
         );
-        let two = screen.view(later + Duration::from_millis(1000)).palette;
+        let two = screen.view(later + Duration::from_millis(1000)).scene;
         assert_ne!(two, one);
         assert_ne!(two, brand);
     }
@@ -1644,7 +1641,7 @@ mod tests {
     #[test]
     fn empty_colours_end_on_the_brand_palette_after_the_hold() {
         let (mut screen, now) = (Screen::new(), Instant::now());
-        let brand = screen.view(now).palette;
+        let brand = screen.view(now).scene;
         feed(&mut screen, colours("One", [10, 40, 20]), now);
         let mut gap = status("One", 0);
         gap.color = Some(Colors::default());
@@ -1652,19 +1649,19 @@ mod tests {
         // The repeated snapshot does not restart the hold.
         let end = now + Duration::from_millis(2000);
         feed(&mut screen, gap, end - Duration::from_millis(500));
-        assert_ne!(screen.view(end - Duration::from_millis(1)).palette, brand);
-        assert_eq!(screen.view(end).palette, brand);
+        assert_ne!(screen.view(end - Duration::from_millis(1)).scene, brand);
+        assert_eq!(screen.view(end).scene, brand);
     }
 
     #[test]
     fn no_colours_at_all_return_to_the_brand_palette_at_once() {
         let (mut screen, now) = (Screen::new(), Instant::now());
-        let brand = screen.view(now).palette;
+        let brand = screen.view(now).scene;
         feed(&mut screen, colours("One", [10, 40, 20]), now);
         let mut stopped = status("One", 0);
         stopped.color = None;
         feed(&mut screen, stopped, now);
-        assert_eq!(screen.view(now).palette, brand);
+        assert_eq!(screen.view(now).scene, brand);
     }
 
     /// A viz event announcing a steady beat every 500 ms from 400 ms on, `count` beats.

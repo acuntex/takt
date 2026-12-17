@@ -191,6 +191,8 @@ struct Mark {
 pub struct Figure {
     hand: Hand,
     pose: Pose,
+    /// The logo pose's stem: cream, or ink on the cream About sheet.
+    logo_stem: Rgb,
     /// How far it is in the rest pose, 0 to 1.
     rest: f32,
     hit: Option<Hit>,
@@ -256,6 +258,7 @@ impl Figure {
         Self {
             hand: Hand::new(),
             pose: Pose::Rest,
+            logo_stem: CREAM,
             rest: 1.0,
             hit: None,
             kick: None,
@@ -291,6 +294,14 @@ impl Figure {
         Self {
             pose: Pose::Logo,
             ..Self::new()
+        }
+    }
+
+    /// The logo with a stem of another colour.
+    pub fn logo_with(stem: Rgb) -> Self {
+        Self {
+            logo_stem: stem,
+            ..Self::logo()
         }
     }
 
@@ -471,7 +482,7 @@ impl Figure {
     fn put(&self, batch: &mut Batch, field: Field, coat: Coat) {
         let grow = coat.grow;
         let (bar, stem) = match self.pose {
-            Pose::Logo => (coat.ink(|_| NEON), coat.ink(|_| CREAM)),
+            Pose::Logo => (coat.ink(|_| NEON), coat.ink(|_| self.logo_stem)),
             _ => (coat.ink(|s| self.bar_colour(s)), coat.ink(|s| s.t)),
         };
         let (tilt, dip) = self.tee();
@@ -774,6 +785,16 @@ mod tests {
             assert_eq!(on_top(&batch, end), Some(solid(NEON)));
             assert_eq!(on_top(&batch, (end.0, end.1 - sign * 2.2 * lift)), None);
         }
+    }
+
+    #[test]
+    fn the_logo_on_cream_has_an_ink_stem_in_the_same_shape() {
+        let ink = [23, 22, 28];
+        let (dark, light) = (drawn(&Figure::logo_with(ink)), drawn(&Figure::logo()));
+        assert_eq!(on_top(&dark, (AXIS, 80.0)), Some(solid(ink)));
+        assert_eq!(on_top(&dark, CROSSING), Some(solid(NEON)));
+        let places = |batch: &Batch| -> Vec<_> { batch.vertices().iter().map(|v| v.pos).collect() };
+        assert_eq!(places(&dark), places(&light));
     }
 
     #[test]

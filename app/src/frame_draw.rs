@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use crate::about_draw::AboutArt;
+use crate::control::Transport;
 use crate::dock::{Dock, Focus, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer};
@@ -21,7 +22,7 @@ use crate::volume_draw::VolumeArt;
 #[derive(Default)]
 pub struct Art {
     dock: Option<DockArt>,
-    // The Settings panel's art and the About card's, built when first shown.
+    // The Settings sheet's art and About's, built when first shown.
     layer: (Option<SettingsArt>, Option<AboutArt>),
     hint: Option<HintArt>,
     volume: Option<VolumeArt>,
@@ -35,7 +36,7 @@ pub struct Moment<'a> {
     pub playing: &'a Playing,
     /// The dock and how far it is in (0 to 1).
     pub dock: (&'a Dock, f32),
-    /// Settings and how far the panel is up (0 to 1).
+    /// Settings and how far the sheet is up (0 to 1).
     pub settings: (&'a Settings, f32),
     /// The restart hint and how far its buttons are in; `None` draws none.
     pub hint: Option<(restart::View, f32)>,
@@ -68,7 +69,7 @@ impl Art {
             dock.seek_target(),
         )
         .filter(|_| playing.active);
-        plane.draw(renderer, fonts, view, cover, seek.as_ref())?;
+        plane.draw(renderer, fonts, view, cover, seek.as_ref(), behind)?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self.volume.get_or_insert_with(VolumeArt::build);
@@ -112,7 +113,7 @@ impl Art {
     }
 }
 
-/// The layer's full-screen dimmer, above the panel.
+/// The layer's full-screen dimmer, above the sheet.
 fn draw_layer_dimmer(renderer: &Renderer, layer_dim: f32) {
     if layer_dim <= 0.0 {
         return;
@@ -126,7 +127,7 @@ fn draw_layer_dimmer(renderer: &Renderer, layer_dim: f32) {
     renderer.fill(full, [0.0, 0.0, 0.0, layer_dim]);
 }
 
-/// Draws the Settings panel at `amount` (0 closed, 1 open).
+/// Draws the Settings sheet at `amount` (0 closed, 1 open).
 fn draw_settings(
     art: &mut (Option<SettingsArt>, Option<AboutArt>),
     renderer: &Renderer,
@@ -140,7 +141,7 @@ fn draw_settings(
         return Ok(());
     }
     let (panel, about) = art;
-    let art = panel.get_or_insert_with(|| SettingsArt::build(renderer, now));
+    let art = panel.get_or_insert_with(|| SettingsArt::build(now));
     art.draw(
         renderer,
         fonts,
@@ -159,23 +160,25 @@ fn draw_settings(
             delay_ms: settings.delay(),
             reaction: settings.reaction(),
             version: env!("CARGO_PKG_VERSION"),
-            palette: &view.palette,
         },
     )?;
     let card = settings.about_amount(now);
     if card > 0.0 {
-        about
-            .get_or_insert_with(|| AboutArt::build(renderer))
-            .draw(
-                renderer,
-                fonts,
-                card,
-                &view.palette,
-                env!("CARGO_PKG_VERSION"),
-                settings.pressed() == Some(settings::Row::Close),
-            )?;
+        about.get_or_insert_with(|| AboutArt::build(now)).draw(
+            renderer,
+            fonts,
+            (card, now),
+            env!("CARGO_PKG_VERSION"),
+            settings.pressed() == Some(settings::Row::Close),
+        )?;
     }
     Ok(())
+}
+
+/// The command the disc shows: none once the stage steps aside (`behind` above 0), since the
+/// cover the disc belongs on has then sunk.
+fn disc_on_cover(sent: Option<(Transport, Instant)>, behind: f32) -> Option<(Transport, Instant)> {
+    sent.filter(|_| behind <= 0.0)
 }
 
 /// The controls at `amount` (0 hidden, 1 shown) and the disc on the cover after a command.
@@ -187,7 +190,7 @@ fn draw_dock(
     plane: &Plane,
 ) -> Result<(), String> {
     let (now, playing) = (moment.now, moment.playing);
-    let sent = dock.last_sent();
+    let sent = disc_on_cover(dock.last_sent(), moment.settings.1);
     let disc = sent.is_some_and(|(_, at)| {
         now.saturating_duration_since(at).as_secs_f32() * 1000.0 < controls::DISC_MS
     });
@@ -211,4 +214,18 @@ fn draw_dock(
             layout: plane.layout(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_disc_floats_beside_the_sheet_where_the_cover_was() {
+        let sent = Some((Transport::Pause, Instant::now()));
+        assert_eq!(disc_on_cover(sent, 0.0), sent);
+        for behind in [0.01, 0.5, 1.0] {
+            assert_eq!(disc_on_cover(sent, behind), None, "{behind}");
+        }
+    }
 }

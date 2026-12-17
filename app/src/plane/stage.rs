@@ -17,7 +17,7 @@ use super::figure::{Figure, Pose};
 use super::floor::Kicks;
 use super::hand::Landing;
 use super::knowledge::Knowledge;
-use super::layout::{Layout, CENTRE, PLANE};
+use super::layout::{away, Layout, CENTRE, PLANE};
 use super::legend::{self, Seen, Visit};
 use super::legend_draw::Legends;
 use super::mist::{Burst, Mist};
@@ -39,6 +39,7 @@ use crate::palette::{luma, mix, scale, set_luma};
 use crate::pixels::Rgba;
 use crate::react::BANDS;
 use crate::screen::{Cover, Empty, Mode, View};
+use crate::sheet::SLIDE;
 use crate::text::{Face, Fonts};
 use crate::wrap;
 
@@ -340,6 +341,13 @@ fn words(slot: &mut (Option<u64>, String), ms: u64, make: fn(u64) -> String) -> 
     text
 }
 
+/// The words the empty screen `kind` shows: none while the sheet is `aside`.
+fn idle_words(idle: &Option<(Idle, Words)>, kind: Empty, aside: f32) -> Option<&Words> {
+    idle.as_ref()
+        .filter(|i| i.0.kind == kind && aside <= 0.0)
+        .map(|i| &i.1)
+}
+
 pub struct Stage {
     /// The drift counts from here.
     origin: Instant,
@@ -354,6 +362,8 @@ pub struct Stage {
     hint: Legends,
     empty: EmptyScreen,
     layout: Layout,
+    /// How far the stage stands aside for the settings sheet, in this frame (0 to 1).
+    aside: f32,
     /// The track change, what is on the stage, and the newest pictures until their moment comes.
     change: Change,
     shown: Parts,
@@ -410,6 +420,7 @@ impl Stage {
             hint: Legends::new(),
             empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
+            aside: 0.0,
             change: Change::new(),
             shown: Parts::default(),
             next: None,
@@ -698,7 +709,7 @@ impl Stage {
     /// How the cover stands this frame: its dance, sunk when the link is lost and as it changes.
     /// `None` while no cover stands.
     fn moves(&self) -> Option<Moves> {
-        let down = self.change.cover()? * (cover::SIDE + BELOW);
+        let down = self.change.cover()?.max(self.aside) * (cover::SIDE + BELOW);
         let moves = sunk(self.moves, self.light);
         Some(Moves {
             sink: moves.sink + down,
@@ -711,7 +722,7 @@ impl Stage {
         let (words, share) = (self.shown.words.as_ref()?, self.change.title()?);
         let fitted = &words.title.0;
         let height = title::pitch(fitted.size) * fitted.lines.len() as f32;
-        Some((words, share * (height + BELOW)))
+        Some((words, share.max(self.aside) * (height + BELOW)))
     }
 
     /// The circle of the new colours, around the figure.
@@ -724,7 +735,26 @@ impl Stage {
 
     /// The frame. `cover` is how far the controls or Settings are in: the key hints give way to them;
     /// `seek` is the seek handle to show on a track's floor.
+    /// `aside` moves the stage out of the settings sheet's way (0 to 1): cover, title and texts
+    /// leave, the rest keeps playing.
     pub fn draw(
+        &mut self,
+        renderer: &Renderer,
+        fonts: &Fonts,
+        view: &View,
+        cover: f32,
+        seek: Option<&Seek>,
+        aside: f32,
+    ) -> Result<(), String> {
+        self.aside = aside;
+        let rest = self.layout;
+        self.layout = rest.aside(aside);
+        let drawn = self.draw_screen(renderer, fonts, view, cover, seek);
+        self.layout = rest;
+        drawn
+    }
+
+    fn draw_screen(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
@@ -746,11 +776,7 @@ impl Stage {
                 kind,
                 layout: self.layout,
                 seconds: self.seconds,
-                words: self
-                    .idle
-                    .as_ref()
-                    .filter(|i| i.0.kind == kind)
-                    .map(|i| &i.1),
+                words: idle_words(&self.idle, kind, self.aside),
                 figure: &self.figure,
                 hints,
             };
@@ -876,7 +902,10 @@ impl Stage {
             }
             let reacting = &self.reacting;
             let hand = scenes.ink(|s| s.hand(reacting.energy));
+            // The markers were placed on the stage at rest.
+            let moved = -SLIDE * self.aside;
             for marker in reacting.markers.iter().flatten() {
+                let marker = marker.shifted(moved);
                 let r = marker.h / 2.0;
                 let y = marker.y + r;
                 let (a, b) = ((marker.x + r, y), (marker.x + marker.w - r, y));
@@ -893,7 +922,7 @@ impl Stage {
         }
         dim(light.text);
         if self.change.texts() && renderer.layer(Layer::Texts) {
-            let places = texts::places(layout);
+            let places = texts::places(layout).lowered(away(self.aside));
             let mark = texts::mark(self.mode);
             let colour = scenes.ink(|s| line_colour(s, self.settled));
             let at = places.knowledge;
@@ -1810,6 +1839,37 @@ mod tests {
         assert_eq!(stage.moves, dancing, "it sinks as it stands");
         stage.change(0.5, &next);
         assert_eq!(stage.moves, Moves::REST);
+    }
+
+    #[test]
+    fn the_empty_screen_s_words_stand_only_for_it_and_without_the_sheet() {
+        let nothing = empty_view(Empty::Nothing);
+        let (stage, _) = standing(&nothing);
+        assert!(idle_words(&stage.idle, Empty::Nothing, 0.0).is_some());
+        assert!(
+            idle_words(&stage.idle, Empty::Restart, 0.0).is_none(),
+            "another screen's"
+        );
+        assert!(idle_words(&stage.idle, Empty::Nothing, 0.01).is_none());
+    }
+
+    #[test]
+    fn cover_and_title_sink_as_the_sheet_comes_in() {
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let (mut stage, _) = standing(&v);
+        let height = {
+            let fitted = &stage.shown.words.as_ref().unwrap().title.0;
+            title::pitch(fitted.size) * fitted.lines.len() as f32
+        };
+        stage.aside = 0.5;
+        assert_eq!(stage.moves().unwrap().sink, (cover::SIDE + BELOW) / 2.0);
+        assert_eq!(stage.title().unwrap().1, (height + BELOW) / 2.0);
+        stage.aside = 1.0;
+        assert!(stage.moves().unwrap().sink > cover::SIDE);
+        assert!(stage.title().unwrap().1 > height);
+        stage.aside = 0.0;
+        assert_eq!(stage.moves(), Some(Moves::REST));
     }
 
     #[test]

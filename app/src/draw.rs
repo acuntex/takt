@@ -136,19 +136,17 @@ pub fn tint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 }
 
 impl Rect {
+    /// The same rectangle `dx` px to the right.
+    pub fn shifted(self, dx: f32) -> Self {
+        Self {
+            x: self.x + dx,
+            ..self
+        }
+    }
+
     /// Whether the point is on it: the left and top edges are in, the right and bottom ones out.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
-    }
-
-    /// The same centre, both sides times `s`.
-    pub fn scaled(&self, s: f32) -> Rect {
-        Rect {
-            x: self.x - self.w * (s - 1.0) / 2.0,
-            y: self.y - self.h * (s - 1.0) / 2.0,
-            w: self.w * s,
-            h: self.h * s,
-        }
     }
 }
 
@@ -604,6 +602,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shifted_rect_keeps_its_size() {
+        let r = Rect {
+            x: 10.0,
+            y: 2.0,
+            w: 4.0,
+            h: 6.0,
+        };
+        let s = r.shifted(-3.0);
+        assert_eq!((s.x, s.y, s.w, s.h), (7.0, 2.0, 4.0, 6.0));
+    }
+
+    #[test]
     fn a_rect_holds_its_left_and_top_edge_only() {
         let r = Rect {
             x: 10.0,
@@ -617,20 +627,6 @@ mod tests {
         assert!(!r.contains(20.0, 60.0), "the bottom edge is out");
         assert!(!r.contains(9.9, 30.0));
         assert!(!r.contains(20.0, 19.9));
-    }
-
-    #[test]
-    fn scaling_keeps_the_centre() {
-        let r = Rect {
-            x: 10.0,
-            y: 20.0,
-            w: 40.0,
-            h: 80.0,
-        };
-        let out = r.scaled(1.5);
-        assert_eq!((out.x, out.y, out.w, out.h), (0.0, 0.0, 60.0, 120.0));
-        let out = r.scaled(0.5);
-        assert_eq!((out.x, out.y, out.w, out.h), (20.0, 40.0, 20.0, 40.0));
     }
 
     #[test]

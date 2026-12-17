@@ -20,9 +20,9 @@
 //! - `TAKT_DOCK=play|prev|next|settings|seek|seek+<n>`: the controls with the focus there; `seek+<n>`
 //!   steps the seek forward n times (10 s each).
 //! - `TAKT_POINTER=<x>,<y>`: the pointer there, as a hover would (with a track only).
-//! - `TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done|dim`: the Settings panel
+//! - `TAKT_SETTINGS=pin|reveal|name|longname|delay|reaction|about|done|dim`: the settings sheet
 //!   with the focus on that row; `reveal` shows a PIN, `name` and `longname` edit the name, `about`
-//!   opens the card and `dim` shows the panel dimmed.
+//!   opens About and `dim` shows the sheet dimmed.
 //! - `TAKT_VOLUME=<0-100>|muted`: the volume chip.
 //! - `TAKT_SENT=play|pause|next|prev`: the disc on the cover after that command.
 //! - `TAKT_SESSION=<dir>`: the screen at a moment of a recorded session (see `session`), without a

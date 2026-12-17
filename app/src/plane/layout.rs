@@ -4,6 +4,8 @@
 use std::f32::consts::TAU;
 
 use super::figure::Field;
+use crate::draw::HEIGHT;
+use crate::sheet::SLIDE;
 
 /// The plane's y at rest: sky above, floor below.
 pub const PLANE: f32 = 600.0;
@@ -24,6 +26,12 @@ pub fn drift(seconds: f32) -> (f32, f32) {
     (DRIFT.0 * turn.sin(), DRIFT.1 * (turn * DRIFT_Y_SPEED).sin())
 }
 
+/// How far down the texts under the plane have gone, `share` of the way to the sheet (0 to 1):
+/// at 1 they are off the screen.
+pub fn away(share: f32) -> f32 {
+    share * (HEIGHT as f32 - PLANE)
+}
+
 /// Where the stage stands in one frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
@@ -36,6 +44,14 @@ impl Layout {
     pub fn at(seconds: f32) -> Self {
         let (dx, dy) = drift(seconds);
         Self { dx, dy }
+    }
+
+    /// Moved `share` of the way aside for the settings sheet (0 to 1).
+    pub fn aside(self, share: f32) -> Self {
+        Self {
+            dx: self.dx - SLIDE * share,
+            ..self
+        }
     }
 
     /// The plane's y.
@@ -89,5 +105,22 @@ mod tests {
         assert_eq!(moved.plane, PLANE - 7.0);
         assert_eq!(moved.unit, rest.unit);
         assert!((rest.unit * FIELD_UNITS - FIELD_PX).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_stage_steps_aside_for_the_sheet() {
+        use crate::plane::{cover, texts};
+        let rest = Layout { dx: 7.0, dy: -3.0 };
+        assert_eq!(rest.aside(0.0), rest);
+        let gone = rest.aside(1.0);
+        assert_eq!(gone.figure().x, rest.figure().x - SLIDE);
+        assert_eq!(gone.x(cover::X), rest.x(cover::X) - SLIDE);
+        assert_eq!(gone.plane(), rest.plane());
+        assert_eq!(rest.aside(0.5).dx, rest.dx - SLIDE / 2.0);
+        // The texts below the plane go out at the bottom.
+        assert_eq!(away(0.0), 0.0);
+        assert_eq!(away(1.0), 480.0);
+        let album = texts::places(rest).album.1 - texts::ALBUM_SIZE as f32;
+        assert!(album + away(1.0) > HEIGHT as f32);
     }
 }

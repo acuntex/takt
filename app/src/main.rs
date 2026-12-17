@@ -38,7 +38,7 @@ mod session;
 mod session_draw;
 mod settings;
 mod settings_draw;
-mod shapes;
+mod sheet;
 mod sheet_draw;
 mod status;
 mod still;
@@ -72,9 +72,9 @@ const HIDDEN_POLL: Duration = Duration::from_millis(100);
 /// The controls' slide in and out (S 8.3).
 const DOCK_IN_MS: f32 = plane::controls::IN_MS;
 const DOCK_OUT_MS: f32 = plane::controls::OUT_MS;
-/// The Settings panel's rise, and its leaving at 0.7 times that.
-const SETTINGS_IN_MS: f32 = 500.0;
-const SETTINGS_OUT_MS: f32 = 350.0;
+/// The settings sheet moving in and out, like every layer (S 8.3).
+const SETTINGS_IN_MS: f32 = plane::controls::IN_MS;
+const SETTINGS_OUT_MS: f32 = plane::controls::OUT_MS;
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 /// `SDL_GLattr` red, green, blue and alpha sizes.
@@ -481,7 +481,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         }
         settings.sync_delay(view.output_delay_ms, started);
         settings.sync_name(&view.player);
-        settings.sync_reaction(view.beat_reaction, started);
+        // A choice in Settings shows at once on the stage beside the sheet.
+        view.beat_reaction = settings.sync_reaction(view.beat_reaction, started);
         // The chip follows the daemon's reports; it needs a link that answers.
         volume.observe(
             (view.volume, view.muted),

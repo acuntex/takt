@@ -13,6 +13,7 @@ pub enum Cap {
     LeftRight,
     Up,
     Down,
+    UpDown,
 }
 
 impl Cap {
@@ -21,7 +22,7 @@ impl Cap {
         match self {
             Cap::Ok => Some("OK"),
             Cap::Back => Some("BACK"),
-            Cap::LeftRight | Cap::Up | Cap::Down => None,
+            Cap::LeftRight | Cap::Up | Cap::Down | Cap::UpDown => None,
         }
     }
 
@@ -31,6 +32,7 @@ impl Cap {
             Cap::LeftRight => &[Glyph::Left, Glyph::Right],
             Cap::Up => &[Glyph::Up],
             Cap::Down => &[Glyph::Down],
+            Cap::UpDown => &[Glyph::Up, Glyph::Down],
             Cap::Ok | Cap::Back => &[],
         }
     }
@@ -77,6 +79,14 @@ pub const SEEK: [Item; 2] = [item(Cap::LeftRight, "10 S"), item(Cap::Down, "BUTT
 pub const INERT: [Item; 2] = [item(Cap::Ok, "OPEN"), item(Cap::Back, "CLOSE")];
 pub const CLOSE: [Item; 1] = [item(Cap::Back, "CLOSE")];
 pub const CLOSE_X: f32 = 1236.0;
+
+/// Under the settings sheet.
+pub const SHEET: [Item; 4] = [
+    item(Cap::UpDown, "ROW"),
+    item(Cap::LeftRight, "CHANGE"),
+    item(Cap::Ok, "PRESS"),
+    item(Cap::Back, "CLOSE"),
+];
 
 /// The text sizes of the cap and of the word, and their letter spacing in px.
 pub const CAP_SIZE: i32 = 26;
@@ -256,6 +266,14 @@ mod tests {
         at(&mut visit, 3.0, 1.0);
         assert_eq!(at(&mut visit, 7.0, 0.0), 0.0, "its six seconds are over");
         assert_eq!(at(&mut visit, 8.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn up_and_down_share_one_cap_as_wide_as_left_and_right() {
+        assert_eq!(Cap::UpDown.word(), None);
+        assert_eq!(Cap::UpDown.arrows(), [Glyph::Up, Glyph::Down]);
+        assert_eq!(Cap::UpDown.width(0.0), Cap::LeftRight.width(0.0));
+        assert_eq!(SHEET.map(|i| i.word), ["ROW", "CHANGE", "PRESS", "CLOSE"]);
     }
 
     fn end(at: &[(f32, f32)]) -> f32 {

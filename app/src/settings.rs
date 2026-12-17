@@ -39,7 +39,7 @@ impl Row {
 
 /// The delay moves in steps of this many milliseconds, within the protocol's own bound.
 const STEP_MS: u16 = 10;
-const MAX_DELAY_MS: u16 = 5000;
+pub const MAX_DELAY_MS: u16 = 5000;
 /// The player name is capped at this many characters.
 const NAME_MAX: usize = 40;
 /// How long "Saved" shows under the name.
@@ -55,9 +55,9 @@ const CLOSE_AFTER: Duration = Duration::from_secs(180);
 const LAYER_DIM: f32 = 0.45;
 const DIM_MS: f32 = 1400.0;
 const WAKE_MS: f32 = 600.0;
-/// The About card opens in 500 ms and closes at 0.7 times that.
-const ABOUT_IN_MS: f32 = 500.0;
-const ABOUT_OUT_MS: f32 = 350.0;
+/// The About sheet moves in and out like every layer (design S 8.3).
+const ABOUT_IN_MS: f32 = 250.0;
+const ABOUT_OUT_MS: f32 = 200.0;
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// are all here; the About card is a layer of its own on top (see [`Settings::about_amount`]).
@@ -309,14 +309,16 @@ impl Settings {
     }
 
     /// The daemon reported its beat reaction; it is shown unless a choice is still on its way.
-    pub fn sync_reaction(&mut self, reported: Intensity, now: Instant) {
+    /// Returns the one to show, which the screen takes at once.
+    pub fn sync_reaction(&mut self, reported: Intensity, now: Instant) -> Intensity {
         if let Some((chosen, at)) = self.reaction_sent {
             if reported != chosen && now < at + SENT_TIMEOUT {
-                return;
+                return chosen;
             }
             self.reaction_sent = None;
         }
         self.reaction = reported;
+        reported
     }
 
     /// One level left or right of the current one; the ends do not wrap.
@@ -1025,17 +1027,17 @@ mod tests {
     }
 
     #[test]
-    fn the_card_comes_in_over_500_ms_and_leaves_in_350() {
+    fn the_card_comes_in_over_250_ms_and_leaves_in_200() {
         let t0 = Instant::now();
         let ms = |n: u64| t0 + Duration::from_millis(n);
         let mut s = on_about();
         assert_eq!(s.about_amount(t0), 0.0);
         s.key_at(Key::Ok, t0);
         assert!(s.about_amount(ms(100)) > 0.0 && s.about_amount(ms(100)) < 1.0);
-        assert!((s.about_amount(ms(500)) - 1.0).abs() < 0.001);
+        assert!((s.about_amount(ms(250)) - 1.0).abs() < 0.001);
         s.key_at(Key::Back, ms(1000));
         assert!(s.about_amount(ms(1100)) < 1.0 && s.about_amount(ms(1100)) > 0.0);
-        assert!(s.about_amount(ms(1350)).abs() < 0.001, "gone after 350 ms");
+        assert!(s.about_amount(ms(1200)).abs() < 0.001, "gone after 200 ms");
     }
 
     #[test]
@@ -1165,6 +1167,21 @@ mod tests {
         assert_eq!(s.reaction(), Intensity::Subtle);
         s.sync_reaction(Intensity::Off, t0 + Duration::from_millis(12_000));
         assert_eq!(s.reaction(), Intensity::Off);
+    }
+
+    #[test]
+    fn a_chosen_reaction_is_the_one_to_show_until_the_daemon_gives_up() {
+        let t0 = Instant::now();
+        let mut s = Settings::default();
+        s.open(t0);
+        s.sync_reaction(Intensity::Subtle, t0);
+        for _ in 0..3 {
+            s.key_at(Key::Down, t0);
+        }
+        s.key_at(Key::Right, t0);
+        let old = Intensity::Subtle;
+        assert_eq!(s.sync_reaction(old, t0), Intensity::Lively, "at once");
+        assert_eq!(s.sync_reaction(old, t0 + SENT_TIMEOUT), old, "not taken");
     }
 
     #[test]
