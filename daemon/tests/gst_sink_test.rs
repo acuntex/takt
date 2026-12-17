@@ -487,10 +487,21 @@ async fn played_around_skips(skips: &[Duration]) -> (Vec<u8>, bool) {
     let player = read_pid_file(&pid_file, Duration::from_secs(5))
         .await
         .expect("the player's pid");
-    for &skipped in skips {
-        sink.skipped(skipped).expect("report the gap");
-    }
-    write(&mut sink, b"frame-2!");
+    // The sink's calls block until the sink thread answers. Run them on a thread of their own, so a
+    // sink that never answers fails the test instead of hanging the whole run.
+    let skips = skips.to_vec();
+    let (done, answered) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        for skipped in skips {
+            sink.skipped(skipped).expect("report the gap");
+        }
+        write(&mut sink, b"frame-2!");
+        let _ = done.send(sink);
+    });
+    let _sink = tokio::time::timeout(Duration::from_secs(5), answered)
+        .await
+        .expect("the sink answered the skips and the second frame")
+        .expect("the sink thread finished");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let played = loop {
