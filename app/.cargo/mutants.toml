@@ -166,4 +166,14 @@ exclude_re = [
   # `phase < 0.5` against `<=` in `Groove::step`: at exactly half a beat the knees' curve is 0, so the
   # newest and the coming depth give the same sink.
   '^src/plane/cover\.rs:\d+:30: replace < with <= in Groove::step',
+  # The sky's waves: `life > LIT_LIFE` against `>=` differs only when a float lands exactly on 0.15;
+  # `share > 0.0` against `>=` never differs, because a wave with no share is never sent.
+  '^src/plane/wave\.rs:\d+:(23|63): replace > with >= in at$',
+  # A low onset is new when it is younger than the last one by more than SAME_ONSET; `<` against `<=`
+  # differs only when the ages differ by exactly that.
+  '^src/plane/wave\.rs:\d+:46: replace < with <= in Swell::step',
+  # A dot's ink with `lift >= 0.0`: `set_luma(ink, luma(ink) + 0.0)` gives the same ink back.
+  '^src/plane/sky\.rs:\d+:31: replace > with >= in Sky::draw',
+  # A mist disc is drawn while `height > LOW`; `>=` differs only on a height of exactly -2 px.
+  '^src/plane/mist\.rs:\d+:25: replace > with >= in Mist::discs',
 ]

@@ -24,9 +24,11 @@ pub enum Layer {
     Sky,
     /// The floor's skyline from the spectrum.
     Ridge,
+    /// The stage's mist at the ictus.
+    Mist,
 }
 
-const ALL: [(Layer, &str); 9] = [
+const ALL: [(Layer, &str); 10] = [
     (Layer::Room, "room"),
     (Layer::Brand, "brand"),
     (Layer::Cover, "cover"),
@@ -36,6 +38,7 @@ const ALL: [(Layer, &str); 9] = [
     (Layer::Figure, "figure"),
     (Layer::Sky, "sky"),
     (Layer::Ridge, "ridge"),
+    (Layer::Mist, "mist"),
 ];
 
 /// The layers that are left out.
@@ -89,6 +92,13 @@ mod tests {
             let left_out = matches!(name, "room" | "title" | "figure");
             assert_eq!(layers.on(layer), !left_out, "{name}");
         }
+    }
+
+    #[test]
+    fn the_mist_can_be_left_out_alone() {
+        let layers = Layers::parse("mist");
+        assert!(!layers.on(Layer::Mist));
+        assert!(layers.on(Layer::Sky) && layers.on(Layer::Figure));
     }
 
     #[test]

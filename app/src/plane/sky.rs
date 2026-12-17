@@ -4,11 +4,12 @@
 
 use super::cover;
 use super::layout::{Layout, DRIFT, PLANE};
+use super::wave::{Swell, REACH};
 use crate::art;
 use crate::batch::Batch;
 use crate::draw::{tint, WIDTH};
 use crate::inks::{self, Inks};
-use crate::palette::{luma, spread};
+use crate::palette::{luma, set_luma, spread};
 use crate::pixels::Rgba;
 
 type Rgb = [u8; 3];
@@ -28,8 +29,6 @@ const CURVE: f32 = 1.15;
 const R_FILLED: f32 = 7.5;
 const FILLED_SPREAD: f32 = 0.35;
 const FILLED_Y: f32 = 24.0;
-/// The largest a dot ever gets, where a wave passes: the grid ends where not even that shows.
-const REACH: f32 = 18.0;
 /// The cover is read in this many samples a side.
 const SAMPLES: u32 = 96;
 /// The shares of the visible part that count as darkest and brightest.
@@ -116,12 +115,24 @@ impl Sky {
         }
     }
 
-    /// Puts the dots into `batch`.
-    pub fn draw(&self, batch: &mut Batch, layout: Layout) {
+    /// Puts the dots into `batch`, as the waves and the inhale of `swell` shape them.
+    pub fn draw(&self, batch: &mut Batch, layout: Layout, swell: &Swell) {
         let inks = self.inks.map(|ink| tint(ink, 1.0));
+        let calm = swell.calm();
         for dot in &self.dots {
             let centre = (dot.x + layout.dx, dot.y + layout.dy);
-            batch.disc(centre, dot.radius, 0.0, inks[dot.tone]);
+            let (radius, lift) = if calm {
+                (dot.radius, 0.0)
+            } else {
+                swell.dot((dot.x, dot.y), dot.radius)
+            };
+            let ink = if lift > 0.0 {
+                let ink = self.inks[dot.tone];
+                tint(set_luma(ink, luma(ink) + lift), 1.0)
+            } else {
+                inks[dot.tone]
+            };
+            batch.disc(centre, radius, 0.0, ink);
         }
     }
 }
@@ -163,6 +174,7 @@ fn radius(colour: Rgb, light: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::wave::LIT_Y;
     use super::*;
 
     const REST: Layout = Layout { dx: 0.0, dy: 0.0 };
@@ -424,6 +436,97 @@ mod tests {
         assert!(other * 50 < sleeve.dots.len(), "{other} differ");
     }
 
+    /// A swell with one wave of `strength` from `x` on the plane, `age` seconds old.
+    fn swell(x: f32, age: f32, strength: f32) -> Swell {
+        use super::super::wave::tests::beat;
+        let mut swell = Swell::new();
+        swell.step(
+            0.0,
+            Some(&beat(1, 0.0, strength, None)),
+            Some((x, 0.0)),
+            1.0,
+        );
+        swell.step(age, Some(&beat(1, age, strength, None)), None, 1.0);
+        swell
+    }
+
+    /// The colour on top `off` px right of the centre of `dot`, drawn at `layout` with `swell`.
+    fn edge(sky: &Sky, swell: &Swell, layout: Layout, dot: Dot, off: f32) -> Option<[u8; 4]> {
+        use crate::batch::tests::top;
+        let mut batch = Batch::default();
+        sky.draw(&mut batch, layout, swell);
+        top(&batch, (dot.x + layout.dx + off, dot.y + layout.dy))
+    }
+
+    fn red() -> Sky {
+        Sky::of(&square(|_, _| [200, 60, 60]))
+    }
+
+    #[test]
+    fn a_wave_grows_and_lights_the_dots_in_its_ring() {
+        let sky = red();
+        let dot = at(&sky, 1210.0, PLANE - LIFT);
+        let d = (dot.x - 960.0).hypot(dot.y - PLANE);
+        // The front 50 px past the dot.
+        let swell = swell(960.0, (d + 50.0) / 1150.0, 1.0);
+        let [r, g, b] = sky.inks[dot.tone];
+        let lit = set_luma([r, g, b], luma([r, g, b]) + LIT_Y);
+        let ring = edge(&sky, &swell, REST, dot, R_FILLED + 2.0);
+        assert_eq!(ring, Some([lit[0], lit[1], lit[2], 255]));
+        // A dot far from the ring stays as it was, in its own ink.
+        let far = at(&sky, 200.0, 100.0);
+        assert_eq!(edge(&sky, &swell, REST, far, R_FILLED + 1.0), None);
+        assert_eq!(edge(&sky, &swell, REST, far, 0.0), Some([r, g, b, 255]));
+    }
+
+    #[test]
+    fn the_trough_thins_the_dots_behind_the_ring() {
+        let sky = red();
+        let dot = at(&sky, 1210.0, PLANE - LIFT);
+        let d = (dot.x - 960.0).hypot(dot.y - PLANE);
+        let swell = swell(960.0, (d + 115.0 + 60.0) / 1150.0, 1.0);
+        assert_eq!(edge(&sky, &swell, REST, dot, R_FILLED - 0.5), None);
+        assert!(edge(&sky, &swell, REST, dot, 0.0).is_some());
+    }
+
+    #[test]
+    fn the_dots_inhale_before_the_beat() {
+        use super::super::wave::tests::beat;
+        let sky = red();
+        let mut swell = Swell::new();
+        swell.step(0.0, Some(&beat(1, 0.5, 1.0, Some((0.0, 1.0)))), None, 1.0);
+        let r = R_FILLED * (1.0 - swell.inhale());
+        let dot = at(&sky, 300.0, 300.0);
+        assert!(r < R_FILLED - 1.0);
+        assert!(edge(&sky, &swell, REST, dot, r - 0.5).is_some());
+        assert_eq!(edge(&sky, &swell, REST, dot, r + 0.5), None);
+    }
+
+    #[test]
+    fn no_dot_grows_past_reach() {
+        use super::super::wave::tests::beat;
+        let sky = Sky::of(&square(|_, _| [255; 3]));
+        let dot = at(&sky, 1210.0, PLANE - LIFT);
+        let d = (dot.x - 960.0).hypot(dot.y - PLANE);
+        let mut swell = Swell::new();
+        for _ in 0..3 {
+            swell.step(0.0, Some(&beat(1, 0.0, 1.0, None)), Some((960.0, 0.0)), 1.0);
+        }
+        swell.step(d / 1150.0 + 0.01, Some(&beat(1, 0.1, 1.0, None)), None, 1.0);
+        assert!(edge(&sky, &swell, REST, dot, REACH - 0.5).is_some());
+        assert_eq!(edge(&sky, &swell, REST, dot, REACH + 0.5), None);
+    }
+
+    #[test]
+    fn the_waves_move_with_the_stage() {
+        let sky = red();
+        let dot = at(&sky, 1210.0, PLANE - LIFT);
+        let d = (dot.x - 960.0).hypot(dot.y - PLANE);
+        let swell = swell(960.0, (d + 50.0) / 1150.0, 1.0);
+        let drift = Layout { dx: 11.0, dy: -7.0 };
+        assert!(edge(&sky, &swell, drift, dot, R_FILLED + 2.0).is_some());
+    }
+
     #[test]
     fn the_sky_moves_with_the_stage() {
         use crate::batch::tests::top;
@@ -431,7 +534,7 @@ mod tests {
         let dot = at(&sky, 900.0, 300.0);
         let mut batch = Batch::default();
         let layout = Layout { dx: 11.0, dy: -7.0 };
-        sky.draw(&mut batch, layout);
+        sky.draw(&mut batch, layout, &Swell::new());
         let [r, g, b] = sky.inks[dot.tone];
         let there = (dot.x + layout.dx, dot.y + layout.dy);
         assert_eq!(top(&batch, there), Some([r, g, b, 255]));
@@ -443,7 +546,7 @@ mod tests {
         // One disc a dot.
         assert_eq!(batch.vertices().len(), sky.dots.len() * 6);
         let mut rest = Batch::default();
-        sky.draw(&mut rest, REST);
+        sky.draw(&mut rest, REST, &Swell::new());
         assert_ne!(rest.vertices()[0].pos, batch.vertices()[0].pos);
     }
 }
