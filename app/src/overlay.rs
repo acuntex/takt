@@ -14,7 +14,7 @@ use crate::plane::controls;
 use crate::plane::layout::Layout;
 use crate::restart::{self, Hint};
 use crate::settings::{self, Act, Settings};
-use crate::{about_draw, restart_draw, settings_draw};
+use crate::{restart_draw, sheet};
 
 /// A layer over the playing screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,9 +139,9 @@ pub fn pointer(
 /// The control under the pointer: the card's Close while About is up, else the panel's controls.
 fn settings_target(settings: &Settings, x: f32, y: f32) -> Option<settings::Row> {
     if settings.about_open() {
-        about_draw::hit(x, y)
+        sheet::about_hit(x, y)
     } else {
-        settings_draw::hit(x, y)
+        sheet::hit(x, y, settings.draft().is_some())
     }
 }
 
@@ -285,7 +285,7 @@ mod tests {
     }
 
     fn row(row: Row) -> (f32, f32) {
-        spot(|x, y| settings_draw::hit(x, y) == Some(row))
+        spot(|x, y| sheet::hit(x, y, false) == Some(row))
     }
 
     #[test]
@@ -480,7 +480,8 @@ mod tests {
         // Over Settings: Done closes it onto the controls.
         let mut w = World::new();
         w.settings.open(w.now);
-        assert_eq!(w.click(pill(), &TRACK), []);
+        let below_done = (pill().0, controls::ROW_Y);
+        assert_eq!(w.click(below_done, &TRACK), []);
         assert!(w.settings.is_open(), "the pill is behind Settings");
         assert_eq!(
             w.click(row(Row::Done), &TRACK),
@@ -505,13 +506,6 @@ mod tests {
         w.pointer(Pointer::Press, row(Row::Pin), &TRACK);
         assert_eq!(w.settings.focus(), Row::Pin);
         assert_eq!(w.settings.pressed(), Some(Row::Pin));
-        // Cancel outside a name edit neither focuses nor presses.
-        let cancel = row(Row::Cancel);
-        w.pointer(Pointer::Move, cancel, &TRACK);
-        assert_eq!(w.settings.focus(), Row::Pin);
-        assert_eq!(w.click(cancel, &TRACK), []);
-        assert_eq!(w.settings.pressed(), None);
-        assert_eq!(w.settings.draft(), None);
     }
 
     #[test]
@@ -521,7 +515,7 @@ mod tests {
         w.pointer(Pointer::Move, row(Row::About), &TRACK);
         assert_eq!(w.click(row(Row::About), &TRACK), []);
         assert!(w.settings.about_open());
-        let close = spot(|x, y| about_draw::hit(x, y) == Some(Row::Close));
+        let close = spot(|x, y| sheet::about_hit(x, y) == Some(Row::Close));
         assert_eq!(w.click(close, &TRACK), []);
         assert!(!w.settings.about_open() && w.settings.is_open());
     }

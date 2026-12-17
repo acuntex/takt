@@ -140,7 +140,7 @@ fn draw_settings(
         return Ok(());
     }
     let (panel, about) = art;
-    let art = panel.get_or_insert_with(|| SettingsArt::build(renderer, now));
+    let art = panel.get_or_insert_with(|| SettingsArt::build(now));
     art.draw(
         renderer,
         fonts,
@@ -159,21 +159,17 @@ fn draw_settings(
             delay_ms: settings.delay(),
             reaction: settings.reaction(),
             version: env!("CARGO_PKG_VERSION"),
-            palette: &view.palette,
         },
     )?;
     let card = settings.about_amount(now);
     if card > 0.0 {
-        about
-            .get_or_insert_with(|| AboutArt::build(renderer))
-            .draw(
-                renderer,
-                fonts,
-                card,
-                &view.palette,
-                env!("CARGO_PKG_VERSION"),
-                settings.pressed() == Some(settings::Row::Close),
-            )?;
+        about.get_or_insert_with(|| AboutArt::build(now)).draw(
+            renderer,
+            fonts,
+            (card, now),
+            env!("CARGO_PKG_VERSION"),
+            settings.pressed() == Some(settings::Row::Close),
+        )?;
     }
     Ok(())
 }

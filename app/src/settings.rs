@@ -39,7 +39,7 @@ impl Row {
 
 /// The delay moves in steps of this many milliseconds, within the protocol's own bound.
 const STEP_MS: u16 = 10;
-const MAX_DELAY_MS: u16 = 5000;
+pub const MAX_DELAY_MS: u16 = 5000;
 /// The player name is capped at this many characters.
 const NAME_MAX: usize = 40;
 /// How long "Saved" shows under the name.

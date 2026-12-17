@@ -234,6 +234,19 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_value_and_its_ring_stay_in_the_row_s_fill() {
+        use crate::button::{Shape, GROW, RING_GAP};
+        for row in [3, 4] {
+            let pill = Shape::pill(value_pill(row)).scaled(1.0 + GROW);
+            let out = pill.radius + RING_GAP;
+            let fill = row_fill(row);
+            assert!(pill.a.0 - out >= fill.x && pill.b.0 + out <= fill.x + fill.w);
+            assert!(pill.a.1 - out >= fill.y && pill.a.1 + out <= fill.y + fill.h);
+            assert!(fill.x >= SHEET_X && fill.x + fill.w <= WIDTH as f32);
+        }
+    }
+
+    #[test]
     fn the_name_leaves_room_for_the_draft_left_of_save() {
         assert!(name_room(true) >= 400.0);
         assert!(name_room(false) > name_room(true));
