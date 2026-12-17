@@ -109,6 +109,9 @@ pub struct Dim {
     ease: Option<Ease>,
     /// Seconds paused without input.
     paused: f32,
+    /// Input came since the last step: that step's time passed before it (a window that was
+    /// hidden steps no frames), so it is not counted as paused without input.
+    touched: bool,
 }
 
 impl Dim {
@@ -116,13 +119,19 @@ impl Dim {
         Self {
             ease: None,
             paused: 0.0,
+            touched: false,
         }
     }
 
     /// `dt` seconds on, in `mode`: the light of this frame.
     pub fn step(&mut self, dt: f32, mode: Mode) -> Light {
+        let counted = if std::mem::take(&mut self.touched) {
+            0.0
+        } else {
+            dt
+        };
         self.paused = match mode {
-            Mode::Paused => self.paused + dt,
+            Mode::Paused => self.paused + counted,
             _ => 0.0,
         };
         let to = target(mode, self.asleep());
@@ -152,6 +161,7 @@ impl Dim {
     pub fn touch(&mut self) -> bool {
         let woke = self.asleep();
         self.paused = 0.0;
+        self.touched = true;
         woke
     }
 
@@ -160,6 +170,7 @@ impl Dim {
     pub fn quiet_for(&mut self, seconds: f32, mode: Mode) -> Light {
         self.ease = None;
         self.paused = 0.0;
+        self.touched = false;
         self.step(seconds, mode)
     }
 
@@ -301,6 +312,20 @@ mod tests {
         assert!(!dim.asleep(), "counted from the touch");
         run(&mut dim, Mode::Paused, 3.0);
         assert!(dim.asleep());
+    }
+
+    #[test]
+    fn the_time_before_a_touch_is_no_pause_without_input() {
+        // Back from Home after eleven minutes: the window showed nothing meanwhile, so the frame
+        // after the touch carries the whole absence.
+        let mut dim = Dim::new();
+        run(&mut dim, Mode::Paused, 1.0);
+        dim.touch();
+        dim.step(660.0, Mode::Paused);
+        assert!(!dim.asleep());
+        assert!(close(run(&mut dim, Mode::Paused, EASE), PAUSED));
+        run(&mut dim, Mode::Paused, LONG_PAUSE + 1.0);
+        assert!(dim.asleep(), "the clock runs again from the touch");
     }
 
     #[test]
