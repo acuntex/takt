@@ -7,9 +7,9 @@ rewrites.
 
 - The daemon depends on `syncspin-client` from crates.io, pinned to `=0.6.0`; a local `syncspin`
   checkout is not needed.
-- Tools: Rust stable with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm, `gitleaks`,
-  `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for builds and
-  deploys `cargo-zigbuild` plus a `zig` binary.
+- Tools: Rust stable (1.89 or newer) with the `armv7-unknown-linux-gnueabi` target, Node 22, pnpm,
+  `gitleaks`, `shellcheck`, Python 3 (read by `build-ipk.sh` and the release generator), and for
+  builds and deploys `cargo-zigbuild` plus a `zig` binary.
 - Once per clone: `pnpm install --frozen-lockfile`, then `pnpm exec lefthook install`. A clone that
   used pre-commit before runs `pre-commit uninstall` first.
 - `TV_PASSWORD` and the MA token files live outside the repository and are never committed.

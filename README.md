@@ -9,6 +9,7 @@ A Music Assistant player for a rooted LG TV.
 [![CI](https://github.com/acuntex/takt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/acuntex/takt/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/acuntex/takt?color=17161c)](https://github.com/acuntex/takt/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-17161c)](LICENSE)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89-17161c)](CONTRIBUTING.md)
 
 Takt turns a rooted LG webOS 4 TV into a Music Assistant player: press play, and the TV plays
 through its own speakers and draws the music.
