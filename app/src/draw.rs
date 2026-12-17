@@ -11,7 +11,9 @@ pub const HEIGHT: u32 = 1080;
 
 const GL_TRIANGLES: u32 = 4;
 const GL_TRIANGLE_STRIP: u32 = 5;
+const GL_ZERO: u32 = 0;
 const GL_ONE: u32 = 1;
+const GL_DST_COLOR: u32 = 0x0306;
 const GL_SRC_ALPHA: u32 = 0x0302;
 const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
 const GL_BLEND: u32 = 0x0BE2;
@@ -495,6 +497,27 @@ impl Renderer {
             (self.gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
             (self.gl.glUseProgram)(self.program);
         }
+    }
+
+    /// Draws `batch` so that it brightens what lies below: a pixel becomes `1 + alpha` times what
+    /// is there, the alpha carrying the shape's edge, so a flat band lifts the picture under it
+    /// without washing it out. The ink's colour must be white; the veil does not darken it. The
+    /// usual blending is put back.
+    pub fn brighten(&self, batch: &Batch) {
+        let veil = self.veil.replace(0.0);
+        // SAFETY: plain state calls on the current context.
+        unsafe { (self.gl.glBlendFuncSeparate)(GL_DST_COLOR, GL_SRC_ALPHA, GL_ZERO, GL_ONE) };
+        self.batch(batch);
+        // SAFETY: as above; the blending set at the start.
+        unsafe {
+            (self.gl.glBlendFuncSeparate)(
+                GL_SRC_ALPHA,
+                GL_ONE_MINUS_SRC_ALPHA,
+                GL_ONE,
+                GL_ONE_MINUS_SRC_ALPHA,
+            )
+        };
+        self.veil.set(veil);
     }
 
     /// Draws every shape of `batch` in one call, back to front, over what is drawn so far; the veil

@@ -3,6 +3,7 @@
 //! the smallest a word may break and the rest is cut with an ellipsis.
 
 use super::layout::Layout;
+use crate::music::Facts;
 use crate::wrap;
 
 /// The sizes tried, largest first.
@@ -16,6 +17,23 @@ pub const LINES: usize = 3;
 /// per size: one line's pitch is both.
 pub const CAP_HEIGHT: f32 = 0.860;
 pub const LEADING: f32 = 0.17;
+
+/// The tick on a beat: its share at the weakest beat (the strongest ticks fully) and its decay in
+/// seconds.
+pub const TICK_BASE: f32 = 0.4;
+pub const TICK_DECAY: f32 = 0.12;
+
+/// How far the title has gone towards its tick colour, 0 to 1: the newest beat's tick while the
+/// next beat is known (`locked`), times the beat reaction's `gain`.
+pub fn tick(facts: &Facts, locked: bool, gain: f32) -> f32 {
+    match facts.beats[0] {
+        Some(beat) if locked => {
+            let strength = beat.strength.clamp(0.0, 1.0);
+            (TICK_BASE + (1.0 - TICK_BASE) * strength) * (-beat.age / TICK_DECAY).exp() * gain
+        }
+        _ => 0.0,
+    }
+}
 
 /// The size and the lines of a title.
 #[derive(Debug, Clone, PartialEq)]
@@ -157,5 +175,61 @@ mod tests {
         }
         // The gap between lines is more than the letters' height: they never touch.
         assert!(pitch(SIZES[0]) > CAP_HEIGHT * SIZES[0] as f32);
+    }
+
+    mod tick {
+        use super::super::*;
+        use crate::music::{Beat, FPeak, Facts, Source};
+        use crate::react::BANDS;
+
+        fn heard(age: f32, strength: f32) -> Facts {
+            Facts {
+                source: Source::Server,
+                confidence: 1.0,
+                downbeats: true,
+                beats: [
+                    Some(Beat {
+                        id: 3,
+                        age,
+                        strength,
+                        downbeat: false,
+                    }),
+                    None,
+                    None,
+                ],
+                next: None,
+                onsets: [None; 3],
+                levels: [0.0; BANDS],
+                f_peak: FPeak {
+                    hz: 0.0,
+                    amplitude: 0.0,
+                },
+                loudness: 0.5,
+                gate: true,
+                energy: 0.5,
+            }
+        }
+
+        fn near(a: f32, b: f32) -> bool {
+            (a - b).abs() < 1e-5
+        }
+
+        #[test]
+        fn the_title_ticks_on_a_beat() {
+            assert!(near(tick(&heard(0.0, 1.0), true, 1.0), 1.0));
+            assert!(near(tick(&heard(0.0, 0.0), true, 1.0), TICK_BASE));
+            let later = tick(&heard(TICK_DECAY, 1.0), true, 1.0);
+            assert!(near(later, (-1.0f32).exp()), "{later}");
+            assert!(near(tick(&heard(0.0, 1.0), true, 0.5), 0.5));
+        }
+
+        #[test]
+        fn no_tick_before_the_lock_with_off_or_without_a_beat() {
+            assert_eq!(tick(&heard(0.0, 1.0), false, 1.0), 0.0);
+            assert_eq!(tick(&heard(0.0, 1.0), true, 0.0), 0.0);
+            let mut none = heard(0.0, 1.0);
+            none.beats = [None; 3];
+            assert_eq!(tick(&none, true, 1.0), 0.0);
+        }
     }
 }

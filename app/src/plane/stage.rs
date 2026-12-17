@@ -6,6 +6,7 @@
 use std::time::Instant;
 
 use super::colours::Scene;
+use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
@@ -240,6 +241,11 @@ pub struct Stage {
     /// The content the worker was last asked for, until its plan is taken.
     wanted: Option<Content>,
     figure: Figure,
+    /// The cover's dance, how it stands this frame, the title's tick and the beat reaction's gain.
+    groove: Groove,
+    moves: Moves,
+    tick: f32,
+    gain: f32,
     knowledge: Knowledge,
     /// How far the knowledge line has settled.
     settled: f32,
@@ -266,6 +272,10 @@ impl Stage {
             shown: None,
             wanted: None,
             figure: Figure::new(),
+            groove: Groove::new(),
+            moves: Moves::REST,
+            tick: 0.0,
+            gain: 0.0,
             knowledge: Knowledge::new(),
             settled: 0.0,
             last: None,
@@ -350,6 +360,10 @@ impl Stage {
         let gain = view.beat_reaction.gain();
         if let Some((facts, place)) = &facts {
             self.figure.step(now, facts, *place, gain, pose(view.mode));
+            let playing = matches!(view.mode, Mode::Playing);
+            self.moves = self.groove.step(dt, facts, *place, gain, playing);
+            self.tick = title::tick(facts, Groove::locked(facts, playing), gain);
+            self.gain = gain;
         }
         let music = facts.as_ref().map(|(facts, place)| {
             let share = if facts.gate { gain } else { 0.0 };
@@ -419,7 +433,11 @@ impl Stage {
             let x = layout.x(title::X);
             for (line, y) in lines.iter().zip(title::baselines(layout, fitted)) {
                 if let Some(line) = line {
-                    line.draw(renderer, (x, y), scene.title);
+                    line.draw(
+                        renderer,
+                        (x, y),
+                        mix(scene.title, scene.title_tick, self.tick),
+                    );
                 }
             }
         }
@@ -502,7 +520,7 @@ impl Stage {
             }
         }
         if pick_cover(content, view) != Pick::Nothing {
-            cover::cut_out(&mut self.sky, self.layout, view.scene.sky);
+            cover::cut_out(&mut self.sky, self.layout, &self.moves, view.scene.sky);
         }
         if figure {
             let field = self.layout.figure();
@@ -516,21 +534,31 @@ impl Stage {
             return;
         }
         let shown = self.shown.as_ref();
-        match pick_cover(shown.map(|s| &s.content), view) {
+        let pick = pick_cover(shown.map(|s| &s.content), view);
+        match pick {
             Pick::Nothing => {}
             Pick::Shown => {
                 if let Some(texture) = shown.and_then(|s| s.cover.as_ref()) {
-                    renderer.draw(texture, cover::rect(self.layout), [1.0; 4]);
+                    let (rect, pivot, degrees) = cover::placed(self.layout, &self.moves);
+                    renderer.draw_tilted(texture, rect, (pivot, degrees), [1.0; 4]);
                 }
             }
             Pick::Sleeve => {
-                let (field, wedge) = cover::sleeve(self.layout);
+                let (field, wedge) = cover::sleeve(self.layout, &self.moves);
                 let [flat, rising] = sleeve_colours(&view.scene).map(|c| tint(c, 1.0));
                 self.back.clear();
-                self.back.rect(field, 0.0, flat);
+                self.back.polygon(&field, 0.0, flat);
                 self.back.polygon(&wedge, 0.0, rising);
                 renderer.batch(&self.back);
             }
+        }
+        // The hat lights the cover, never the sky where none stands yet.
+        let band = cover::band(self.layout, &self.moves).filter(|_| pick != Pick::Nothing);
+        if let Some(band) = band {
+            self.back.clear();
+            let light = tint([255; 3], cover::BAND_LIGHT * self.gain);
+            self.back.polygon(band.points(), 0.0, light);
+            renderer.brighten(&self.back);
         }
     }
 }
