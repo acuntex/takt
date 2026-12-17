@@ -251,7 +251,7 @@ node scripts/picture-test.js app/target/release/takt-app
 ```
 
 It draws ten stills with Mesa's software renderer (six moments of the made-up session on the new
-stage, the shape sheet, the splash, the About card and the controls without a track) and fails when
+stage, the shape sheet, the splash, the About sheet and the controls without a track) and fails when
 the app does not end well (a shader that does not compile or link ends it with the log), writes no
 picture, or a picture is nearly one colour or has far too many colours. The CI job `picture` runs
 it. It compares no reference pictures, since a software GL draws different pixels on different CPUs,

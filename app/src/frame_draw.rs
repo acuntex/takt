@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use crate::about_draw::AboutArt;
+use crate::control::Transport;
 use crate::dock::{Dock, Focus, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer};
@@ -174,6 +175,12 @@ fn draw_settings(
     Ok(())
 }
 
+/// The command the disc shows: none once the stage steps aside (`behind` above 0), since the
+/// cover the disc belongs on has then sunk.
+fn disc_on_cover(sent: Option<(Transport, Instant)>, behind: f32) -> Option<(Transport, Instant)> {
+    sent.filter(|_| behind <= 0.0)
+}
+
 /// The controls at `amount` (0 hidden, 1 shown) and the disc on the cover after a command.
 fn draw_dock(
     art: &mut Option<DockArt>,
@@ -183,7 +190,7 @@ fn draw_dock(
     plane: &Plane,
 ) -> Result<(), String> {
     let (now, playing) = (moment.now, moment.playing);
-    let sent = dock.last_sent();
+    let sent = disc_on_cover(dock.last_sent(), moment.settings.1);
     let disc = sent.is_some_and(|(_, at)| {
         now.saturating_duration_since(at).as_secs_f32() * 1000.0 < controls::DISC_MS
     });
@@ -207,4 +214,18 @@ fn draw_dock(
             layout: plane.layout(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_disc_floats_beside_the_sheet_where_the_cover_was() {
+        let sent = Some((Transport::Pause, Instant::now()));
+        assert_eq!(disc_on_cover(sent, 0.0), sent);
+        for behind in [0.01, 0.5, 1.0] {
+            assert_eq!(disc_on_cover(sent, behind), None, "{behind}");
+        }
+    }
 }
