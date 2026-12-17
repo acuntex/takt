@@ -457,7 +457,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                             &mut settings,
                             &mut dock,
                             &playing,
-                            plane.asleep(),
                             started,
                             &mut luna,
                         );

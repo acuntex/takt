@@ -46,28 +46,22 @@ pub enum Effect {
     Settings(Act),
 }
 
-/// A remote key. `quiet` is whether the screen rests after a long pause (a media key then does not
-/// raise the controls).
-#[allow(clippy::too_many_arguments)]
+/// A remote key.
 pub fn key(
     key: Key,
     hint: &mut Hint,
     settings: &mut Settings,
     dock: &mut Dock,
     playing: &Playing,
-    quiet: bool,
     now: Instant,
     spawn: &mut dyn Spawn,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
     if let Some(transport) = control::media(key) {
         effects.push(Effect::Media(transport));
+        // It raises nothing: the disc on the cover shows it, and open controls stay as they are.
         if playing.active {
             dock.sent(transport, now);
-            // Not over Settings, and not on a screen resting after a long pause.
-            if !settings.is_open() && !quiet {
-                dock.raise(now);
-            }
         }
     }
     // The hint takes its keys before the dock and Settings do; Back closes only the hint.
@@ -235,21 +229,20 @@ mod tests {
             assert!(self.hint.visible());
         }
 
-        fn key_with(&mut self, key: Key, playing: &Playing, quiet: bool) -> Vec<Effect> {
+        fn key_with(&mut self, key: Key, playing: &Playing) -> Vec<Effect> {
             super::key(
                 key,
                 &mut self.hint,
                 &mut self.settings,
                 &mut self.dock,
                 playing,
-                quiet,
                 self.now,
                 &mut self.luna,
             )
         }
 
         fn key(&mut self, key: Key) -> Vec<Effect> {
-            self.key_with(key, &TRACK, false)
+            self.key_with(key, &TRACK)
         }
 
         fn pointer(&mut self, kind: Pointer, (x, y): (f32, f32), playing: &Playing) -> Vec<Effect> {
@@ -401,27 +394,37 @@ mod tests {
     }
 
     #[test]
-    fn a_media_key_sends_its_command_and_shows_it_only_with_a_track() {
-        // (a track, Settings open, resting, raised)
-        for (track, settings, quiet, raised) in [
-            (true, false, false, true),
-            (false, false, false, false),
-            (true, true, false, false),
-            (true, false, true, false),
-        ] {
-            let case = format!("track {track}, settings {settings}, quiet {quiet}");
+    fn a_media_key_sends_its_command_and_raises_nothing() {
+        // (a track, Settings open)
+        for (track, settings) in [(true, false), (false, false), (true, true)] {
+            let case = format!("track {track}, settings {settings}");
             let mut w = World::new();
             if settings {
                 w.settings.open(w.now);
             }
             let playing = if track { TRACK } else { NO_TRACK };
-            let effects = w.key_with(Key::Next, &playing, quiet);
+            let effects = w.key_with(Key::Next, &playing);
             assert_eq!(effects, [Effect::Media(Transport::Next)], "{case}");
-            assert_eq!(w.dock.visible(), raised, "{case}");
-            let shown = w.dock.pending().map(|(focus, _)| focus);
-            assert_eq!(shown, track.then_some(Focus::Next), "{case}");
+            assert!(!w.dock.visible(), "{case}: only the disc shows");
+            let shown = w.dock.last_sent().map(|(transport, _)| transport);
+            assert_eq!(shown, track.then_some(Transport::Next), "{case}");
             assert_eq!(w.settings.is_open(), settings, "{case}: Settings stays");
         }
+    }
+
+    #[test]
+    fn open_controls_stay_open_through_a_media_key_and_wait_anew() {
+        let mut w = World::new();
+        w.key(Key::Ok);
+        w.key(Key::Right);
+        assert!(w.dock.visible());
+        let later = w.now + std::time::Duration::from_secs(5);
+        w.now = later;
+        w.key(Key::Pause);
+        assert!(w.dock.visible(), "it stays open");
+        assert_eq!(w.dock.focus(), Focus::Next, "the focus stays where it was");
+        w.dock.tick(later + std::time::Duration::from_millis(5_900));
+        assert!(w.dock.visible(), "its six seconds began again");
     }
 
     #[test]
@@ -436,9 +439,9 @@ mod tests {
     fn open_settings_is_handled_here() {
         let mut w = World::new();
         // Without a track a raised dock starts on the pill.
-        assert_eq!(w.key_with(Key::Left, &NO_TRACK, false), []);
+        assert_eq!(w.key_with(Key::Left, &NO_TRACK), []);
         assert_eq!(w.dock.focus(), Focus::Settings);
-        assert_eq!(w.key_with(Key::Ok, &NO_TRACK, false), []);
+        assert_eq!(w.key_with(Key::Ok, &NO_TRACK), []);
         assert!(w.settings.is_open());
         assert!(!w.dock.visible());
     }

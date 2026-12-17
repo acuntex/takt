@@ -173,7 +173,7 @@ impl Dock {
                 since: now,
             });
         }
-        self.focus = focus;
+        // The focus stays where it is; open controls wait their time anew.
         self.last_input = now;
         self.last_sent = Some((transport, now));
     }
@@ -183,7 +183,8 @@ impl Dock {
         self.last_sent
     }
 
-    /// Raises the dock for a command sent from a key that does not raise it itself (a media key).
+    /// Raises the dock, as a key does.
+    #[cfg(test)]
     pub fn raise(&mut self, now: Instant) {
         self.visible = true;
         self.last_input = now;
@@ -530,7 +531,7 @@ mod tests {
         let (mut dock, now) = (Dock::new(), Instant::now());
         dock.sent(Transport::Pause, now);
         dock.raise(now);
-        assert!(dock.visible(), "a media key raises the dock");
+        assert!(dock.visible());
         assert_eq!(dock.pending().map(|p| p.0), Some(Focus::Play));
         // The status still says playing: the screen shows paused already.
         assert!(!dock.settle(true, ms(now, 300)));

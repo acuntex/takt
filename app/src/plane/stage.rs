@@ -669,6 +669,7 @@ impl Stage {
     }
 
     /// Whether the screen rests after a long pause.
+    #[cfg(test)]
     pub fn asleep(&self) -> bool {
         self.dim.asleep()
     }
