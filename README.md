@@ -9,28 +9,39 @@ A Music Assistant player for a rooted LG TV.
 [![CI](https://github.com/acuntex/takt/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/acuntex/takt/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/acuntex/takt?color=17161c)](https://github.com/acuntex/takt/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-17161c)](LICENSE)
-![webOS 4](https://img.shields.io/badge/webOS-4.x-17161c)
-![Music Assistant](https://img.shields.io/badge/Music%20Assistant-2.10.x-17161c)
 
-I built Takt because I wanted the TV in my living room to be a proper Music Assistant player — no
-phone in the middle, no cast target, no browser tab that has to stay awake. Press play in Music
-Assistant and the TV fills with album art and plays through its own speakers; the remote does pause,
-skip and volume.
+Takt turns a rooted LG webOS 4 TV into a Music Assistant player: press play, and the TV plays
+through its own speakers and draws the music.
 
-Takt is free-time work: one TV, one network, one person's evenings. There is no support and no
-release schedule; issues are read, but nothing is promised. The Sendspin protocol is still a
-technical preview, so expect rough edges.
+<p align="center">
+  <img src="docs/assets/figure.gif" width="360" alt="Takt's beat figure: a T-shaped figure with a dot above it that conducts the bar and lands on the plane on every beat">
+</p>
 
-![Takt playing a track on a webOS 4 TV](docs/assets/now-playing.png)
+## What it does
 
-## Why this exists
+![The playing screen: a tilted cover standing on a straight edge, the beat figure in the middle, the title in large letters on the right, time, artist and album below, a sky of dots in the cover's colours behind](docs/assets/screen-playing.png)
 
-I built it in the evenings around 10–18 November 2026, mostly to have something to do while waiting
-for Grand Theft Auto VI. The palette is still called _Leonida_ for that reason.
+- A native TV screen built from flat shapes. Cover, beat figure and title stand on a straight edge,
+  the plane, in front of a sky of dots; the colours come from Music Assistant's palette for the
+  track.
+- The screen follows the music: a dot conducts the bar and lands on every beat, the spectrum is the
+  skyline of the floor, a kick brightens it, and a beat sends a wave through the dots.
+- The remote pauses, skips, seeks and changes the volume; the Magic Remote's pointer works too.
+- Leaves the volume to the TV. Music Assistant shows 100 and its slider changes nothing; mute works
+  from both sides.
+- Pauses when you leave the app for another one; the Home overlay alone does not pause.
+- Keeps the screensaver and the panel off while the daemon runs.
+- Plays in sync with other players, with the audio delay row to trim the rest.
+- Finds the server over mDNS if the configured address stops answering at the next start or
+  connection rebuild.
 
-That is the whole connection: Takt is a fan project with no affiliation to Rockstar Games or
-Take-Two and contains no GTA assets, fonts, logos or code. The homage stops at a name, a violet
-night palette and the wait.
+The details of volume and mute, the leave rule and `output_delay_ms` are in
+[`docs/behaviour.md`](docs/behaviour.md).
+
+## What you need
+
+A rooted LG TV with webOS 4.x, the Homebrew Channel, and Music Assistant 2.10.x on the same network.
+No computer, terminal, account or token.
 
 ## Install
 
@@ -41,65 +52,72 @@ Takt is a Homebrew Channel app. Add this repository to the channel:
    URL verbatim, so it has to be exactly this address).
 3. Open the repository list and install **Takt**.
 
-What you need: a rooted LG TV with webOS 4.x, the Homebrew Channel, and Music Assistant 2.10.x on
-the same network. No computer, terminal, account or token.
-
 The install never opens the app. On the first start Takt sets up its service; if the daemon does not
-answer, the app offers a single reboot. Takt is also listed in the central
-[`webosbrew/apps-repo`](https://github.com/webosbrew/apps-repo) once it has passed review there.
+answer, the app offers a single reboot.
 
 ## First run
+
+![The screen when nothing plays: the words "Nothing playing", the player's name and server address, and hints for Settings and Exit](docs/assets/screen-idle.png)
 
 1. If Music Assistant asks whether to allow Takt, approve it. The settings live in
    `/media/internal/takt.json`, so the approval survives a reinstall; back that file up only before
    reflashing or resetting the TV.
 2. Pick Takt as the player in Music Assistant and press play.
-3. In **Settings** on the TV you can name the player. The TV page reads the boot PIN itself (the row
-   is behind **Reveal**); you only type the PIN when writing from another machine.
-4. That's it. The TV UI opens by itself when playback starts.
 
-## Two things to set on the TV
+## Settings
 
-- **Auto Power Off off.** The daemon holds a screensaver veto from service start, which keeps the
-  panel awake, but the idle-to-standby path is the TV's own: without this setting it switches itself
-  off mid-album.
-- **Optional: TV audio delay.** If the TV feeds a soundbar or receiver over ARC/optical, group
-  playback can be tens of milliseconds off. Press **Change** on that row and step in 10 ms while the
-  other player runs until both line up. It applies live and is stored; larger values can be set in
-  the config file.
+![The Settings sheet with the rows Setup PIN, Server, Player name, TV audio delay, Beat reaction and About](docs/assets/screen-settings.png)
 
-## What it does
+Open them with OK when nothing is playing, or from the controls while music plays.
 
-- Plays through the TV's speakers; the remote pauses, skips and changes the volume.
-- Moves the cover with the bass and the kick, with a live spectrum band under it.
-- Leaves the volume to the TV. Music Assistant shows 100 and its slider changes nothing; mute works
-  from both sides.
-- Pauses when you leave the app for another one; the Home overlay alone does not pause.
-- Keeps the screensaver and the panel off while the daemon runs.
-- Keeps several players in sync, with the audio delay row to trim the rest.
-- Finds the server over mDNS if the configured address stops answering at the next start or
-  connection rebuild.
+| Row            | What it does                                                                     |
+| -------------- | -------------------------------------------------------------------------------- |
+| Setup PIN      | The boot PIN, hidden until **Reveal**. Only writes from another machine need it. |
+| Server         | The Music Assistant address and whether Takt is connected to it.                 |
+| Player name    | The name Music Assistant shows. A new name needs a restart of the service.       |
+| TV audio delay | Delay for a soundbar or receiver behind ARC/optical; see below.                  |
+| Beat reaction  | How strongly the screen moves with the music: **Off**, **Subtle** or **Lively**. |
+| About          | The version and credits.                                                         |
 
-The details — volume and mute, the leave rule, `output_delay_ms` — are in
-[`docs/behaviour.md`](docs/behaviour.md).
+Two things to set besides:
 
-## What may break
+- **Auto Power Off off**, in the TV's own settings. The daemon holds a screensaver veto from service
+  start, which keeps the panel awake, but the idle-to-standby path is the TV's own: without this the
+  TV switches itself off mid-album.
+- **Optional: TV audio delay.** If the TV feeds a soundbar or receiver, group playback can be tens
+  of milliseconds off. Step in 10 ms while another player runs until both line up. It applies live
+  and is stored; larger values than the row offers can be set in the config file.
 
+## Known limits and project status
+
+Takt is free-time work: one TV, one network, one person's evenings. There is no support and no
+release schedule; issues are read, but nothing is promised. The Sendspin protocol is still a
+technical preview, so expect rough edges.
+
+- Music Assistant has beat data for a track only from its second play; on a first play Takt
+  estimates the beat from the sound, which works best for steady rhythms. Released Music Assistant
+  marks no downbeats ([#337](https://github.com/acuntex/takt/issues/337)).
+- In Live TV mode the tuner bypasses the PulseAudio sink, so Takt is inaudible there.
 - **Takt does not show up in Music Assistant.** Approve it if asked. After renaming the player,
   restart the TV once so the service reloads.
-- **The TV is silent.** In Live TV mode the tuner bypasses the PulseAudio sink, so Takt is inaudible
-  there; other apps keep their own audio path.
-- **The TV switches itself off.** See Auto Power Off above.
 - **The first start shows “Takt needs one restart”.** Press **Reboot now**; after the reboot the
   daemon starts by itself.
 
-## Learn more
+## Build on it
 
-- [`docs/install.md`](docs/install.md) — build, install, uninstall, manual steps
-- [`docs/configuration.md`](docs/configuration.md) — `takt.json`, PIN, API, server discovery
-- [`docs/behaviour.md`](docs/behaviour.md) — what happens during playback
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — gates and commit conventions
-- [`AGENTS.md`](AGENTS.md) — repository layout, the TV harnesses and the hard rules
+- [`docs/install.md`](docs/install.md): install, uninstall, manual steps
+- [`docs/configuration.md`](docs/configuration.md): `takt.json`, PIN, API, server discovery
+- [`docs/behaviour.md`](docs/behaviour.md): what happens during playback
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): gates and commit conventions
+- [`AGENTS.md`](AGENTS.md): repository layout, the TV harnesses and the hard rules
+
+## Why “Takt”
+
+Takt is German for beat, bar and time; the T of the logo is the plane of the beat and the fall of
+the one. I built it in the evenings around November 2026 because I wanted the TV in my living room
+to be a proper Music Assistant player: no phone in the middle, no cast target, no browser tab that
+has to stay awake. It was also something to do while waiting for Grand Theft Auto VI; Takt has no
+affiliation with Rockstar Games or Take-Two and contains none of their assets, fonts, logos or code.
 
 ## Credits and license
 

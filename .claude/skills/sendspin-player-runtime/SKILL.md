@@ -8,10 +8,10 @@ description:
 # Sendspin player runtime
 
 `daemon/` is a native Rust player: Noise-encrypted Sendspin over WebSocket -> FLAC decode
-(GStreamer) -> PulseAudio sink `pcm_output`. The web UI only talks to the daemon's HTTP API/SSE. The
-Sendspin protocol itself (Noise handshake, session, volume messages, reconnect) lives in the
-external `syncspin` crate, pinned to an exact crates.io version; the daemon only maps its events
-onto the TV and the sink. Bumping it means changing that version in `daemon/Cargo.toml` after
+(GStreamer) -> PulseAudio sink `pcm_output`. The TV app (`app/`) only talks to the daemon's HTTP
+API/SSE. The Sendspin protocol itself (Noise handshake, session, volume messages, reconnect) lives
+in the external `syncspin` crate, pinned to an exact crates.io version; the daemon only maps its
+events onto the TV and the sink. Bumping it means changing that version in `daemon/Cargo.toml` after
 reviewing the upstream changelog.
 
 ## Non-negotiables
@@ -59,7 +59,7 @@ reviewing the upstream changelog.
 | `daemon/src/sink/gst.rs`      | `Sink` impl: gst/pacat pipeline, header priming, flush   |
 | `daemon/src/sink/process.rs`  | GStreamer/pacat children, 1.5 s PCM bridge, analyzer tap |
 | `daemon/src/luna/`            | TV volume events, screensaver veto                       |
-| `daemon/src/http/`            | API, SSE, embedded web assets, `no-store` headers        |
+| `daemon/src/http/`            | API, SSE, `no-store` headers                             |
 | `daemon/src/visual.rs`        | 3-band PCM analyzer, stale fallback to silence           |
 
 ## Verification
@@ -68,8 +68,6 @@ reviewing the upstream changelog.
 cd daemon
 cargo fmt --check
 cargo test          # playback/sink/http/luna/config/... suites
-cd ..
-node scripts/test-visual.js
 ```
 
 Hardware checks: `scripts/tv-ssh.sh 'curl -s http://127.0.0.1:3927/api/status'`,

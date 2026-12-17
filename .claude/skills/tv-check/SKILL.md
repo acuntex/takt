@@ -1,17 +1,19 @@
 ---
 name: tv-check
-description: Inspect the running TV UI and measure the frame rate. Start it with /tv-check.
+description: Inspect the running app on the TV and read its frame times. Start it with /tv-check.
 disable-model-invocation: true
 ---
 
-Inspect the running app on the TV and summarize:
+Inspect the running app on the TV and summarize (reading only; `TV_HOST` and `TV_PASSWORD` as in
+`webos-tv-manual-install`):
 
-1. `node scripts/tv/inspect.js` - page URL/version, document title, body state, fitted title size,
-   sleeve transform and rail geometry.
-2. `node scripts/tv/fps.js 4` - stage vs. plate-hidden frame rate in the same run.
-3. If $ARGUMENTS mentions a visual change, `node scripts/tv/shots.js /tmp tv` and read the
-   screenshots.
+1. `scripts/tv-ssh.sh 'curl -s http://127.0.0.1:3927/api/status'`: state, server, volume.
+2. `scripts/tv-ssh.sh 'sha256sum /proc/$(pgrep -x takt)/exe /proc/$(pgrep -x takt-app)/exe'`: which
+   binaries run.
+3. `scripts/tv-ssh.sh 'grep "^frames" /tmp/takt-app.log | tail -6'`: frame period p50 and p95 (the
+   panel is at 50 Hz, 20 ms) and the frames over 22 ms.
 
-Report: asset version, state/palette, animated true/false, both fps numbers, and anything that looks
-stale (version mismatch, old binary, missing elements). Do not relaunch or reboot the TV. `fps.js`
-hides the artwork plate and reloads the page, so ask first if someone is watching.
+Report state, binary hashes and frame times, and anything that looks stale. There is no screenshot
+of the running TV: for a look question, ask the user what they see, or draw a still on the host
+([`docs/viz-harness.md`](../../../docs/viz-harness.md)) if $ARGUMENTS names a visual change. Do not
+relaunch or reboot the TV.

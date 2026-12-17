@@ -15,8 +15,6 @@ Takt is installed from the **Homebrew Channel** as an IPK. There is no SSH step 
    URL verbatim, so it has to be exactly this address).
 3. Open the repository list and install **Takt**.
 
-Takt also appears in the central `webosbrew/apps-repo` once it is listed there.
-
 ## First start
 
 The install never opens Takt. Start it from the launcher when you want it.
@@ -48,7 +46,7 @@ that file up only before reflashing or resetting the TV.
 
 If `/media/developer/apps` was deleted, the TV keeps running until the next reboot, but the Homebrew
 Channel's service directory is gone, so SSH and root come back only after the Channel is restored.
-Do this before any reboot, and only after the user confirmed it in chat:
+Restore it before you reboot:
 
 1. Download the Homebrew Channel release IPK and its manifest from
    `https://github.com/webosbrew/webos-homebrew-channel/releases` (the version that was installed).
@@ -59,8 +57,8 @@ Do this before any reboot, and only after the user confirmed it in chat:
 4. Do the same for the other apps that were installed (for example PicCap, from its own release
    page); their settings are lost.
 5. Install Takt as in `scripts/install-tv.sh`.
-6. Ask the user, then reboot. The Luna sockets in `/var/run` are recreated by the boot, and the
-   Channel's boot hook restores root and SSH. If `reboot` does nothing, `reboot -f`.
+6. Reboot. The Luna sockets in `/var/run` are recreated by the boot, and the Channel's boot hook
+   restores root and SSH. If `reboot` does nothing, `reboot -f`.
 
 `/media/internal/takt.json` is not touched by any of this.
 

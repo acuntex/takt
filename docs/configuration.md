@@ -46,9 +46,8 @@ role automatically, approve the client key once in the MA interface.
 ## HTTP API
 
 The daemon advertises two optional roles: `artwork@v1`, with one 640×640 album channel (JPEG, 1 MiB
-limit), and `color@v1`, with the six-field palette the server supplies for the track. The TV UI does
-not render either yet: the artwork endpoint and the `artwork_revision` and `color` status fields are
-daemon-side groundwork.
+limit), and `color@v1`, with the six-field palette the server supplies for the track. The TV screen
+draws the cover from the artwork endpoint and takes its colours from the `color` status field.
 
 | Endpoint                  | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

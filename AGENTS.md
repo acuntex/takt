@@ -88,7 +88,7 @@ DRAFT release; it never publishes.
 - Writing endpoints (`/api/transport`, `/api/config`) need the 4-digit boot PIN, and `/api/pin`
   answers **loopback only**. From the host you must read the PIN off the TV screen.
 - The daemon owns the leave rule: a held Lua foreground subscription pauses on a departure, with a 5
-  s query fallback. The page has no leave rule; `GET /api/foreground` stays as the readout.
+  s query fallback. The app has no leave rule; `GET /api/foreground` stays as the readout.
 - The TV volume rules the loudness; the PulseAudio sink `pcm_output` stays at 100 %.
   `TAKT_PULSE_SINK` and `TAKT_CONFIG` override sink and config path.
 - Identifiers are fixed: crate/binary `takt`, app id `com.github.acuntex.takt`, LS2 service

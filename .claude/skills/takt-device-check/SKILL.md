@@ -34,10 +34,11 @@ reinstall; a reboot is the user's question).
 
 These are not optional, and each one has silently passed a check before:
 
-- The app was not closed and reopened after the install, so the page still serves the old assets.
-- The page URL's `?v=` matches while a versioned asset's does not. Compare both observed values from
-  the inspection output with the expected ones: the page URL in `packaging/app-index.html`, the
-  asset queries in `web/index.html`.
+- The app was not closed and reopened after the install, so it still runs the old binary.
+- The running binaries were not compared with the artifact: `sha256sum` of `/proc/<pid>/exe` of
+  `takt` and `takt-app` against the two binaries inside the built IPK.
+- A build tried with `scripts/tv/push-app.sh` was still in place (`--back` restores the installed
+  one).
 - `TAKT_BIN` was exported, so the build packaged yesterday's binary.
 - The `build-ipk.sh` artifact was confused with the Channel one. Both are called
   `com.github.acuntex.takt_<version>_all.ipk`; the device check installs the `build-ipk.sh` one.
@@ -45,13 +46,12 @@ These are not optional, and each one has silently passed a check before:
   API needs its own gate.
 - The evidence claims a test that does not cover the changed file.
 
-For the deeper stale-UI hunt — CDP port, theme state, wrapper versus asset query — follow
-`webos-tv-debugging`.
+For the deeper stale-UI hunt — logs, running binary, a tried build — follow `webos-tv-debugging`.
 
 ## Evidence
 
-The evidence block goes into a PR comment, and it carries the IPK basename and hash, the asset
-version, what was seen, what was not reproducible and with which test, and how the TV was left. No
+The evidence block goes into a PR comment, and it carries the IPK basename and hash, the binary
+hashes, what was seen, what was not reproducible and with which test, and how the TV was left. No
 host, no credentials, no `players` JSON — and no `dist/` path or absolute path.
 
 ## Where the commands are
