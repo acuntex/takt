@@ -25,6 +25,9 @@ const PLAYER_NAME = "Takt video";
 const DAEMON = "127.0.0.1:3927";
 const root = path.resolve(__dirname, "../..");
 
+// The video being written, to be removed when a signal ends the run.
+let unfinished = null;
+
 // Everything started, to be stopped on any way out.
 const running = new Set();
 
@@ -177,16 +180,16 @@ async function render(dir, fps, out) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !name.startsWith("TAKT_"))
   );
-  const seconds = (ms) => ((ms - first) / 1000).toFixed(3);
   const log = fs.openSync(path.join(dir, "render.log"), "w");
-  const part = out.replace(/\.mp4$/, ".part.mp4");
+  const part = song.partOf(out);
+  unfinished = part;
   const app = start(path.join(root, "app/target/release/takt-app"), [], {
     env: {
       ...env,
       SDL_VIDEODRIVER: "offscreen",
       TAKT_SESSION: dir,
-      TAKT_SESSION_AT: seconds(fromMs),
-      TAKT_SESSION_TO: seconds(toMs),
+      TAKT_SESSION_AT: song.appSeconds(fromMs - first),
+      TAKT_SESSION_TO: song.appSeconds(toMs - first),
       TAKT_SESSION_FPS: String(fps),
       TAKT_SESSION_SPLASH: "1",
       TAKT_SHOT: "-",
@@ -213,6 +216,7 @@ async function render(dir, fps, out) {
   if (ended.some((code) => code !== 0)) fs.rmSync(part, { force: true });
   assert.deepStrictEqual(ended, [0, 0], `render failed (app, ffmpeg: ${ended}; see render.log)`);
   fs.renameSync(part, out);
+  unfinished = null;
 }
 
 async function main() {
@@ -239,8 +243,14 @@ async function main() {
     if (playerId) await ma("player_queues/stop", { queue_id: playerId }).catch(() => {});
     for (const child of running) child.kill();
   };
+  const interrupted = async () => {
+    await stop();
+    await Promise.all([...running].map((child) => child.done));
+    if (unfinished) fs.rmSync(unfinished, { force: true });
+    console.error(`the recording is kept in ${work}`);
+  };
   for (const signal of ["SIGINT", "SIGTERM"])
-    process.on(signal, () => stop().finally(() => process.exit(1)));
+    process.once(signal, () => interrupted().finally(() => process.exit(1)));
   // A daemon for each take: it keeps the last title until the next one's metadata is there.
   const record = async () => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -271,8 +281,10 @@ async function main() {
     }
     const track = song.playingTrack(readJsonl(path.join(dir, "events.jsonl"))) || {};
     // A given file was checked before anything started.
+    // Taken too: a name another run is still writing.
+    const taken = (name) => fs.existsSync(name) || fs.existsSync(song.partOf(name));
     const named = () =>
-      song.freeName(path.join(folder, song.fileName(track.artist, track.title)), fs.existsSync);
+      song.freeName(path.join(folder, song.fileName(track.artist, track.title)), taken);
     const out = path.resolve(asked.out || named());
     fs.mkdirSync(path.dirname(out), { recursive: true });
     console.log("rendering");

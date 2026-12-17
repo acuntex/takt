@@ -14,6 +14,7 @@ const { informationGain } = require("./viz/pulse.js");
 const song = require("./viz/song.js");
 const { busyPlayer, fileName, freeName, hasBeats, parseArgs, playingTrack } = song;
 const { ownPlayer, soundtrack, videoCodec, videoWindow } = song;
+const { appSeconds, partOf } = song;
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -216,6 +217,16 @@ assert.strictEqual(hasBeats([viz({ beats: [{ in_ms: 1 }] })]), true);
 // The graphics card encodes where it can, the CPU where it cannot.
 assert.ok(videoCodec(true).includes("h264_nvenc"));
 assert.ok(videoCodec(false).includes("libx264"));
+
+// Rounded down: the app refuses an end past the recording's last line.
+assert.strictEqual(appSeconds(200123.6), "200.123");
+assert.strictEqual(appSeconds(0), "0.000");
+// The colours of HD video, said so in the file.
+for (const nvenc of [true, false]) {
+  const args = videoCodec(nvenc).join(" ");
+  assert.ok(args.includes("out_color_matrix=bt709") && args.includes("-colorspace bt709"), args);
+}
+assert.strictEqual(partOf("/srv/a (2).mp4"), "/srv/a (2).part.mp4");
 
 // Only another player that is playing stands in the way.
 const players = [

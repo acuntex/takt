@@ -118,8 +118,17 @@ function videoCodec(nvenc) {
   const encoder = nvenc
     ? ["h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
     : ["libx264", "-crf", "18"];
-  return ["-c:v", ...encoder, "-pix_fmt", "yuv420p"];
+  // Players read HD video as BT.709; ffmpeg would convert with BT.601 and say nothing.
+  const colours = ["-vf", "scale=out_color_matrix=bt709", "-colorspace", "bt709"];
+  const tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+  return ["-c:v", ...encoder, "-pix_fmt", "yuv420p", ...colours, ...tags];
 }
+
+// A time for the app's session switches, never later than `ms`.
+const appSeconds = (ms) => (Math.floor(ms) / 1000).toFixed(3);
+
+// Where a video is written until it is whole.
+const partOf = (file) => file.replace(/\.mp4$/, ".part.mp4");
 
 // Music Assistant numbers a player itself; the daemon's key is among its identifiers.
 function ownPlayer(players, clientId) {
@@ -136,12 +145,14 @@ function busyPlayer(players, ownId) {
 
 module.exports = {
   USAGE,
+  appSeconds,
   busyPlayer,
   fileName,
   freeName,
   hasBeats,
   ownPlayer,
   parseArgs,
+  partOf,
   playingTrack,
   soundtrack,
   videoCodec,
