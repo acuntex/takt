@@ -246,12 +246,14 @@ impl Music {
         }
     }
 
-    /// A track change, or a clear of everything from the server: only the count of the beats and
-    /// the stream's range go on.
+    /// A track change, or a clear of everything from the server: only the count of the beats, the
+    /// stream's range and the slow energy go on. The energy falls by its own time while nothing is
+    /// heard, so the hand's colour never drops in one frame.
     pub fn clear(&mut self) {
         *self = Self {
             next_id: self.next_id,
             calibration: std::mem::take(&mut self.calibration),
+            energy: self.energy,
             ..Self::new(self.last)
         };
     }
@@ -1347,7 +1349,7 @@ mod tests {
         assert_eq!((facts.source, facts.confidence), (Source::Onsets, 0.0));
         assert_eq!((facts.beats, facts.next), ([None; 3], None));
         assert_eq!((facts.onsets, facts.levels), ([None; 3], [0.0; BANDS]));
-        assert_eq!((facts.loudness, facts.energy), (0.0, 0.0));
+        assert_eq!(facts.loudness, 0.0);
         assert_eq!(facts.f_peak.amplitude, 0.0);
         assert!(facts.gate && facts.downbeats);
     }
@@ -1383,6 +1385,21 @@ mod tests {
         let facts = rig.run_to(5_700);
         assert_eq!(facts.beats[0].unwrap().id, id + 1);
         assert_eq!(facts.beats[1], None);
+    }
+
+    #[test]
+    fn the_slow_energy_goes_on_through_a_clear_and_a_pause() {
+        // A seek clears the music; the hand's colour must not drop with it.
+        let mut rig = in_full_swing();
+        let before = rig.facts.energy;
+        rig.send(r#"{"clear":"all"}"#);
+        rig.music.clear();
+        let after = rig.jump(5_056).energy;
+        assert!((before - after).abs() < 0.05, "{before} {after}");
+        // Paused, nothing is heard: it falls as the energy falls, over seconds.
+        rig.playing = false;
+        let paused = rig.run_to(6_056).energy;
+        assert!(paused < after && paused > after * 0.7, "{after} {paused}");
     }
 
     #[test]
