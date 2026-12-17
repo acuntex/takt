@@ -2,8 +2,7 @@
 // Host harness: runs a scripted session on the TV and reports what the daemon sent and the app did,
 // so a behaviour can be reproduced and measured without anyone at the TV. It restarts the app,
 // starts music through Music Assistant, skips, waits for a title, records the daemon's /events, and
-// ends with one report: the plays (scripts/viz/plays.js), the jumps of the dot and the tilt
-// (replay of the recording through the app's engine), the app's frame log and its trace lines.
+// ends with one report: the plays (scripts/viz/plays.js), the app's frame log and its trace lines.
 //
 //   TAKT_TV_OK=1 TV_HOST=<tv-ip> MA_WS_URL=ws://<music-assistant-host>:8095/ws \
 //   MA_TOKEN_FILE=<token-file> MA_QUEUE=<queue-id> \
