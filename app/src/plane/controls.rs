@@ -31,6 +31,8 @@ pub const HINT: f32 = 0.55;
 /// How far the bottom row sits below its place while hidden: its tallest part, a focused Play with
 /// its ring, is then below the screen.
 pub const SLIDE: f32 = 170.0;
+/// How far below its place a key hint starts.
+pub const HINT_SLIDE: f32 = 120.0;
 /// Controls, hints, the disc and the chip come in over this long and leave over this (S 8.3).
 pub const IN_MS: f32 = 250.0;
 pub const OUT_MS: f32 = 200.0;
@@ -267,6 +269,11 @@ pub fn slide(amount: f32) -> f32 {
     SLIDE * (1.0 - amount.clamp(0.0, 1.0))
 }
 
+/// How far below its place a key hint stands, `amount` in.
+pub fn hint_slide(amount: f32) -> f32 {
+    HINT_SLIDE * (1.0 - amount.clamp(0.0, 1.0))
+}
+
 /// How far something shown for `stay_ms` is in, `age_ms` after it began: in over [`IN_MS`],
 /// out over [`OUT_MS`] at the end of its stay.
 pub fn shown(age_ms: f32, stay_ms: f32) -> f32 {
@@ -416,6 +423,12 @@ mod tests {
             (ahead.ratio, ahead.from, ahead.text.as_str()),
             (0.75, Some(0.25), "0:45")
         );
+    }
+
+    #[test]
+    fn a_hint_starts_120_px_lower() {
+        assert_eq!(hint_slide(0.0), 120.0);
+        assert_eq!(hint_slide(1.0), 0.0);
     }
 
     #[test]

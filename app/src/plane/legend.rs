@@ -2,6 +2,7 @@
 //! they stand; the stage draws them.
 
 use super::controls::{self, Glyph};
+use crate::anim::Curve;
 use crate::screen::Empty;
 
 /// The key a cap shows.
@@ -109,34 +110,51 @@ pub enum Seen {
     Track(u64),
 }
 
-/// The screen that is up and since when, for the hints' time.
+/// The screen that is up and since when, for the hints' time; and since when the controls are
+/// gone again, while the hints come back.
 #[derive(Debug, Default)]
-pub struct Visit(Option<(Seen, f32)>);
+pub struct Visit {
+    up: Option<(Seen, f32)>,
+    covered: bool,
+    back: Option<f32>,
+}
 
 impl Visit {
     /// The screen up at `seconds`, `None` without hints; how far its hints are in, 0 to 1: in over
     /// [`controls::IN_MS`], out over [`controls::OUT_MS`] after six seconds.
     pub fn shows(&mut self, seen: Option<Seen>, seconds: f32) -> f32 {
-        self.0 = seen.map(|kind| match self.0 {
+        self.up = seen.map(|kind| match self.up {
             Some((up, since)) if up == kind => (up, since),
             _ => (kind, seconds),
         });
-        self.0.map_or(0.0, |(_, since)| {
+        self.up.map_or(0.0, |(_, since)| {
             controls::shown((seconds - since) * 1000.0, STAY_MS + controls::OUT_MS)
         })
     }
 
     /// After waking: the hints of the screen up come again from `seconds`.
     pub fn renew(&mut self, seconds: f32) {
-        if let Some((_, since)) = &mut self.0 {
+        if let Some((_, since)) = &mut self.up {
             *since = seconds;
         }
     }
-}
 
-/// A hint's amount under controls that are `dock` in: it gives way to them.
-pub fn give_way(own: f32, dock: f32) -> f32 {
-    own * (1.0 - dock.clamp(0.0, 1.0))
+    /// The hints' amount `own` under controls or Settings that are `cover` in: gone in the frame
+    /// they begin to rise, back only once they are gone, sliding in over [`controls::IN_MS`] if
+    /// some of their six seconds are left.
+    pub fn give_way(&mut self, own: f32, cover: f32, seconds: f32) -> f32 {
+        if cover > 0.0 {
+            self.covered = true;
+            return 0.0;
+        }
+        if std::mem::take(&mut self.covered) {
+            self.back = Some(seconds);
+        }
+        let rise = self.back.map_or(1.0, |back| {
+            Curve::Out.at(((seconds - back) * 1000.0 / controls::IN_MS).min(1.0))
+        });
+        own.min(rise)
+    }
 }
 
 /// Where each item's cap and word start, from the widths of cap and word. The row starts at
@@ -216,9 +234,28 @@ mod tests {
 
     #[test]
     fn a_hint_gives_way_to_the_controls() {
-        assert_eq!(give_way(1.0, 1.0), 0.0, "under open controls");
-        assert_eq!(give_way(0.8, 0.0), 0.8, "back to its own amount");
-        assert_eq!(give_way(1.0, 0.25), 0.75);
+        let mut visit = Visit::default();
+        let track = Some(Seen::Track(1));
+        let at = |visit: &mut Visit, seconds: f32, cover: f32| {
+            let own = visit.shows(track, seconds);
+            visit.give_way(own, cover, seconds)
+        };
+        assert_eq!(at(&mut visit, 0.0, 0.0), 0.0);
+        assert_eq!(at(&mut visit, 1.0, 0.0), 1.0);
+        assert_eq!(
+            at(&mut visit, 1.1, 0.1),
+            0.0,
+            "a cut as the controls begin to rise"
+        );
+        assert_eq!(at(&mut visit, 1.5, 1.0), 0.0);
+        assert_eq!(at(&mut visit, 2.0, 0.5), 0.0, "not while they leave");
+        assert_eq!(at(&mut visit, 2.2, 0.0), 0.0, "only once they are gone");
+        let rising = at(&mut visit, 2.3, 0.0);
+        assert!(rising > 0.0 && rising < 1.0, "then it slides in: {rising}");
+        assert_eq!(at(&mut visit, 2.45, 0.0), 1.0, "over 250 ms");
+        at(&mut visit, 3.0, 1.0);
+        assert_eq!(at(&mut visit, 7.0, 0.0), 0.0, "its six seconds are over");
+        assert_eq!(at(&mut visit, 8.0, 0.0), 0.0);
     }
 
     fn end(at: &[(f32, f32)]) -> f32 {

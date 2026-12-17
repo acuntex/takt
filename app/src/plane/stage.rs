@@ -740,7 +740,7 @@ impl Stage {
             self.draw_splash(renderer);
             return Ok(());
         }
-        let hints = legend::give_way(self.hints, cover);
+        let hints = self.visit.give_way(self.hints, cover, self.seconds);
         if let Some(kind) = kind {
             let frame = empty_draw::Frame {
                 kind,
@@ -764,7 +764,7 @@ impl Stage {
         if hints > 0.0 {
             let colour = mix(self.ground(view), CREAM, controls::HINT);
             let edge = (legend::LEFT, false);
-            let dy = controls::slide(hints);
+            let dy = controls::hint_slide(hints);
             self.hint
                 .draw(renderer, fonts, &legend::PLAYING, edge, colour, dy)?;
         }

@@ -2,7 +2,7 @@
 //! title with its hint and identity below the plane, the running dots, the key hints and the logo.
 
 use super::colours::{without_track, Scenes};
-use super::controls::{slide, HINT};
+use super::controls::{hint_slide, HINT};
 use super::figure::Figure;
 use super::layout::Layout;
 use super::legend;
@@ -231,7 +231,13 @@ impl EmptyScreen {
             _ => return Ok(()),
         };
         let colour = mix(BRAND_DUSK, CREAM, HINT);
-        self.keys
-            .draw(renderer, fonts, items, (edge, right), colour, slide(amount))
+        self.keys.draw(
+            renderer,
+            fonts,
+            items,
+            (edge, right),
+            colour,
+            hint_slide(amount),
+        )
     }
 }

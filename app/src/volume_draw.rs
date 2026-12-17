@@ -11,6 +11,8 @@ use crate::text::Fonts;
 const RIGHT: f32 = 1824.0;
 const TOP: f32 = 54.0;
 const HEIGHT: f32 = 64.0;
+/// How far above its place the chip starts: off the screen.
+const SLIDE: f32 = 130.0;
 const PAD: f32 = 26.0;
 const GAP: f32 = 14.0;
 /// The speaker's room, and how much further "Muted" stands than a level.
@@ -30,7 +32,7 @@ pub fn chip(muted: bool, word_w: f32, amount: f32) -> Rect {
     let w = PAD + ICON + GAP + word_w + if muted { 0.0 } else { GAP + BAR_W } + PAD;
     Rect {
         x: RIGHT - w,
-        y: TOP - (TOP + HEIGHT) * (1.0 - amount.clamp(0.0, 1.0)),
+        y: TOP - SLIDE * (1.0 - amount.clamp(0.0, 1.0)),
         w,
         h: HEIGHT,
     }
@@ -143,6 +145,7 @@ mod tests {
     #[test]
     fn the_chip_slides_from_above_the_screen() {
         let hidden = chip(false, 40.0, 0.0);
+        assert_eq!(hidden.y, TOP - 130.0, "130 px higher");
         assert!(hidden.y + hidden.h <= 0.0, "above the screen");
         let half = chip(false, 40.0, 0.5);
         assert!(half.y > hidden.y && half.y < TOP);
