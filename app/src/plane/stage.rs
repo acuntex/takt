@@ -618,7 +618,7 @@ impl Stage {
             Mode::Brand(kind) => Seen::Empty(kind),
             Mode::Playing | Mode::Paused | Mode::Offline => Seen::Track(view.track),
         };
-        let seen = Some(seen).filter(|_| self.splash.is_none());
+        let seen = self.splash.is_none().then_some(seen);
         self.hints = self.visit.shows(seen, self.seconds);
         self.change(dt, view);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
