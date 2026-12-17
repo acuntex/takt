@@ -1,13 +1,15 @@
 //! The stage of a track: what its elements need made ahead (the cover and the lines of text, on
 //! the worker), the textures of the track on screen, the figure and the knowledge line, and the
-//! frame in the order of the design: sky, cover, title, floor, texts, figure.
+//! frame in the order of the design: sky with its cut-outs, cover, title, floor, texts, figure.
 
 use std::time::Instant;
 
 use super::colours::Scene;
+use super::cutout::{self, CutOut};
 use super::figure::{Figure, Pose};
 use super::knowledge::Knowledge;
-use super::layout::Layout;
+use super::layout::{Layout, PLANE};
+use super::sky::Sky;
 use super::title::{self, Fitted};
 use super::{cover, floor, texts};
 use crate::art;
@@ -80,7 +82,11 @@ pub struct Plan {
     pub content: Content,
     /// The cover at its size; `None` for the sleeve.
     pub cover: Option<Rgba>,
+    /// The cover's dots; `None` for the sleeve, whose colours are the scene's.
+    pub sky: Option<Sky>,
     pub title: (Fitted, Vec<Option<Line>>),
+    /// Clears the dots from around the title.
+    pub cut_out: Option<CutOut>,
     pub artist: Option<Line>,
     pub album: Option<Line>,
 }
@@ -105,15 +111,25 @@ pub fn make(fonts: &Fonts, content: Content) -> Result<Plan, String> {
 }
 
 fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, String> {
-    let cover = match &content.cover {
-        Cover::Image(image) => Some(art::downscale(image, cover::SIDE as u32)),
-        Cover::Sleeve => None,
+    let (cover, sky) = match &content.cover {
+        Cover::Image(image) => (
+            Some(art::downscale(image, cover::SIDE as u32)),
+            Some(Sky::of(image)),
+        ),
+        Cover::Sleeve => (None, None),
     };
     let fitted = title::fit(&content.title, &|size, s| width(Face::Display, size, s));
     let mut lines = Vec::with_capacity(fitted.lines.len());
     for line in &fitted.lines {
         lines.push(raster(Face::Display, fitted.size, line)?);
     }
+    let rest = title::baselines(Layout::at(0.0), &fitted);
+    let letters: Vec<(&Rgba, f32)> = lines
+        .iter()
+        .zip(rest)
+        .filter_map(|(line, y)| line.as_ref().map(|l| (&l.image, y - PLANE - l.ascent)))
+        .collect();
+    let cut_out = cutout::around(&letters);
     let mut one = |size: i32, text: &str| {
         let fitted = wrap::ellipsize(text, title::COLUMN, &|s| width(Face::Sans, size, s));
         raster(Face::Sans, size, &fitted)
@@ -123,7 +139,9 @@ fn compose(content: Content, width: Width, raster: Raster) -> Result<Plan, Strin
     Ok(Plan {
         content,
         cover,
+        sky,
         title: (fitted, lines),
+        cut_out,
         artist,
         album,
     })
@@ -159,7 +177,10 @@ impl Text {
 struct Shown {
     content: Content,
     cover: Option<Texture>,
+    sky: Option<Sky>,
     title: (Fitted, Vec<Option<Text>>),
+    /// The title's cut-out and its place, from the title's left edge and the plane.
+    cut_out: Option<(Texture, f32, f32)>,
     artist: Option<Text>,
     album: Option<Text>,
 }
@@ -200,7 +221,10 @@ pub struct Stage {
     settled: f32,
     last: Option<Instant>,
     labels: Labels,
-    /// The sleeve, the floor and the figure: one batch each, kept for their memory.
+    /// The sleeve's dots and the two colours they were made for.
+    sleeve: Option<([[u8; 3]; 2], Sky)>,
+    /// The sky, the sleeve, the floor and the figure: one batch each, kept for their memory.
+    sky: Batch,
     back: Batch,
     floor: Batch,
     front: Batch,
@@ -224,6 +248,8 @@ impl Stage {
                 words: Default::default(),
                 ascents: [None; 3],
             },
+            sleeve: None,
+            sky: Batch::default(),
             back: Batch::default(),
             floor: Batch::default(),
             front: Batch::default(),
@@ -263,6 +289,10 @@ impl Stage {
         self.shown = Some(Shown {
             content: plan.content,
             cover: plan.cover.map(|image| renderer.upload(&image)),
+            sky: plan.sky,
+            cut_out: plan
+                .cut_out
+                .map(|cut| (renderer.upload(&cut.image), cut.left, cut.top)),
             title: (
                 fitted,
                 lines.into_iter().map(|l| Text::of(renderer, l)).collect(),
@@ -312,6 +342,22 @@ impl Stage {
     ) -> Result<(), String> {
         let (scene, layout) = (&view.scene, self.layout);
         renderer.clear(scene.sky);
+        let dots = renderer.layer(Layer::Sky);
+        if dots {
+            self.lay_sky(view, figure);
+            renderer.batch(&self.sky);
+        }
+        let shown = self.shown.as_ref().filter(|s| s.content.words_of(view));
+        let cut_out = shown.and_then(|s| s.cut_out.as_ref()).filter(|_| dots);
+        if let Some((texture, left, top)) = cut_out {
+            let rect = Rect {
+                x: layout.x(title::X) + left,
+                y: layout.plane() + top,
+                w: texture.width as f32,
+                h: texture.height as f32,
+            };
+            renderer.draw(texture, rect, tint(scene.sky, 1.0));
+        }
         self.draw_cover(renderer, view);
         let shown = self.shown.as_ref().filter(|s| s.content.words_of(view));
         if let (Some(shown), true) = (shown, renderer.layer(Layer::Title)) {
@@ -359,6 +405,42 @@ impl Stage {
         Ok(())
     }
 
+    /// Puts the sky's dots into its batch, and over them the cut-outs around the cover and, where
+    /// it is drawn, the figure.
+    fn lay_sky(&mut self, view: &View, figure: bool) {
+        let content = self.shown.as_ref().map(|s| &s.content);
+        self.sky.clear();
+        match pick_dots(content, view) {
+            Pick::Nothing => {}
+            Pick::Shown => {
+                if let Some(sky) = self.shown.as_ref().and_then(|s| s.sky.as_ref()) {
+                    sky.draw(&mut self.sky, self.layout);
+                }
+            }
+            Pick::Sleeve => {
+                let colours = sleeve_colours(&view.scene);
+                if self
+                    .sleeve
+                    .as_ref()
+                    .is_none_or(|(made, _)| *made != colours)
+                {
+                    let [field, wedge] = colours;
+                    self.sleeve = Some((colours, Sky::sleeve(field, wedge)));
+                }
+                if let Some((_, sky)) = &self.sleeve {
+                    sky.draw(&mut self.sky, self.layout);
+                }
+            }
+        }
+        if pick_cover(content, view) != Pick::Nothing {
+            cover::cut_out(&mut self.sky, self.layout, view.scene.sky);
+        }
+        if figure {
+            let field = self.layout.figure();
+            self.figure.cut_out(&mut self.sky, field, &view.scene);
+        }
+    }
+
     /// The cover of `view`, or its sleeve.
     fn draw_cover(&mut self, renderer: &Renderer, view: &View) {
         if !renderer.layer(Layer::Cover) {
@@ -374,10 +456,10 @@ impl Stage {
             }
             Pick::Sleeve => {
                 let (field, wedge) = cover::sleeve(self.layout);
-                let shade = |y| tint(set_luma(view.scene.floor_played, y), 1.0);
+                let [flat, rising] = sleeve_colours(&view.scene).map(|c| tint(c, 1.0));
                 self.back.clear();
-                self.back.rect(field, 0.0, shade(cover::SLEEVE_Y));
-                self.back.polygon(&wedge, 0.0, shade(cover::WEDGE_Y));
+                self.back.rect(field, 0.0, flat);
+                self.back.polygon(&wedge, 0.0, rising);
                 renderer.batch(&self.back);
             }
         }
@@ -476,6 +558,21 @@ fn pick_cover(shown: Option<&Content>, view: &View) -> Pick {
         (_, Cover::Sleeve) => Pick::Sleeve,
         (_, Cover::Image(_)) => Pick::Nothing,
     }
+}
+
+/// Whose dots fill the sky: those of what stands where the cover goes; while nothing stands there
+/// (the next cover is not made yet) the old ones stay, so that the sky does not go dark and back.
+fn pick_dots(shown: Option<&Content>, view: &View) -> Pick {
+    match (pick_cover(shown, view), shown.map(|c| &c.cover)) {
+        (Pick::Nothing, Some(Cover::Image(_))) => Pick::Shown,
+        (Pick::Nothing, Some(Cover::Sleeve)) => Pick::Sleeve,
+        (pick, _) => pick,
+    }
+}
+
+/// The sleeve's field and wedge in the track's colours.
+fn sleeve_colours(scene: &Scene) -> [[u8; 3]; 2] {
+    [cover::SLEEVE_Y, cover::WEDGE_Y].map(|y| set_luma(scene.floor_played, y))
 }
 
 /// The knowledge line's colour, `settled` of the way from fresh to rest.
@@ -681,6 +778,8 @@ mod tests {
         stage.shown = Some(Shown {
             content: first,
             cover: None,
+            sky: None,
+            cut_out: None,
             title: (title::fit("", &|_, _| 0), Vec::new()),
             artist: None,
             album: None,
@@ -735,5 +834,190 @@ mod tests {
         let scene = crate::plane::colours::derive(None);
         assert_eq!(knowledge_colour(&scene, 0.0), scene.knowledge);
         assert_eq!(knowledge_colour(&scene, 1.0), scene.knowledge_rest);
+    }
+
+    /// A cover with a bright and a dark half, in colour.
+    fn cover_image() -> Cover {
+        let pixel = |i: usize| {
+            if i % 200 < 100 {
+                [230, 90, 60, 255]
+            } else {
+                [20, 60, 90, 255]
+            }
+        };
+        Cover::Image(Arc::new(Rgba {
+            width: 200,
+            height: 200,
+            data: (0..200 * 200).flat_map(pixel).collect(),
+        }))
+    }
+
+    /// `stage` with the content of `view` on it, as after `take`, without textures.
+    fn put_on(stage: &mut Stage, view: &View) {
+        let plan = plan_of(Content::of(view).unwrap());
+        stage.shown = Some(Shown {
+            content: plan.content,
+            cover: None,
+            sky: plan.sky,
+            cut_out: None,
+            title: (plan.title.0, Vec::new()),
+            artist: None,
+            album: None,
+        });
+    }
+
+    #[test]
+    fn the_plan_brings_the_cover_s_dots_and_the_title_s_cut_out() {
+        let mut v = view(Mode::Playing);
+        v.title = "Low tide at the harbour".into();
+        v.cover = cover_image();
+        let plan = plan_of(Content::of(&v).unwrap());
+        let Cover::Image(image) = &v.cover else {
+            unreachable!()
+        };
+        assert_eq!(plan.sky, Some(Sky::of(image)));
+        let cut = plan.cut_out.unwrap();
+        let (fitted, lines) = &plan.title;
+        assert!(lines.len() > 1);
+        // The test's letters fill their lines: from the first line's top to the last one's bottom.
+        let size = fitted.size as f32;
+        let first = title::baselines(Layout::at(0.0), fitted).next().unwrap();
+        let top = first - PLANE - size * 0.8;
+        let bottom = size * 0.2;
+        let around = |a: f32, b: f32| (a - b).abs() <= cutout::CLEAR + 2.0;
+        assert!(cut.top < top && around(cut.top, top), "{} {top}", cut.top);
+        let end = cut.top + cut.image.height as f32;
+        assert!(end > bottom && around(end, bottom), "{end} {bottom}");
+        assert!(cut.left < 0.0 && around(cut.left, 0.0));
+        v.title = String::new();
+        v.cover = Cover::Sleeve;
+        let plan = plan_of(Content::of(&v).unwrap());
+        assert!(plan.sky.is_none() && plan.cut_out.is_none());
+    }
+
+    #[test]
+    fn the_dots_are_those_of_the_cover_shown_and_stay_until_the_next() {
+        let mut old = view(Mode::Playing);
+        old.cover = cover_image();
+        let shown = Content::of(&old).unwrap();
+        assert_eq!(pick_dots(Some(&shown), &old), Pick::Shown);
+        assert_eq!(pick_dots(None, &old), Pick::Nothing);
+        // The next track, its picture not made yet: the cover is gone, the old dots are not.
+        let mut next = view(Mode::Playing);
+        next.title = "Another".into();
+        next.cover = cover_image();
+        next.cover_id += 1;
+        assert_eq!(pick_cover(Some(&shown), &next), Pick::Nothing);
+        assert_eq!(pick_dots(Some(&shown), &next), Pick::Shown);
+        next.cover = Cover::Sleeve;
+        assert_eq!(pick_dots(Some(&shown), &next), Pick::Sleeve);
+        // After a sleeve its dots stay just so.
+        let sleeve = Content::of(&next).unwrap();
+        next.title = "A third".into();
+        next.cover = cover_image();
+        next.cover_id += 1;
+        assert_eq!(pick_dots(Some(&sleeve), &next), Pick::Sleeve);
+    }
+
+    #[test]
+    fn the_sleeve_has_the_track_s_hue_at_its_own_brightnesses() {
+        let colours = crate::status::Colors {
+            primary: Some([200, 40, 40]),
+            ..Default::default()
+        };
+        let [field, wedge] = sleeve_colours(&crate::plane::colours::derive(Some(&colours)));
+        for (colour, y) in [(field, cover::SLEEVE_Y), (wedge, cover::WEDGE_Y)] {
+            assert!(
+                (crate::palette::luma(colour) - y).abs() < 1.5,
+                "{colour:?} for {y}"
+            );
+            assert!(colour[0] > colour[1] && colour[0] > colour[2], "{colour:?}");
+        }
+    }
+
+    #[test]
+    fn the_sky_holds_the_dots_of_the_cover_or_of_the_sleeve() {
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let mut stage = Stage::new(Instant::now());
+        stage.lay_sky(&v, false);
+        assert!(stage.sky.vertices().is_empty(), "no cover yet, no dots");
+        put_on(&mut stage, &v);
+        let dots = |sky: &Sky| {
+            let mut batch = Batch::default();
+            sky.draw(&mut batch, Layout::at(0.0));
+            batch.vertices().to_vec()
+        };
+        stage.lay_sky(&v, false);
+        let own = dots(stage.shown.as_ref().unwrap().sky.as_ref().unwrap());
+        assert_eq!(stage.sky.vertices()[..own.len()], own);
+        // The sleeve's, in the scene's colours, and anew only for others.
+        v.cover = Cover::Sleeve;
+        v.cover_id += 1;
+        put_on(&mut stage, &v);
+        for primary in [[200, 40, 40], [40, 80, 220]] {
+            let colours = crate::status::Colors {
+                primary: Some(primary),
+                ..Default::default()
+            };
+            v.scene = crate::plane::colours::derive(Some(&colours));
+            stage.lay_sky(&v, false);
+            let [field, wedge] = sleeve_colours(&v.scene);
+            let sleeve = dots(&Sky::sleeve(field, wedge));
+            assert_eq!(stage.sky.vertices()[..sleeve.len()], sleeve);
+            let kept = stage.sleeve.as_ref().unwrap();
+            assert_eq!(kept.0, [field, wedge]);
+            // Marked, to see that the next frame does not make it again.
+            stage.sleeve.as_mut().unwrap().1 = Sky::sleeve(wedge, field);
+            stage.lay_sky(&v, false);
+            let marked = dots(&Sky::sleeve(wedge, field));
+            assert_eq!(stage.sky.vertices()[..marked.len()], marked);
+        }
+    }
+
+    #[test]
+    fn no_dot_comes_near_the_cover_or_the_figure() {
+        use crate::batch::tests::top;
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let mut stage = Stage::new(Instant::now());
+        put_on(&mut stage, &v);
+        let [r, g, b] = v.scene.sky;
+        let free = |at, sky: &Batch| top(sky, at).is_none_or(|c| c == [r, g, b, 255]);
+        for (dx, dy) in [(0.0, 0.0), (32.0, 12.0), (-32.0, -12.0), (32.0, -12.0)] {
+            stage.layout = Layout { dx, dy };
+            stage.lay_sky(&v, true);
+            let cover = cover::rect(stage.layout);
+            for i in 0..=80 {
+                let along = i as f32 * 7.0;
+                let (left, right) = (cover.x - 6.0, cover.x + cover.w + 6.0);
+                for at in [
+                    (left, cover.y + along),
+                    (right, cover.y + along),
+                    (cover.x + along, cover.y - 6.0),
+                    (cover.x + along, cover.y + along),
+                ] {
+                    assert!(free(at, &stage.sky), "{at:?} at {dx}, {dy}");
+                }
+            }
+            // The T: 5 px past either end of its bar and beside the stem's sides.
+            let field = stage.layout.figure();
+            let mut own = Batch::default();
+            stage.figure.draw(&mut own, field, &v.scene);
+            let mut seen = 0;
+            for (x, y) in crate::batch::tests::grid((field.x, field.plane - 20.0), 180.0, 6.0) {
+                if y < field.plane && top(&own, (x, y)).is_some() {
+                    seen += 1;
+                    for at in [(x - 5.0, y), (x + 5.0, y), (x, y - 5.0)] {
+                        assert!(free(at, &stage.sky), "{at:?} at {dx}, {dy}");
+                    }
+                }
+            }
+            assert!(seen > 20, "the figure rises above the plane");
+        }
+        // Without the figure its place has dots.
+        let with = stage.sky.vertices().len();
+        stage.lay_sky(&v, false);
+        assert!(stage.sky.vertices().len() < with);
     }
 }
