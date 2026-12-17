@@ -520,6 +520,71 @@ async fn backlog_accumulates_in_bridge_while_player_write_is_blocked() {
 }
 
 #[tokio::test]
+async fn silence_that_fits_the_bridge_is_queued_at_once_and_reaches_the_player() {
+    let _guard = SERIAL.lock().await;
+    // The decoder says nothing and the player is gated, so only the silence is in the bridge.
+    let env = TestEnv::prepare("silent", "gated");
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+
+    tokio::time::timeout(Duration::from_secs(2), sink.write_silence(1_000))
+        .await
+        .expect("a silence that fits the bridge is accepted without waiting");
+
+    env.release_pacat();
+    assert!(
+        file_len_at_least(&env.pacat_out, 4_000, Duration::from_secs(5)).await,
+        "the 1000 sample frames (4000 B) reached the player"
+    );
+    assert_eq!(
+        std::fs::read(&env.pacat_out).expect("read the player's input"),
+        vec![0u8; 4_000]
+    );
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}
+
+#[tokio::test]
+async fn silence_longer_than_the_bridge_waits_for_the_player_and_arrives_whole() {
+    let _guard = SERIAL.lock().await;
+    // 250 000 B is more than the 96 000 B bridge, the pipe (~64 KiB) and the chunk in flight
+    // together hold while the gated player reads nothing.
+    const BYTES: usize = 250_000;
+    let env = TestEnv::prepare("silent", "gated");
+    let sink = Sink::start_with_binaries(&fixture("fake-gst.sh"), &fixture("fake-pacat.sh"))
+        .await
+        .expect("start sink");
+
+    {
+        let mut silence = std::pin::pin!(sink.write_silence(BYTES as u32 / 4));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut silence)
+                .await
+                .is_err(),
+            "the silence has to wait while the player takes nothing"
+        );
+        env.release_pacat();
+        tokio::time::timeout(Duration::from_secs(5), &mut silence)
+            .await
+            .expect("the silence is queued once the player reads again");
+    }
+
+    assert!(
+        file_len_at_least(&env.pacat_out, BYTES as u64, Duration::from_secs(5)).await,
+        "all of the silence reached the player"
+    );
+    assert_eq!(
+        std::fs::metadata(&env.pacat_out).expect("stat").len(),
+        BYTES as u64
+    );
+
+    sink.stop().await.expect("stop sink");
+    env.cleanup();
+}
+
+#[tokio::test]
 async fn flush_waits_for_in_flight_player_write_and_clears_backlog() {
     let _guard = SERIAL.lock().await;
     // With `gated` pacat and a 365_000 B burst, the player pump fills the OS pipe and

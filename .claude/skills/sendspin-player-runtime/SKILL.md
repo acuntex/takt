@@ -33,6 +33,11 @@ reviewing the upstream changelog.
   has no flush API; its buffer dies with the process). `Action::FlushSink` stays as the client's
   barrier and is a no-op here; the stop is what makes a pause silent. The next `stream/start` opens
   a fresh pipeline, and `[takt] pipeline open <n> ms` in the log measures that resume cost.
+- **A gap of dropped frames is made up.** The client drops late frames and reports the gap
+  (`Sink::skipped`). Up to 200 ms the sink queues that much silence, so `pacat`'s buffer keeps its
+  fill. A longer gap may have run the player dry (it holds under 500 ms), so the sink restarts the
+  children and the new player prebuffers back onto the timeline; onset and tempo state start over. A
+  new player that was given no audio yet gets neither.
 - **The sink stays at full scale.** `pcm_output` is set to 100 % at every stream start and never
   follows the TV volume. A missing `pactl` logs and degrades, never stops audio.
 - **App leave is the daemon's.** A held Luna subscription

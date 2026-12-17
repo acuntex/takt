@@ -124,6 +124,10 @@ enum Command {
         data: Vec<u8>,
         done: SyncSender<Result<()>>,
     },
+    Skipped {
+        duration: Duration,
+        done: SyncSender<Result<()>>,
+    },
     Flush {
         done: SyncSender<()>,
     },
@@ -218,6 +222,12 @@ impl ClientSink for GstSink {
         request(&self.commands, |done| Command::Write { data, done })?
     }
 
+    /// Keeps the audio on the server timeline when dropped frames left a gap, see
+    /// [`Pipeline::skipped`].
+    fn skipped(&mut self, duration: Duration) -> Result<()> {
+        request(&self.commands, |done| Command::Skipped { duration, done })?
+    }
+
     /// Drops decoded audio buffered in the daemon's bridge.
     ///
     /// The client calls this on every stream boundary (start, end, clear and after a
@@ -262,6 +272,10 @@ impl ClientSink for GstSink {
         self.counters.underruns.load(Ordering::Relaxed)
     }
 }
+
+/// The longest gap filled with silence: two 96 ms writes of the client, with room for rounding. The
+/// player holds less than [`LEAD`](crate::onset::LEAD), so a gap near it can run the player dry.
+const MAX_FILL: Duration = Duration::from_millis(200);
 
 /// [`Sink::pre_port_delay`] in milliseconds; the client configuration reads it to size the buffer
 /// it asks the server for.
@@ -352,6 +366,11 @@ impl Runner {
                     self.refresh(&pipeline);
                     let _ = done.send(result);
                 }
+                Command::Skipped { duration, done } => {
+                    let result = runtime.block_on(pipeline.skipped(duration));
+                    self.refresh(&pipeline);
+                    let _ = done.send(result);
+                }
                 Command::Flush { done } => {
                     runtime.block_on(pipeline.flush());
                     self.refresh(&pipeline);
@@ -395,12 +414,15 @@ impl Runner {
 struct Pipeline {
     sink: Option<ProcessSink>,
     format: Option<StreamFormat>,
+    /// Whether these children were given audio yet: a new player waits for its first frame.
+    fed: bool,
 }
 
 impl Pipeline {
     /// Replaces both children and primes the decoder with `format`'s codec header.
     async fn open(&mut self, runner: &Runner, format: StreamFormat) -> Result<()> {
         self.stop().await?;
+        self.fed = false;
         let sink = ProcessSink::start_with_binaries_and_visual(
             &runner.gst,
             &runner.pacat,
@@ -419,11 +441,39 @@ impl Pipeline {
     }
 
     /// Writes one encoded frame to the decoder's stdin.
-    async fn write(&self, data: &[u8]) -> Result<()> {
+    async fn write(&mut self, data: &[u8]) -> Result<()> {
         match &self.sink {
-            Some(sink) => sink.write_pcm(data).await,
+            Some(sink) => {
+                self.fed = true;
+                sink.write_pcm(data).await
+            }
             None => Err(anyhow!("the audio pipeline is not open")),
         }
+    }
+
+    /// Makes up for `duration` of audio the client dropped.
+    ///
+    /// The player keeps playing meanwhile and holds under [`LEAD`](crate::onset::LEAD) of audio. A short gap only
+    /// leaves it thinner, and silence of the same length restores that. A longer one may have run
+    /// it dry, and then silence would come on top of the pause it already made: a new player
+    /// prebuffers back onto the timeline by itself, whether or not the old one ran dry.
+    async fn skipped(&mut self, duration: Duration) -> Result<()> {
+        let Some(sink) = &self.sink else {
+            return Err(anyhow!("the audio pipeline is not open"));
+        };
+        if !self.fed {
+            return Ok(());
+        }
+        let millis = duration.as_millis();
+        if duration > MAX_FILL {
+            eprintln!("[takt] {millis} ms of audio dropped, restarting the player");
+            return self.restart().await;
+        }
+        // Whole sample frames at 48 kHz, so the channels stay in place.
+        let samples = ((duration.as_micros() * 48 + 500) / 1000) as u32;
+        eprintln!("[takt] filling {millis} ms of dropped audio with silence");
+        sink.write_silence(samples).await;
+        Ok(())
     }
 
     /// Drops decoded audio without touching the children.
@@ -439,6 +489,7 @@ impl Pipeline {
             return Ok(());
         };
         let sink = sink.restart().await?;
+        self.fed = false;
         if let Some(header) = self
             .format
             .as_ref()

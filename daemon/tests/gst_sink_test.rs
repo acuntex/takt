@@ -455,3 +455,105 @@ async fn the_sink_reports_the_players_underruns_after_the_next_command() {
     handle.stop().await.expect("stop the pipeline");
     env.cleanup();
 }
+
+/// The codec header [`flac_format`] announces, as a freshly opened player receives it.
+const HEADER: &[u8] = b"fLaC\x80\x00\x00\x22";
+
+/// Runs a sink whose fake decoder echoes its input: writes one frame, reports the `skips`, writes a
+/// second frame and returns what the player then holds and whether it is still the same process.
+async fn played_around_skips(skips: &[Duration]) -> (Vec<u8>, bool) {
+    let _guard = SERIAL.lock().await;
+    let env = TestEnv::prepare();
+    std::env::set_var("FAKE_PACAT_MODE", "cat");
+    std::env::set_var("FAKE_GST_MODE", "echo");
+    let (mut sink, handle) = start();
+    sink.open_stream(flac_format()).expect("open the stream");
+    let out = env.tmp.join("pacat.out");
+    let pid_file = env.tmp.join("pacat.pid");
+    let write = |sink: &mut GstSink, data: &[u8]| {
+        sink.write(
+            AudioFrame::Encoded {
+                codec: Codec::Flac,
+                data,
+            },
+            std::time::Instant::now(),
+        )
+        .expect("write a frame");
+    };
+
+    write(&mut sink, b"frame-1!");
+    let first = [HEADER, b"frame-1!"].concat();
+    assert!(file_starts_with(&out, &first, Duration::from_secs(5)).await);
+    let player = read_pid_file(&pid_file, Duration::from_secs(5))
+        .await
+        .expect("the player's pid");
+    // The sink's calls block until the sink thread answers. Run them on a thread of their own, so a
+    // sink that never answers fails the test instead of hanging the whole run.
+    let skips = skips.to_vec();
+    let (done, answered) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        for skipped in skips {
+            sink.skipped(skipped).expect("report the gap");
+        }
+        write(&mut sink, b"frame-2!");
+        let _ = done.send(sink);
+    });
+    let _sink = tokio::time::timeout(Duration::from_secs(5), answered)
+        .await
+        .expect("the sink answered the skips and the second frame")
+        .expect("the sink thread finished");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let played = loop {
+        let played = std::fs::read(&out).expect("read the player's input");
+        if played.ends_with(b"frame-2!") {
+            break played;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second frame did not arrive"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let same = read_pid_file(&pid_file, Duration::from_secs(5)).await == Some(player);
+    handle.stop().await.expect("stop the pipeline");
+    env.cleanup();
+    (played, same)
+}
+
+#[tokio::test]
+async fn a_short_skip_is_replaced_by_silence_of_its_length() {
+    // 200 ms is the longest gap that is still filled. Bytes of S16LE stereo at 48 kHz.
+    for (millis, bytes) in [(100, 19_200), (200, 38_400)] {
+        let (played, same_player) = played_around_skips(&[Duration::from_millis(millis)]).await;
+
+        let mut expected = [HEADER, b"frame-1!"].concat();
+        expected.extend(vec![0u8; bytes]);
+        expected.extend(b"frame-2!");
+        assert!(same_player, "{millis} ms");
+        assert_eq!(played.len(), expected.len(), "{millis} ms");
+        assert!(
+            played == expected,
+            "{millis} ms: the silence sits between the two frames"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_skip_that_may_have_drained_the_player_starts_a_new_one() {
+    // Three frames (the player ran dry at times with this much) and more than it ever holds.
+    for millis in [288, 576] {
+        let (played, same_player) = played_around_skips(&[Duration::from_millis(millis)]).await;
+
+        assert!(!same_player, "{millis} ms: a new player prebuffers anew");
+        assert_eq!(played, [HEADER, b"frame-2!"].concat(), "{millis} ms");
+    }
+}
+
+#[tokio::test]
+async fn a_new_player_that_holds_no_audio_yet_gets_no_silence() {
+    let (played, _) =
+        played_around_skips(&[Duration::from_millis(288), Duration::from_millis(96)]).await;
+
+    assert_eq!(played, [HEADER, b"frame-2!"].concat());
+}

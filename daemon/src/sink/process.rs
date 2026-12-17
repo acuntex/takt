@@ -316,6 +316,15 @@ impl Sink {
             .context("failed to write FLAC frame to decoder stdin (decoder exited?)")
     }
 
+    /// Queues `samples` sample frames of silence for the player, behind what the decoder has
+    /// delivered. Waits for space like the decoder does; a flush discards it.
+    pub async fn write_silence(&self, samples: u32) {
+        // S16LE stereo: four bytes a frame, so an insert between two reads keeps the channels.
+        let silence = vec![0u8; samples as usize * 4];
+        let epoch = self.shared.io.lock().expect("io mutex poisoned").epoch;
+        push_to_bridge(&self.shared, epoch, &silence).await;
+    }
+
     /// Clears the PCM buffer and advances the flush epoch, as a barrier for in-flight
     /// player writes.
     ///
@@ -513,35 +522,40 @@ async fn pump_decoder_to_bridge(mut stdout: ChildStdout, shared: Arc<Shared>) {
             Ok(n) => n,
         };
 
-        let mut remaining = &buf[..n];
-        loop {
-            let space_notified = shared.space_notify.notified();
-            tokio::pin!(space_notified);
-            let accepted = {
-                let mut io = shared.io.lock().expect("io mutex poisoned");
-                if io.epoch != epoch || io.flushing {
-                    // flush() is active or advanced the epoch: drop the chunk/suffix.
-                    None
-                } else {
-                    let accepted = io.bridge.push(remaining).unwrap_or_default();
-                    if accepted < remaining.len() {
-                        space_notified.as_mut().enable();
-                    }
-                    Some(accepted)
+        push_to_bridge(&shared, epoch, &buf[..n]).await;
+    }
+}
+
+/// Appends `bytes` to the bridge as it has space; a flush since `epoch` drops what is left.
+async fn push_to_bridge(shared: &Shared, epoch: u64, bytes: &[u8]) {
+    let mut remaining = bytes;
+    loop {
+        let space_notified = shared.space_notify.notified();
+        tokio::pin!(space_notified);
+        let accepted = {
+            let mut io = shared.io.lock().expect("io mutex poisoned");
+            if io.epoch != epoch || io.flushing {
+                // flush() is active or advanced the epoch: drop the chunk/suffix.
+                None
+            } else {
+                let accepted = io.bridge.push(remaining).unwrap_or_default();
+                if accepted < remaining.len() {
+                    space_notified.as_mut().enable();
                 }
-            };
-            match accepted {
-                None => break,
-                Some(accepted) => {
-                    if accepted > 0 {
-                        shared.data_notify.notify_one();
-                    }
-                    if accepted == remaining.len() {
-                        break;
-                    }
-                    remaining = &remaining[accepted..];
-                    space_notified.await;
+                Some(accepted)
+            }
+        };
+        match accepted {
+            None => break,
+            Some(accepted) => {
+                if accepted > 0 {
+                    shared.data_notify.notify_one();
                 }
+                if accepted == remaining.len() {
+                    break;
+                }
+                remaining = &remaining[accepted..];
+                space_notified.await;
             }
         }
     }

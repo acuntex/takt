@@ -108,4 +108,13 @@ exclude_re = [
   # thousandth; the weight is `exp(-0.5 z^2)` of a float and is never the f32 nearest to 0.001, so `<=`
   # gives the same answer for every input (a test pins both sides of the limit).
   '^src/beat\.rs:\d+:\d+: replace < with <= in BeatTracker::predict',
+  # `push_to_bridge` enables its wake-up (`accepted < remaining.len()`) before it waits for space. With
+  # `<=` it also enables it after a full accept, which is harmless; with `==` or `>` it is not enabled,
+  # and only a `notify_waiters` (flush or stop) that falls into the microseconds between the push and
+  # the wait is lost, because the player pump's `notify_one` stores a permit. No test can place a
+  # wake-up in that window.
+  '^src/sink/process\.rs:\d+:\d+: replace < with (==|>|<=) in push_to_bridge',
+  # `accepted > 0` wakes the player pump after a push; `>=` wakes it once more after a push that
+  # added nothing, and it finds the bridge unchanged and waits again.
+  '^src/sink/process\.rs:\d+:\d+: replace > with >= in push_to_bridge',
 ]
