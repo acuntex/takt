@@ -166,7 +166,8 @@ pub struct Change {
     /// The colours on their way and for how long.
     coming: Option<(Scene, f32)>,
     gate: Gate,
-    /// A splash held the empty stage: the first track rises instead of standing at once.
+    /// A splash held the empty stage: a first track rises instead of standing at once, after the
+    /// splash and after an empty screen alike.
     held: bool,
 }
 
@@ -335,14 +336,26 @@ impl Change {
         }
     }
 
-    /// Nothing stands on the stage any more: an empty screen shows.
-    pub fn leave(&mut self) {
-        // A splash on its way keeps holding the stage.
-        *self = Self {
-            gate: self.gate,
-            held: self.held && !self.gate.rise,
-            ..Self::new()
-        };
+    /// On by `dt` towards an empty stage: cover and title sink, the texts under the plane leave and
+    /// the circle runs to the colours without a track.
+    pub fn empty(&mut self, dt: f32) {
+        if self.track.take().is_some() {
+            self.title.sink(TITLE_SINKS);
+            self.cover.sink(COVER_SINKS);
+            if self.texts == Texts::Shown {
+                self.texts = Texts::Leaving(0.0);
+            }
+        }
+        let empty = without_track();
+        if self.gate.colour && self.coming.is_none() && self.scene != empty {
+            self.coming = Some((empty, 0.0));
+        }
+        self.advance(dt);
+    }
+
+    /// Whether cover and title are down: an empty screen may show.
+    pub fn cleared(&self) -> bool {
+        self.cover == Stand::Down && self.title == Stand::Down
     }
 
     /// How far the cover is sunk, 0 to 1; `None` when it is not seen.
@@ -1073,10 +1086,13 @@ mod tests {
         assert_eq!(*change.scenes().0, scene(GREEN), "in its colours already");
         let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
         assert!(swap.words && swap.cover && swap.dots && change.settled());
-        change.leave();
+        to_empty(&mut change, 2.0);
         assert_eq!((change.cover(), change.title()), (None, None));
         let swap = change.step(0.02, &target(WINE), Some((1, Some(Art::Image(1)))));
-        assert!(swap.cover && change.settled());
+        assert!(
+            swap.cover && change.settled(),
+            "without a splash a track stands at once"
+        );
         assert_eq!(change.scenes(), (&scene(WINE), &scene(WINE)), "no circle");
     }
 
@@ -1195,22 +1211,127 @@ mod tests {
         assert_eq!(*change.scenes().1, scene(GREEN));
     }
 
-    #[test]
-    fn a_track_after_the_splash_stands_at_once() {
+    /// `change` on its way to an empty stage for `seconds`, frame by frame.
+    fn to_empty(change: &mut Change, seconds: f32) {
+        for _ in 0..(seconds / FRAME_S).round() as u32 {
+            change.empty(FRAME_S);
+        }
+    }
+
+    /// A stage that stands in green after a splash.
+    fn standing_after_a_splash() -> Change {
         let mut change = Change::new();
         change.hold(splash_gate(0.0));
-        change.leave();
         change.hold(Gate::OPEN);
-        change.leave();
-        let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
-        assert!(swap.words && swap.cover && change.settled());
+        let made = Some((1, Some(Art::Image(1))));
+        for _ in 0..100 {
+            change.step(FRAME_S, &target(GREEN), made);
+        }
+        assert!(change.settled());
+        change
+    }
+
+    #[test]
+    fn to_an_empty_stage_cover_and_title_sink_and_the_brand_circle_runs() {
+        let mut change = standing_after_a_splash();
+        change.empty(FRAME_S);
+        assert_eq!(
+            *change.scenes().1,
+            without_track(),
+            "the circle starts at once"
+        );
+        assert!(change.radius() > 0.0 && !change.cleared());
+        let mut frames = 1;
+        while !change.cleared() {
+            change.empty(FRAME_S);
+            frames += 1;
+            let t = frames as f32 * FRAME_S;
+            if t > TEXTS_LEAVE + FRAME_S {
+                assert!(!change.texts(), "{t}");
+            }
+            assert!(t <= COVER_SINKS + 1.5 * FRAME_S, "{t}");
+        }
+        assert!(frames as f32 * FRAME_S >= COVER_SINKS - 1e-3);
+        to_empty(&mut change, 1.0);
+        assert_eq!(change.scenes(), (&without_track(), &without_track()));
+        assert_eq!(
+            (change.cover(), change.title(), change.dots()),
+            (None, None, 0.0)
+        );
+    }
+
+    #[test]
+    fn after_an_empty_stage_a_track_rises_on_a_splash_stage() {
+        let mut change = standing_after_a_splash();
+        to_empty(&mut change, 2.0);
+        let made = Some((2, Some(Art::Image(2))));
+        let next = Target {
+            track: 2,
+            art: Some(Art::Image(2)),
+            scene: scene(WINE),
+        };
+        let swap = change.step(FRAME_S, &next, made);
+        assert!(swap.cover && swap.texts && !swap.words, "{swap:?}");
+        assert!(change.cover().is_some_and(|sunk| sunk > 0.9), "it rises");
+        assert_eq!(*change.scenes().1, scene(WINE), "with the circle");
+        let mut title = None;
+        for frame in 2..100 {
+            if change.step(FRAME_S, &next, made).words {
+                title = Some(frame as f32 * FRAME_S);
+            }
+        }
+        let title = title.expect("the title rises");
+        assert!((title - TITLE_LATER).abs() <= 2.0 * FRAME_S, "{title}");
+        assert!(change.settled());
+    }
+
+    #[test]
+    fn a_track_back_on_the_way_turns_round() {
+        let mut change = standing_after_a_splash();
+        to_empty(&mut change, 0.2);
+        let made = Some((1, Some(Art::Image(1))));
+        let mut rose = 0;
+        let mut last = change.cover();
+        for _ in 0..100 {
+            change.step(FRAME_S, &target(GREEN), made);
+            let now = change.cover();
+            if let (Some(before), Some(after)) = (last, now) {
+                if after < before {
+                    rose += 1;
+                }
+            }
+            assert!(now.is_some(), "never off the stage");
+            last = now;
+        }
+        assert!(rose > 0 && change.settled());
+        assert_eq!(change.scenes(), (&scene(GREEN), &scene(GREEN)));
+    }
+
+    #[test]
+    fn a_long_frame_reaches_the_empty_stage() {
+        let mut change = standing_after_a_splash();
+        change.empty(2.0);
+        change.empty(2.0);
+        assert!(change.cleared() && !change.texts());
+        assert_eq!(change.scenes(), (&without_track(), &without_track()));
+    }
+
+    #[test]
+    fn the_splash_into_an_empty_stage_runs_no_circle() {
+        let mut change = Change::new();
+        for frame in 1..120 {
+            change.hold(splash_gate(frame as f32 * FRAME_S));
+            change.empty(FRAME_S);
+            assert_eq!(change.radius(), 0.0);
+            assert!(change.cleared());
+        }
     }
 
     #[test]
     fn an_empty_screen_during_the_splash_keeps_holding_the_stage() {
         let mut change = Change::new();
         change.hold(splash_gate(0.5));
-        change.leave();
+        change.empty(0.02);
         let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
         assert_eq!(
             swap,

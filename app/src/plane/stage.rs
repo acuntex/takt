@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use super::change::{Art, Change, Gate, Target};
+use super::change::{Art, Change, Gate, Target, TEXTS_LEAVE};
 use super::colours::{self, without_track, Scene, Scenes};
 use super::controls::{self, Seek};
 use super::cover::{Groove, Moves};
@@ -370,6 +370,10 @@ pub struct Stage {
     next: Option<(u64, Option<Art>, Parts)>,
     /// The words of the empty screen.
     idle: Option<(Idle, Words)>,
+    /// The empty screen on the stage; `None` while a track's stage is drawn, also on its way down.
+    showing: Option<Empty>,
+    /// How long a track has waited for the empty screen's words to leave, in seconds.
+    away: f32,
     /// What the worker was last asked for, until its plan is taken.
     wanted: Option<Subject>,
     /// The view's mode, but a pause waits for the end of a track change.
@@ -425,6 +429,8 @@ impl Stage {
             shown: Parts::default(),
             next: None,
             idle: None,
+            showing: None,
+            away: 0.0,
             wanted: None,
             mode: Mode::Paused,
             figure: Figure::new(),
@@ -570,11 +576,24 @@ impl Stage {
 
     /// The track change on by `dt`: whatever is due goes on the stage.
     fn change(&mut self, dt: f32, view: &View) {
-        if idle(view).is_some() {
-            self.change.leave();
-            self.shown = Parts::default();
+        if let Some(idle) = idle(view) {
+            // Cover and title sink; the empty screen shows once they are down.
+            self.change.empty(dt);
             self.next = None;
+            self.away = 0.0;
+            if self.showing.is_some() || self.change.cleared() {
+                self.showing = Some(idle.kind);
+                self.shown = Parts::default();
+            }
             return;
+        }
+        if self.showing.is_some() {
+            // The empty screen's words leave a moment after the title.
+            self.away += dt;
+            if self.away < TEXTS_LEAVE {
+                return;
+            }
+            self.showing = None;
         }
         self.idle = None;
         let made = self.next.as_ref().map(|(track, art, _)| (*track, *art));
@@ -623,15 +642,17 @@ impl Stage {
         });
         self.layout = self.splash.map_or(drift, |splash| splash.layout(drift));
         self.change.hold(gate);
-        // Told of every frame, so that a screen that comes back shows its hints again; the
-        // splash shows none, and its screen's six seconds begin after it.
-        let seen = match view.mode {
-            Mode::Brand(kind) => Seen::Empty(kind),
-            Mode::Playing | Mode::Paused | Mode::Offline => Seen::Track(view.track),
-        };
-        let seen = self.splash.is_none().then_some(seen);
-        self.hints = self.visit.shows(seen, self.seconds);
         self.change(dt, view);
+        // Told of every frame, so that a screen that comes back shows its hints again; the
+        // splash shows none, and its screen's six seconds begin after it. The screen is the one
+        // the stage shows: on the way to an empty screen there are none.
+        let seen = match (self.showing, view.mode) {
+            (Some(kind), _) => Some(Seen::Empty(kind)),
+            (None, Mode::Brand(_)) => None,
+            (None, Mode::Playing | Mode::Paused | Mode::Offline) => Some(Seen::Track(view.track)),
+        };
+        let seen = seen.filter(|_| self.splash.is_none());
+        self.hints = self.visit.shows(seen, self.seconds);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
         // Nothing plays on an empty screen, whatever is left of the music's facts.
         let facts = facts.filter(|_| idle(view).is_none());
@@ -762,10 +783,7 @@ impl Stage {
         cover: f32,
         seek: Option<&Seek>,
     ) -> Result<(), String> {
-        let kind = match view.mode {
-            Mode::Brand(kind) => Some(kind),
-            _ => None,
-        };
+        let kind = self.showing;
         if self.splash.is_some() {
             self.draw_splash(renderer);
             return Ok(());
@@ -780,7 +798,20 @@ impl Stage {
                 figure: &self.figure,
                 hints,
             };
-            return self.empty.draw(renderer, fonts, &frame);
+            let (old, new) = self.change.scenes();
+            let (old, new) = (*old, *new);
+            renderer.set_circle(self.circle());
+            let drawn = self.empty.draw(
+                renderer,
+                fonts,
+                &frame,
+                Scenes {
+                    old: &old,
+                    new: &new,
+                },
+            );
+            renderer.set_circle(Circle::default());
+            return drawn;
         }
         renderer.set_circle(self.circle());
         let drawn = self.draw_track(renderer, fonts, view, seek);
@@ -1873,18 +1904,105 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_screen_comes_and_goes_at_once() {
+    fn without_a_splash_the_track_after_an_empty_screen_stands_at_once() {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
         let (mut stage, now) = standing(&v);
         let nothing = empty_view(Empty::Nothing);
-        let now = run(&mut stage, &nothing, now, 40);
+        let now = run(&mut stage, &nothing, now, 400);
+        assert_eq!(stage.showing, Some(Empty::Nothing));
         assert!(stage.ready(&nothing) && !stage.ready(&v));
         assert!(stage.shown.words.is_none() && stage.shown.front.is_none());
         // The same track again: made anew, and it stands without a rise.
-        run(&mut stage, &v, now, 40);
+        run(&mut stage, &v, now, 100);
         assert!(stage.ready(&v) && stage.change.settled());
-        assert!(stage.idle.is_none());
+        assert!(stage.idle.is_none() && stage.showing.is_none());
+    }
+
+    /// A stage after its splash, with `view` on it.
+    fn after_the_splash(view: &View) -> (Stage, Instant) {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let now = run(&mut stage, view, start, 2_600);
+        assert!(!stage.splashing());
+        (stage, now)
+    }
+
+    #[test]
+    fn playing_to_nothing_sinks_then_shows_the_words() {
+        use super::super::change::COVER_SINKS;
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let (mut stage, now) = after_the_splash(&v);
+        assert!(stage.change.settled());
+        let nothing = empty_view(Empty::Nothing);
+        let sinks = (COVER_SINKS * 1000.0) as u64;
+        let now = run(&mut stage, &nothing, now, sinks - 40);
+        assert_eq!(stage.showing, None, "the cover is still on its way down");
+        assert_eq!(stage.hints, 0.0, "no hints on the way down");
+        assert!(stage.change.cover().is_some_and(|sunk| sunk > 0.0));
+        assert_eq!(stage.mode, Mode::Brand(Empty::Nothing));
+        run(&mut stage, &nothing, now, 80);
+        assert_eq!(stage.showing, Some(Empty::Nothing));
+        assert!(stage.shown.front.is_none());
+    }
+
+    #[test]
+    fn nothing_to_playing_keeps_the_words_for_fifty_ms() {
+        let nothing = empty_view(Empty::Nothing);
+        let (mut stage, now) = after_the_splash(&nothing);
+        assert_eq!(stage.showing, Some(Empty::Nothing));
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let now = run(&mut stage, &v, now, 20);
+        assert_eq!(stage.showing, Some(Empty::Nothing));
+        let now = run(&mut stage, &v, now, 60);
+        assert_eq!(stage.showing, None);
+        assert!(
+            stage.change.cover().is_some_and(|sunk| sunk > 0.5),
+            "it rises"
+        );
+        run(&mut stage, &v, now, 1_000);
+        assert!(stage.change.settled() && stage.idle.is_none());
+    }
+
+    #[test]
+    fn empty_to_empty_is_still_a_cut() {
+        let (mut stage, now) = after_the_splash(&empty_view(Empty::Nothing));
+        run(&mut stage, &empty_view(Empty::Connecting), now, 20);
+        assert_eq!(stage.showing, Some(Empty::Connecting));
+    }
+
+    #[test]
+    fn a_track_back_soon_never_shows_the_empty_words() {
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let (mut stage, now) = after_the_splash(&v);
+        let nothing = empty_view(Empty::Nothing);
+        let mut now = now;
+        for _ in 0..10 {
+            now = run(&mut stage, &nothing, now, 20);
+            assert_eq!(stage.showing, None);
+        }
+        for _ in 0..60 {
+            now = run(&mut stage, &v, now, 20);
+            assert_eq!(stage.showing, None);
+        }
+        assert!(stage.change.settled() && stage.ready(&v));
+    }
+
+    #[test]
+    fn nothing_during_the_splash_ends_on_the_empty_screen() {
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let now = run(&mut stage, &v, start, 1_000);
+        let nothing = empty_view(Empty::Nothing);
+        run(&mut stage, &nothing, now, 1_600);
+        assert!(!stage.splashing());
+        assert_eq!(stage.showing, Some(Empty::Nothing));
+        assert_eq!(stage.change.scenes(), (&without_track(), &without_track()));
     }
 
     #[test]
