@@ -20,6 +20,7 @@ const c = currentConstants();
 assert.strictEqual(c.loStart, 0.46);
 assert.strictEqual(c.hiStart, 0.8);
 assert.strictEqual(c.quietEnter, 1);
+assert.deepStrictEqual(c.gain, [0.6, 1.6]);
 assert.ok(
   Math.abs(bandTarget(6) - 0.33) < 1e-9 &&
     bandTarget(12) === 0.22 &&

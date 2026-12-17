@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::anim::{Curve, Tween};
 use crate::batch::Batch;
-use crate::colours::INK;
+use crate::colours::{CREAM, INK};
 use crate::draw::Rect;
 use crate::palette::mix;
 
@@ -15,6 +15,10 @@ pub const FOCUS_MS: f32 = 160.0;
 /// A press comes in over this long, and goes out over this.
 const PRESS_IN_MS: f32 = 80.0;
 const PRESS_OUT_MS: f32 = 180.0;
+
+/// The focus's light on the dark surfaces (the controls, the settings sheet, the restart hint):
+/// a focused button fills with it, and what stands on it turns ink. About's cream sheet inverts it.
+pub const FOCUS: Rgb = CREAM;
 
 /// The one focus look: a focused button grows by this share, and a ring this wide lies this far
 /// outside it (its outer edge).

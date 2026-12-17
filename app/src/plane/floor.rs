@@ -251,7 +251,6 @@ mod tests {
         onsets[Band::Low as usize] = onset.map(|(age, strength)| Hit { age, strength });
         Facts {
             source,
-            confidence: 1.0,
             downbeats: false,
             beats,
             next: None,

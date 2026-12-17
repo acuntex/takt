@@ -1,4 +1,4 @@
-//! The order of the layers over the playing screen: the restart hint, then Settings, then the
+//! The order of the layers over the playing screen: Settings, then the restart hint, then the
 //! controls (the dock). Keys and the pointer are passed on here, once, to the layer they belong to.
 //!
 //! Pure routing on the layers' models, no I/O: what is left to do outside (send a command, start
@@ -24,12 +24,14 @@ pub enum Layer {
     Controls,
 }
 
-/// The layer on top: the restart hint, then Settings, then the controls.
+/// The layer on top: Settings, then the restart hint, then the controls. A hint that comes due
+/// while Settings is open waits for it to close: nothing else opens Settings over the hint, since
+/// it takes every key and the pointer.
 pub fn top(hint_visible: bool, settings_open: bool) -> Layer {
-    if hint_visible {
-        Layer::Hint
-    } else if settings_open {
+    if settings_open {
         Layer::Settings
+    } else if hint_visible {
+        Layer::Hint
     } else {
         Layer::Controls
     }
@@ -64,11 +66,12 @@ pub fn key(
             dock.sent(transport, now);
         }
     }
-    // The hint takes its keys before the dock and Settings do; Back closes only the hint.
-    if hint.key(key, now, spawn) == restart::Taken::Yes {
+    // The hint on top takes its keys before the dock does; Back closes only the hint.
+    let layer = top(hint.visible(), settings.is_open());
+    if layer == Layer::Hint && hint.key(key, now, spawn) == restart::Taken::Yes {
         return effects;
     }
-    if settings.is_open() {
+    if layer == Layer::Settings {
         let act = settings.key_at(key, now);
         settings_did(act, dock, now, &mut effects);
         return effects;
@@ -289,8 +292,8 @@ mod tests {
     }
 
     #[test]
-    fn top_is_the_hint_then_settings_then_the_controls() {
-        assert_eq!(top(true, true), Layer::Hint);
+    fn top_is_settings_then_the_hint_then_the_controls() {
+        assert_eq!(top(true, true), Layer::Settings);
         assert_eq!(top(true, false), Layer::Hint);
         assert_eq!(top(false, true), Layer::Settings);
         assert_eq!(top(false, false), Layer::Controls);
@@ -321,10 +324,6 @@ mod tests {
                     let case = format!("hint {hint}, controls {controls}, {inner:?}");
                     let mut w = World::new();
                     let mut open = Vec::new();
-                    if hint {
-                        w.show_hint();
-                        open.push(Thing::Hint);
-                    }
                     if controls {
                         w.dock.key(Key::Down, &TRACK, w.now);
                     }
@@ -349,6 +348,11 @@ mod tests {
                     }
                     if settings {
                         open.push(Thing::Settings);
+                    }
+                    // The hint comes when it is due and waits for an open Settings to close.
+                    if hint {
+                        w.show_hint();
+                        open.push(Thing::Hint);
                     }
                     // Settings closes onto the controls, with the pill focused.
                     if controls || settings {
@@ -425,6 +429,30 @@ mod tests {
         assert_eq!(w.dock.focus(), Focus::Next, "the focus stays where it was");
         w.dock.tick(later + std::time::Duration::from_millis(5_900));
         assert!(w.dock.visible(), "its six seconds began again");
+    }
+
+    #[test]
+    fn the_hint_waits_while_settings_is_open() {
+        let mut w = World::new();
+        w.settings.open(w.now);
+        w.show_hint();
+        let focus = w.settings.focus();
+        assert_eq!(w.key(Key::Down), []);
+        assert_ne!(w.settings.focus(), focus, "the key went to Settings");
+        assert_eq!(w.key(Key::Right), []);
+        assert_eq!(
+            w.hint.shown().focus,
+            restart::Button::Reboot,
+            "not to the hint"
+        );
+        // The pointer where the hint's buttons stand reaches Settings, never the hint.
+        let not_now = spot(|x, y| restart_draw::hit(x, y, REST) == Some(restart::Button::NotNow));
+        w.pointer(Pointer::Move, not_now, &NO_TRACK);
+        assert_eq!(w.hint.shown().focus, restart::Button::Reboot);
+        assert_eq!(w.key(Key::Back), [Effect::Settings(Act::Closed)]);
+        assert_eq!(top(w.hint.visible(), w.settings.is_open()), Layer::Hint);
+        assert_eq!(w.key(Key::Back), []);
+        assert!(!w.hint.visible(), "then the hint is on top");
     }
 
     #[test]

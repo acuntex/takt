@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::batch::Batch;
-use crate::button::{self, button_scale, Feel, Rest, Shape, FOCUS_MS};
+use crate::button::{self, button_scale, Feel, Rest, Shape, FOCUS, FOCUS_MS};
 use crate::colours::{CREAM, DANGER, INK, NEON, SAND};
 use crate::draw::{tint, Rect, Renderer};
 use crate::label::Label;
@@ -261,10 +261,10 @@ impl SettingsArt {
             0.0,
             tint(INK, 1.0),
         );
-        for row in [3, 4] {
+        for row in sheet::STEPPERS {
             let focus = self.focus_of(row, now);
             if focus > 0.0 {
-                let colour = mix(INK, CREAM, ROW_MIX * focus);
+                let colour = mix(INK, FOCUS, ROW_MIX * focus);
                 rounded(
                     &mut self.batch,
                     shifted(sheet::row_fill(row)),
@@ -281,7 +281,7 @@ impl SettingsArt {
                 h: RULE,
             };
             // The focused row's fill has no lines across it.
-            let covered = [3, 4]
+            let covered = sheet::STEPPERS
                 .into_iter()
                 .any(|r| (row == r || row == r + 1) && self.focus_of(r, now) >= 1.0);
             if !covered {
@@ -294,12 +294,12 @@ impl SettingsArt {
         let name_button = if editing {
             sheet::save_button()
         } else {
-            sheet::button(2)
+            sheet::button(sheet::NAME)
         };
         let buttons = [
-            Some((sheet::button(0), Row::Pin)),
+            Some((sheet::button(sheet::PIN), Row::Pin)),
             Some((name_button, Row::Name)),
-            Some((sheet::button(5), Row::About)),
+            Some((sheet::button(sheet::ABOUT), Row::About)),
             Some((sheet::done_button(), Row::Done)),
             editing.then(|| (sheet::cancel_button(), Row::Cancel)),
         ];
@@ -314,7 +314,7 @@ impl SettingsArt {
                 let feel = &self.feel[row as usize];
                 let state = (feel.focused(now), feel.held(now));
                 let shape = Shape::pill(shifted(rect));
-                let shape = button::draw(&mut self.batch, shape, rest, CREAM, state);
+                let shape = button::draw(&mut self.batch, shape, rest, FOCUS, state);
                 *slot = Some((shape, rect.h, state.0));
             }
         }
@@ -323,12 +323,12 @@ impl SettingsArt {
         let at = LEVELS.iter().position(|l| *l == show.reaction).unwrap_or(1);
         let steppers = [
             (
-                3,
+                sheet::DELAY,
                 [Row::Less, Row::More],
                 [show.delay_ms > 0, show.delay_ms < MAX_DELAY_MS],
             ),
             (
-                4,
+                sheet::REACTION,
                 [Row::ReactLess, Row::ReactMore],
                 [at > 0, at + 1 < LEVELS.len()],
             ),
@@ -336,7 +336,7 @@ impl SettingsArt {
         for (row, arrows, live) in steppers {
             let focus = self.focus_of(row, now);
             let rest = Rest {
-                fill: mix(INK, CREAM, ROW_MIX * focus),
+                fill: mix(INK, FOCUS, ROW_MIX * focus),
                 outline: INK,
                 width: 0.0,
             };
@@ -345,7 +345,7 @@ impl SettingsArt {
                 &mut self.batch,
                 Shape::pill(pill),
                 rest,
-                CREAM,
+                FOCUS,
                 (focus, 0.0),
             );
             let (mx, my) = shape.middle();
@@ -361,7 +361,7 @@ impl SettingsArt {
                 let colour = if live[side] {
                     mix(mix(INK, SAND, ARROW_MIX), INK, focus)
                 } else {
-                    mix(mix(INK, SAND, END_MIX), mix(CREAM, INK, END_INK), focus)
+                    mix(mix(INK, SAND, END_MIX), mix(FOCUS, INK, END_INK), focus)
                 };
                 let size = ARROW * button_scale(0.0, held, 0.0);
                 for part in controls::glyph(glyph, (mx + off * reach, my), size) {
@@ -377,7 +377,7 @@ impl SettingsArt {
             for i in 0..4 {
                 let centre = (
                     x + PIN_DOT + 5.0 + i as f32 * PIN_PITCH,
-                    value_top(0) + PIN_MIDDLE,
+                    value_top(sheet::PIN) + PIN_MIDDLE,
                 );
                 self.batch.disc(centre, PIN_DOT, 0.0, tint(CREAM, 1.0));
             }
@@ -393,7 +393,7 @@ impl SettingsArt {
             Link::Unreachable => ("Unreachable", DANGER),
         };
         self.link.set(renderer, fonts, NOTE_SIZE, word, SAND)?;
-        let server_line = value_top(1) + fonts.ascent(Face::Sans, VALUE_SIZE) as f32;
+        let server_line = value_top(sheet::SERVER) + fonts.ascent(Face::Sans, VALUE_SIZE) as f32;
         let after = x + width(&self.server) + 34.0;
         self.batch
             .disc((after, server_line - 10.0), LINK_DOT, 0.0, tint(dot, 1.0));
@@ -410,7 +410,7 @@ impl SettingsArt {
             let text = width(&self.name);
             let under = Rect {
                 x,
-                y: value_top(2) + CARET.1 + 6.0,
+                y: value_top(sheet::NAME) + CARET.1 + 6.0,
                 w: text,
                 h: UNDERLINE,
             };
@@ -418,7 +418,7 @@ impl SettingsArt {
             if caret_on(now.saturating_duration_since(since).as_secs_f32() * 1000.0) {
                 let caret = Rect {
                     x: x + text + 4.0,
-                    y: value_top(2) + 3.0,
+                    y: value_top(sheet::NAME) + 3.0,
                     w: CARET.0,
                     h: CARET.1,
                 };
@@ -481,10 +481,10 @@ impl SettingsArt {
                 digits,
                 CREAM,
             )?;
-            let at = (x, value_top(0) + PIN_BASELINE);
+            let at = (x, value_top(sheet::PIN) + PIN_BASELINE);
             on_baseline(renderer, fonts, &self.pin, Face::Display, at);
         }
-        from_top(renderer, &self.server, (x, value_top(1)));
+        from_top(renderer, &self.server, (x, value_top(sheet::SERVER)));
         on_baseline(
             renderer,
             fonts,
@@ -492,19 +492,22 @@ impl SettingsArt {
             Face::Sans,
             (after + LINK_DOT + 12.0, server_line),
         );
-        from_top(renderer, &self.name, (x, value_top(2)));
+        from_top(renderer, &self.name, (x, value_top(sheet::NAME)));
         let version = format!("Takt {}", show.version);
         self.about
             .set(renderer, fonts, VALUE_SIZE, &version, CREAM)?;
-        from_top(renderer, &self.about, (x, value_top(5)));
+        from_top(renderer, &self.about, (x, value_top(sheet::ABOUT)));
 
         let delay = format!("{} ms", show.delay_ms);
         let reaction = ["Off", "Subtle", "Lively"][at];
-        for (row, label, text) in [
-            (3, &mut self.delay, delay.as_str()),
-            (4, &mut self.reaction, reaction),
-        ] {
-            let focus = self.feel[[Row::Delay, Row::Reaction][row - 3] as usize].focused(now);
+        let focus = sheet::STEPPERS.map(|row| self.focus_of(row, now));
+        for ((row, label, text), focus) in [
+            (sheet::DELAY, &mut self.delay, delay.as_str()),
+            (sheet::REACTION, &mut self.reaction, reaction),
+        ]
+        .into_iter()
+        .zip(focus)
+        {
             label.set(
                 renderer,
                 fonts,
@@ -549,7 +552,11 @@ impl SettingsArt {
 
     /// How focused the control of a stepper row is.
     fn focus_of(&self, row: usize, now: Instant) -> f32 {
-        let row = if row == 3 { Row::Delay } else { Row::Reaction };
+        let row = if row == sheet::DELAY {
+            Row::Delay
+        } else {
+            Row::Reaction
+        };
         self.feel[row as usize].focused(now)
     }
 }

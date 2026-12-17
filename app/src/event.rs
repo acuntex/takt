@@ -177,6 +177,12 @@ pub fn skips(input: Input) -> bool {
     matches!(input, Input::Key(_) | Input::Press { .. })
 }
 
+/// Whether the splash takes `input` for itself: every key and pointer event, so that none raises
+/// a layer over it. The window's events and quitting pass.
+pub fn splash_eats(input: Input) -> bool {
+    !matches!(input, Input::Window(_) | Input::Quit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,6 +408,22 @@ mod tests {
             Input::Quit,
         ] {
             assert!(!skips(other));
+        }
+    }
+
+    #[test]
+    fn the_splash_takes_every_key_and_pointer_event_but_not_the_window_s() {
+        for taken in [
+            Input::Key(0),
+            Input::Text([0; TEXT_LEN]),
+            Input::Motion { x: 1, y: 2 },
+            Input::Press { x: 1, y: 2 },
+            Input::Release { x: 1, y: 2 },
+        ] {
+            assert!(splash_eats(taken), "{taken:?}");
+        }
+        for passed in [Input::Window(Window::Hidden), Input::Quit] {
+            assert!(!splash_eats(passed), "{passed:?}");
         }
     }
 }

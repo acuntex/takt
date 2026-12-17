@@ -4,8 +4,8 @@
 use std::time::Instant;
 
 use crate::batch::Batch;
-use crate::button::{self, Feel, Rest, Shape, FOCUS_MS};
-use crate::colours::{BRAND_DUSK, CREAM, INK, SAND};
+use crate::button::{self, Feel, Rest, Shape, FOCUS, FOCUS_MS};
+use crate::colours::{BRAND_DUSK, CREAM, SAND};
 use crate::draw::{tint, Rect, Renderer};
 use crate::label::Label;
 use crate::palette::mix;
@@ -79,11 +79,17 @@ impl HintArt {
             let held = self.feel[i].held(now);
             self.batch.clear();
             let shape = Shape::pill(rect).scaled(alpha);
-            let light = mix(BRAND_DUSK, CREAM, dim);
+            let light = mix(BRAND_DUSK, FOCUS, dim);
             let drawn = button::draw(&mut self.batch, shape, rest(dim), light, (focused, held));
             renderer.batch(&self.batch);
             let label = &mut self.words[i];
-            label.set(renderer, fonts, TEXT_SIZE, word, mix(CREAM, INK, focused))?;
+            label.set(
+                renderer,
+                fonts,
+                TEXT_SIZE,
+                word,
+                button::content(focused, CREAM),
+            )?;
             if let Some(t) = &label.texture {
                 let scale = drawn.radius / (rect.h / 2.0);
                 let (w, h) = (t.width as f32 * scale, t.height as f32 * scale);
@@ -150,7 +156,7 @@ mod tests {
         use crate::batch::tests::top;
         let rect = empty::buttons(Layout { dx: 0.0, dy: 0.0 })[0];
         let mut batch = Batch::default();
-        let light = mix(BRAND_DUSK, CREAM, 0.5);
+        let light = mix(BRAND_DUSK, FOCUS, 0.5);
         let shape = button::draw(&mut batch, Shape::pill(rect), rest(0.5), light, (1.0, 0.0));
         let rect = Rect {
             x: shape.a.0 - shape.radius,

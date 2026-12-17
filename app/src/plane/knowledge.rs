@@ -195,7 +195,6 @@ mod tests {
         };
         Facts {
             source,
-            confidence: 1.0,
             downbeats,
             beats,
             next: beats[0].map(|_| Next {

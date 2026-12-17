@@ -13,6 +13,15 @@ pub const CONTENT_RIGHT: f32 = 1824.0;
 pub const TITLE_Y: f32 = 112.0;
 /// Six rows from one template: PIN, Server, Player name, TV audio delay, beat reaction, About.
 pub const ROWS: usize = 6;
+/// Where each row stands, top to bottom: drawing and hit test take them by name.
+pub const PIN: usize = 0;
+pub const SERVER: usize = 1;
+pub const NAME: usize = 2;
+pub const DELAY: usize = 3;
+pub const REACTION: usize = 4;
+pub const ABOUT: usize = 5;
+/// The rows with a stepper.
+pub const STEPPERS: [usize; 2] = [DELAY, REACTION];
 pub const ROW_H: f32 = 104.0;
 const FIRST_ROW: f32 = 150.0;
 /// From a row's top to its label and to its value.
@@ -69,11 +78,11 @@ pub fn button(row: usize) -> Rect {
 
 /// Save, left of Cancel while the name is edited.
 pub fn save_button() -> Rect {
-    control(2, BUTTON.0, BUTTON.0 + BUTTON_GAP)
+    control(NAME, BUTTON.0, BUTTON.0 + BUTTON_GAP)
 }
 
 pub fn cancel_button() -> Rect {
-    button(2)
+    button(NAME)
 }
 
 /// The value of a stepper row with its two arrows.
@@ -103,7 +112,7 @@ pub fn name_room(editing: bool) -> f32 {
     let button = if editing {
         save_button().x - CARET_ROOM
     } else {
-        button(2).x
+        button(NAME).x
     };
     button - BUTTON_GAP - CONTENT_X
 }
@@ -113,15 +122,15 @@ pub fn hit(x: f32, y: f32, editing: bool) -> Option<Row> {
     let name = if editing {
         [(save_button(), Row::Name), (cancel_button(), Row::Cancel)]
     } else {
-        [(button(2), Row::Name), (button(2), Row::Name)]
+        [(button(NAME), Row::Name), (button(NAME), Row::Name)]
     };
     [
-        (button(0), Row::Pin),
-        (arrow_less(3), Row::Less),
-        (arrow_more(3), Row::More),
-        (arrow_less(4), Row::ReactLess),
-        (arrow_more(4), Row::ReactMore),
-        (button(5), Row::About),
+        (button(PIN), Row::Pin),
+        (arrow_less(DELAY), Row::Less),
+        (arrow_more(DELAY), Row::More),
+        (arrow_less(REACTION), Row::ReactLess),
+        (arrow_more(REACTION), Row::ReactMore),
+        (button(ABOUT), Row::About),
         (done_button(), Row::Done),
     ]
     .into_iter()
@@ -187,21 +196,21 @@ mod tests {
 
     #[test]
     fn the_pointer_finds_every_control_and_nothing_else() {
-        assert_eq!(at(button(0), false), Some(Row::Pin));
-        assert_eq!(at(button(2), false), Some(Row::Name));
-        assert_eq!(at(button(5), false), Some(Row::About));
-        assert_eq!(at(arrow_less(3), false), Some(Row::Less));
-        assert_eq!(at(arrow_more(3), false), Some(Row::More));
-        assert_eq!(at(arrow_less(4), false), Some(Row::ReactLess));
-        assert_eq!(at(arrow_more(4), false), Some(Row::ReactMore));
+        assert_eq!(at(button(PIN), false), Some(Row::Pin));
+        assert_eq!(at(button(NAME), false), Some(Row::Name));
+        assert_eq!(at(button(ABOUT), false), Some(Row::About));
+        assert_eq!(at(arrow_less(DELAY), false), Some(Row::Less));
+        assert_eq!(at(arrow_more(DELAY), false), Some(Row::More));
+        assert_eq!(at(arrow_less(REACTION), false), Some(Row::ReactLess));
+        assert_eq!(at(arrow_more(REACTION), false), Some(Row::ReactMore));
         assert_eq!(at(done_button(), false), Some(Row::Done));
         // While the name is edited: Save left of Cancel, as Left and Right move between them.
         assert_eq!(at(save_button(), true), Some(Row::Name));
         assert_eq!(at(cancel_button(), true), Some(Row::Cancel));
         assert!(save_button().x + save_button().w < cancel_button().x);
-        assert_eq!(hit(SHEET_X - 1.0, middle(button(0)).1, false), None);
+        assert_eq!(hit(SHEET_X - 1.0, middle(button(PIN)).1, false), None);
         assert_eq!(hit(CONTENT_X + 5.0, row_top(0) + 5.0, false), None);
-        let (value_x, value_y) = middle(value_pill(3));
+        let (value_x, value_y) = middle(value_pill(DELAY));
         assert_eq!(hit(value_x, value_y, false), None, "the value itself");
     }
 
@@ -220,11 +229,15 @@ mod tests {
 
     #[test]
     fn controls_end_at_the_right_edge_and_are_centred_in_their_rows() {
-        for (row, r) in [(0, button(0)), (2, button(2)), (5, button(5))] {
+        for (row, r) in [
+            (PIN, button(PIN)),
+            (NAME, button(NAME)),
+            (ABOUT, button(ABOUT)),
+        ] {
             assert_eq!(r.x + r.w, CONTENT_RIGHT);
             assert_eq!(middle(r).1, row_top(row) + ROW_H / 2.0);
         }
-        for row in [3, 4] {
+        for row in STEPPERS {
             let pill = value_pill(row);
             assert_eq!(pill.x + pill.w, CONTENT_RIGHT);
             assert_eq!(middle(pill).1, row_top(row) + ROW_H / 2.0);
@@ -235,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_row_s_fill_reaches_past_the_content_and_stays_off_the_rules() {
-        for row in [3, 4] {
+        for row in STEPPERS {
             let fill = row_fill(row);
             assert_eq!(fill.x, CONTENT_X - 22.0);
             assert_eq!(fill.x + fill.w, CONTENT_RIGHT + 22.0);
@@ -253,7 +266,7 @@ mod tests {
     #[test]
     fn a_focused_value_and_its_ring_stay_in_the_row_s_fill() {
         use crate::button::{Shape, GROW, RING_GAP};
-        for row in [3, 4] {
+        for row in STEPPERS {
             let pill = Shape::pill(value_pill(row)).scaled(1.0 + GROW);
             let out = pill.radius + RING_GAP;
             let fill = row_fill(row);

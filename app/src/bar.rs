@@ -407,7 +407,6 @@ pub(crate) mod tests {
         }
         Facts {
             source,
-            confidence: 1.0,
             downbeats: true,
             beats: list,
             next: next.map(|downbeat| Next {

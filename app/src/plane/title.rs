@@ -185,7 +185,6 @@ mod tests {
         fn heard(age: f32, strength: f32) -> Facts {
             Facts {
                 source: Source::Server,
-                confidence: 1.0,
                 downbeats: true,
                 beats: [
                     Some(Beat {

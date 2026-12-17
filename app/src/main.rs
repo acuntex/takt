@@ -23,7 +23,6 @@ mod label;
 mod layers;
 mod luna;
 mod music;
-mod onsets;
 mod overlay;
 mod palette;
 mod pixels;
@@ -69,12 +68,10 @@ const DAEMON: &str = "127.0.0.1:3927";
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a hidden window looks for events: nothing is drawn meanwhile.
 const HIDDEN_POLL: Duration = Duration::from_millis(100);
-/// The controls' slide in and out (S 8.3).
-const DOCK_IN_MS: f32 = plane::controls::IN_MS;
-const DOCK_OUT_MS: f32 = plane::controls::OUT_MS;
-/// The settings sheet moving in and out, like every layer (S 8.3).
-const SETTINGS_IN_MS: f32 = plane::controls::IN_MS;
-const SETTINGS_OUT_MS: f32 = plane::controls::OUT_MS;
+/// Every layer moves in and out in these times (S 8.3): the controls, the settings sheet and the
+/// restart hint's buttons.
+const LAYER_IN: (f32, anim::Curve) = (plane::controls::IN_MS, anim::Curve::Out);
+const LAYER_OUT: (f32, anim::Curve) = (plane::controls::OUT_MS, anim::Curve::CoverOut);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 /// `SDL_GLattr` red, green, blue and alpha sizes.
@@ -292,19 +289,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut control = Control::spawn(daemon.clone());
     let mut volume = volume::Chip::new(Instant::now());
     let mut settings = Settings::default();
-    let mut settings_presence = anim::Presence::new(
-        (SETTINGS_IN_MS, anim::Curve::Out),
-        (SETTINGS_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut settings_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     let mut pin_answer: PinAnswer = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
-    let mut dock_presence = anim::Presence::new(
-        (DOCK_IN_MS, anim::Curve::Out),
-        (DOCK_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut dock_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     let mut last_track = 0;
     let mut art = Art::default();
     // Logged once: when the first words stand on the screen.
@@ -337,11 +326,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
     let mut hint = restart::Hint::new(Instant::now());
     let mut luna = luna::Real::new();
-    let mut hint_presence = anim::Presence::new(
-        (HINT_IN_MS, anim::Curve::Out),
-        (HINT_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut hint_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
@@ -351,6 +336,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         hint.tick(started, screen.answered(), &mut luna);
         // A still of the restart hint shows it at once.
         let shot_restart = still.as_ref().and_then(Still::restart);
+        // The screen behind says so while the hint's buttons wait for Settings to close.
         screen.set_restart(hint.visible() || shot_restart.is_some());
         screen
             .set_not_now(hint.waiting_line_changed() || still.as_ref().is_some_and(Still::stalled));
@@ -378,9 +364,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 if input.is_some_and(event::quits) {
                     return Ok(());
                 }
-                // A key or a click during the splash ends it, and does nothing else.
-                if plane.splashing() && input.is_some_and(event::skips) {
-                    plane.skip(&view);
+                // A key or a click during the splash ends it; no key or pointer event does anything
+                // else then.
+                if plane.splashing() && input.is_some_and(event::splash_eats) {
+                    if input.is_some_and(event::skips) {
+                        plane.skip(&view);
+                    }
                     continue;
                 }
                 // Activity restarts the long pause's clock; the input that wakes a resting screen
@@ -578,7 +567,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         settings_presence.set(settings.is_open(), started);
         let behind = settings_presence.value(started);
         // The restart hint's buttons come in softly and leave shorter.
-        hint_presence.set(hint.visible(), started);
+        // A hint that waits for Settings to close is not drawn over it.
+        let hint_on_top = overlay::top(hint.visible(), settings.is_open()) == overlay::Layer::Hint;
+        hint_presence.set(hint_on_top, started);
         let hint_amount = hint_presence.value(started);
         let moment = Moment {
             now: started,
@@ -610,10 +601,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
 }
-
-/// The restart hint's buttons fade in over this long, and out over the other.
-const HINT_IN_MS: f32 = 400.0;
-const HINT_OUT_MS: f32 = 250.0;
 
 /// Carries out what the layers left to do (see `overlay`); true when the app should end.
 fn carry_out(

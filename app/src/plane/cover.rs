@@ -853,7 +853,6 @@ mod tests {
                 });
                 Facts {
                     source: self.source,
-                    confidence: 1.0,
                     downbeats: true,
                     beats: if beating { beats } else { [None; 3] },
                     next,

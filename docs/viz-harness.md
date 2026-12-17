@@ -37,8 +37,9 @@ touches the TV.
 - `node scripts/viz/calibrate.js <dir | features.json>...`: the values the app should start with,
   derived from the recordings and printed next to the constants read from `app/src/calib.rs`: the
   beat offset (with a trusted flag: at least 80 % of the beats matched and a spread of 30 ms or
-  less), the loudness 5th and 95th percentile, band means and gains, the quiet share, the share of
-  time the dance energy sits at an end, the frame cadence and how far ahead frames are dated.
+  less), the loudness 5th and 95th percentile, band means and gains (the bands' targets and the
+  gain's limits also read from `calib.rs`), the quiet share, the frame cadence and how far ahead
+  frames are dated.
 - `node scripts/viz/calibrate.js --export <dir> <features.json>` keeps the viz events and the audio
   onsets without the audio: a corpus of these is small enough to keep and holds no copyrighted
   material. Keep it outside the repository.
@@ -194,10 +195,9 @@ noise stay 0 % locked, and a recorded 10-minute pad (a PCM file replayed as one 
 estimator 1.03 %).
 
 In the app (`app/src/tempo.rs`) the pulse is carried on between the messages, a new message moves
-the phase by at most a quarter period per beat, and while the estimator says it is locked it rocks
-the cover with the same amplitudes as the beats, walks the figure's dot and rings the halo on its
-beats (gain: confidence times what the server's beats do not already carry; the onset accents give
-way by half). Without a message it fades after 2 s and is gone after 4 s.
+the phase by at most a quarter period per beat, and while the estimator says it is locked its grid
+gives the beats when the server has none (`app/src/music.rs`). Without a message it is gone after 4
+s.
 
 ## What the daemon sent during a session
 
@@ -261,12 +261,10 @@ everything in high precision.
 ## A scripted session on the TV
 
 `scripts/tv/scenario.js` restarts the app, starts music through Music Assistant, skips, waits for a
-title and ends with one report (plays, the engine's largest steps on the recording, the app's trace
-lines and frame log). It needs `TAKT_TV_OK=1` (the app is closed and the music replaced; the volume
-is never touched), `TV_HOST`, `MA_WS_URL`, `MA_TOKEN_FILE` and `MA_QUEUE`; the steps are listed in
-the script's header. The app's trace lines (`beat N since the clear`, `clear after N`,
-`title changed`, `artwork`) are in `/tmp/takt-app.log`. Beats due `-2.6 s` right after an app start
-are the backlog of a stream the app joined; after a clear they are on time.
+title and ends with one report (plays, the app's trace lines and frame log). It needs `TAKT_TV_OK=1`
+(the app is closed and the music replaced; the volume is never touched), `TV_HOST`, `MA_WS_URL`,
+`MA_TOKEN_FILE` and `MA_QUEUE`; the steps are listed in the script's header. The app's trace lines
+(`title changed`, `artwork`) and its frame log are in `/tmp/takt-app.log`.
 
 ## Trying a build on the TV
 

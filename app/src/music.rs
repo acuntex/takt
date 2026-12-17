@@ -7,7 +7,6 @@
 use std::time::{Duration, Instant};
 
 use crate::calib;
-use crate::onsets::{Confidence, MIN_STRENGTH};
 use crate::react::{BANDS, BEAT_LEAD_MS};
 use crate::tempo::Tempo;
 use crate::viz::{Band, Data, Frame, Queue};
@@ -65,8 +64,6 @@ pub struct FPeak {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Facts {
     pub source: Source,
-    /// How far to believe the source, 0 to 1.
-    pub confidence: f32,
     /// Whether the server's stream names the ones.
     pub downbeats: bool,
     /// The last three beats, the newest first.
@@ -89,7 +86,6 @@ impl Facts {
     pub fn quiet() -> Self {
         Self {
             source: Source::Onsets,
-            confidence: 0.0,
             downbeats: false,
             beats: [None; 3],
             next: None,
@@ -106,6 +102,8 @@ impl Facts {
     }
 }
 
+/// Onsets weaker than this are ignored altogether.
+const MIN_STRENGTH: f32 = 0.3;
 /// Two beats of the server closer than this are one.
 const BEAT_APART: Duration = Duration::from_millis(250);
 
@@ -207,7 +205,6 @@ pub struct Music {
     tempo: Tempo,
     /// The pulse's phase at the last step: a whole number passed since is a beat.
     walked: Option<f32>,
-    regular: Confidence,
     /// The last onset of each band: when and how strong.
     onsets: [Option<(Instant, f32)>; 3],
     /// As sent and in the stream's range.
@@ -231,7 +228,6 @@ impl Music {
             interval: INTERVAL,
             tempo: Tempo::new(),
             walked: None,
-            regular: Confidence::new(),
             onsets: [None; 3],
             loudness: Signal::new((0.0, 0.0)),
             levels: Signal::new([0.0; BANDS]),
@@ -246,12 +242,14 @@ impl Music {
         }
     }
 
-    /// A track change, or a clear of everything from the server: only the count of the beats and
-    /// the stream's range go on.
+    /// A track change, or a clear of everything from the server: only the count of the beats, the
+    /// stream's range and the slow energy go on. The energy falls by its own time while nothing is
+    /// heard, so the hand's colour never drops in one frame.
     pub fn clear(&mut self) {
         *self = Self {
             next_id: self.next_id,
             calibration: std::mem::take(&mut self.calibration),
+            energy: self.energy,
             ..Self::new(self.last)
         };
     }
@@ -302,8 +300,7 @@ impl Music {
             ENERGY_DOWN
         };
         self.energy += (loudness - self.energy) * (1.0 - (-dt / tau).exp());
-        self.tempo.step(now, 0.0);
-        let regular = self.regular.step(now);
+        self.tempo.step(now);
         let (source, next) = loop {
             if !playing {
                 break (Source::Onsets, None);
@@ -323,11 +320,6 @@ impl Music {
         self.hits.retain(|frame| frame.at + HIT_NEAR >= now);
         Facts {
             source,
-            confidence: match source {
-                Source::Server => 1.0,
-                Source::Pulse => self.tempo.locked().unwrap_or(0.0),
-                Source::Onsets => regular,
-            },
             downbeats: queue.stream().is_some_and(|stream| stream.downbeats),
             beats: self.beats.map(|beat| {
                 beat.map(|beat| Beat {
@@ -365,7 +357,6 @@ impl Music {
         let due = self.pending.partition_point(|frame| frame.at <= now);
         for frame in self.pending.drain(..due) {
             if let Some(Struck::Onset(strength, band)) = hit(&frame) {
-                self.regular.note(frame.at);
                 self.onsets[band as usize] = Some((frame.at, strength));
             }
             match frame.data {
@@ -716,7 +707,6 @@ mod tests {
             assert_eq!(pair[1].beat.id, pair[0].beat.id + 1);
         }
         assert!(rig.heard.iter().all(|h| h.source == Source::Server));
-        assert_eq!(rig.facts.confidence, 1.0);
     }
 
     #[test]
@@ -930,7 +920,6 @@ mod tests {
         rig.pulse = Some((300, 500, true));
         let facts = rig.run_to(5_000);
         assert_eq!(facts.source, Source::Pulse);
-        assert_eq!(facts.confidence, 0.85);
         assert!(near(facts.next.expect("a next beat").ahead, 0.3));
         assert!(!facts.next.unwrap().downbeat);
         assert!(near(facts.beats[0].expect("a beat").age, 0.2));
@@ -948,15 +937,7 @@ mod tests {
             rig.run_to(rig.ms + 400);
         }
         assert_eq!(rig.facts.source, Source::Onsets);
-        assert!(rig.facts.confidence > 0.8, "{}", rig.facts.confidence);
         assert_eq!((rig.facts.beats[0], rig.facts.next), (None, None));
-        // Weak onsets are no music with a pulse.
-        let mut rig = Rig::new();
-        for _ in 0..30 {
-            rig.send(r#"{"onsets":[{"in_ms":400,"strength":0.2,"band":"mid"}]}"#);
-            rig.run_to(rig.ms + 400);
-        }
-        assert_eq!(rig.facts.confidence, 0.0);
     }
 
     #[test]
@@ -1344,10 +1325,10 @@ mod tests {
 
     /// Nothing is known but what the stream says of itself.
     fn assert_forgotten(facts: Facts) {
-        assert_eq!((facts.source, facts.confidence), (Source::Onsets, 0.0));
+        assert_eq!(facts.source, Source::Onsets);
         assert_eq!((facts.beats, facts.next), ([None; 3], None));
         assert_eq!((facts.onsets, facts.levels), ([None; 3], [0.0; BANDS]));
-        assert_eq!((facts.loudness, facts.energy), (0.0, 0.0));
+        assert_eq!(facts.loudness, 0.0);
         assert_eq!(facts.f_peak.amplitude, 0.0);
         assert!(facts.gate && facts.downbeats);
     }
@@ -1383,6 +1364,21 @@ mod tests {
         let facts = rig.run_to(5_700);
         assert_eq!(facts.beats[0].unwrap().id, id + 1);
         assert_eq!(facts.beats[1], None);
+    }
+
+    #[test]
+    fn the_slow_energy_goes_on_through_a_clear_and_a_pause() {
+        // A seek clears the music; the hand's colour must not drop with it.
+        let mut rig = in_full_swing();
+        let before = rig.facts.energy;
+        rig.send(r#"{"clear":"all"}"#);
+        rig.music.clear();
+        let after = rig.jump(5_056).energy;
+        assert!((before - after).abs() < 0.05, "{before} {after}");
+        // Paused, nothing is heard: it falls as the energy falls, over seconds.
+        rig.playing = false;
+        let paused = rig.run_to(6_056).energy;
+        assert!(paused < after && paused > after * 0.7, "{after} {paused}");
     }
 
     #[test]
@@ -1442,7 +1438,7 @@ mod tests {
 
         // The pulse has locked: 112 BPM from 0.4 s on, so 9.5071 s was beat 17.
         let facts = at(10_000);
-        assert_eq!((facts.source, facts.confidence), (Source::Pulse, 0.85));
+        assert_eq!(facts.source, Source::Pulse);
         let beats = facts.beats.map(|b| b.expect("three beats"));
         assert!((beats[0].age - 0.493).abs() < 0.01, "{beats:?}");
         assert!((beats[2].age - beats[0].age - 2.0 * 0.5357).abs() < 0.01);
@@ -1456,7 +1452,7 @@ mod tests {
 
         // Its beats are known: every 0.6 s from 14.2 s on, every fourth a one.
         let facts = at(20_000);
-        assert_eq!((facts.source, facts.confidence), (Source::Server, 1.0));
+        assert_eq!(facts.source, Source::Server);
         let beats = facts.beats.map(|b| b.expect("three beats"));
         assert!(near(beats[0].age, 0.4) && near(beats[1].age, 1.0));
         assert_eq!(beats.map(|b| b.downbeat), [false, true, false]);

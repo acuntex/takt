@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use crate::batch::Batch;
-use crate::button::{self, Feel, Rest, Shape, FOCUS_MS};
+use crate::button::{self, Feel, Rest, Shape, FOCUS, FOCUS_MS};
 use crate::colours::{CREAM, INK};
 use crate::control::Transport;
 use crate::dock::Focus;
@@ -145,11 +145,11 @@ impl DockArt {
             let (drawn, colour) = if show.active {
                 let feel = &self.feel[focus as usize];
                 let (f, held) = (feel.focused(now), feel.held(now));
-                let drawn = button::draw(&mut self.batch, shape, rest, CREAM, (f, held));
+                let drawn = button::draw(&mut self.batch, shape, rest, FOCUS, (f, held));
                 (drawn, button::content(f, CREAM))
             } else {
                 let inert = Rest { width: 0.0, ..rest };
-                let drawn = button::draw(&mut self.batch, shape, inert, CREAM, (0.0, 0.0));
+                let drawn = button::draw(&mut self.batch, shape, inert, FOCUS, (0.0, 0.0));
                 (drawn, mix(floor, CREAM, controls::INERT_GLYPH))
             };
             let size = drawn.radius * controls::GLYPH;
@@ -160,7 +160,7 @@ impl DockArt {
         let feel = &self.feel[Focus::Settings as usize];
         let (f, held) = (feel.focused(now), feel.held(now));
         let pill = controls::shape(Focus::Settings).map(|s| s.offset((0.0, dy)));
-        let drawn = pill.map(|pill| button::draw(&mut self.batch, pill, rest, CREAM, (f, held)));
+        let drawn = pill.map(|pill| button::draw(&mut self.batch, pill, rest, FOCUS, (f, held)));
         renderer.batch(&self.batch);
         if let Some(drawn) = drawn {
             word(

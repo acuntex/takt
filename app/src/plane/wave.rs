@@ -219,7 +219,6 @@ pub(crate) mod tests {
     pub(crate) fn facts(source: Source) -> Facts {
         Facts {
             source,
-            confidence: 1.0,
             downbeats: false,
             beats: [None; 3],
             next: None,

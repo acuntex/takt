@@ -565,7 +565,6 @@ mod tests {
     fn no_facts() -> Facts {
         Facts {
             source: Source::Onsets,
-            confidence: 0.0,
             downbeats: false,
             beats: [None; 3],
             next: None,
