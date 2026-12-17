@@ -703,7 +703,7 @@ impl Screen {
                 .map(|s| s.beat_reaction)
                 .unwrap_or_default(),
             status_seq: self.status_seq,
-            volume: self.status.as_ref().and_then(|s| s.volume),
+            volume: self.status.as_ref().and_then(Status::tv_level),
             muted: self.status.as_ref().is_some_and(|s| s.muted),
             mode: self.mode(now),
             title,
@@ -1378,6 +1378,22 @@ mod tests {
         assert_eq!(screen.view(now).status_seq, 1);
         feed(&mut screen, status("One", 0), now);
         assert_eq!(screen.view(now).status_seq, 2);
+    }
+
+    #[test]
+    fn an_external_speaker_has_no_level_to_show() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let mut level_on = |scenario: Option<&str>| {
+            let mut report = status("One", 0);
+            report.volume = Some(0);
+            report.volume_scenario = scenario.map(Into::into);
+            feed(&mut screen, report, now);
+            screen.view(now).volume
+        };
+        assert_eq!(level_on(Some("mastervolume_ext_speaker_arc")), None);
+        assert_eq!(level_on(Some("mastervolume_ext_speaker_urcu_oss")), None);
+        assert_eq!(level_on(Some("mastervolume_tv_speaker")), Some(0));
+        assert_eq!(level_on(None), Some(0));
     }
 
     #[test]
