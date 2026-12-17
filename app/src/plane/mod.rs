@@ -8,6 +8,7 @@ pub mod floor;
 pub mod hand;
 pub mod knowledge;
 pub mod layout;
+pub mod ridge;
 pub mod sky;
 pub mod stage;
 pub mod texts;

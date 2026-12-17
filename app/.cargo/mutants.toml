@@ -156,4 +156,8 @@ exclude_re = [
   # timeout). `+ DRIFT.1` against `-` gives the same 20 rows: 19.9 and 19.1 are both rounded up.
   '^src/plane/sky\.rs:\d+:(49|50): replace / with \* in grid',
   '^src/plane/sky\.rs:\d+:31: replace \+ with - in grid',
+  # The floor's kick `envelope`: `age < 0.0` and `age < RISE` against `<=`. The pieces meet there
+  # (0 at an age of 0, 1 at RISE), so both sides give the same value.
+  '^src/plane/floor\.rs:\d+:12: replace < with <= in envelope',
+  '^src/plane/floor\.rs:\d+:19: replace < with <= in envelope',
 ]

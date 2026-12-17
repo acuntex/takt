@@ -22,9 +22,11 @@ pub enum Layer {
     Figure,
     /// The stage's dots in the sky, with the cut-outs around what stands in front.
     Sky,
+    /// The floor's skyline from the spectrum.
+    Ridge,
 }
 
-const ALL: [(Layer, &str); 8] = [
+const ALL: [(Layer, &str); 9] = [
     (Layer::Room, "room"),
     (Layer::Brand, "brand"),
     (Layer::Cover, "cover"),
@@ -33,6 +35,7 @@ const ALL: [(Layer, &str); 8] = [
     (Layer::Texts, "texts"),
     (Layer::Figure, "figure"),
     (Layer::Sky, "sky"),
+    (Layer::Ridge, "ridge"),
 ];
 
 /// The layers that are left out.
