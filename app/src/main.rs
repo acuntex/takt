@@ -38,7 +38,6 @@ mod session;
 mod session_draw;
 mod settings;
 mod settings_draw;
-mod shapes;
 mod sheet;
 mod sheet_draw;
 mod status;

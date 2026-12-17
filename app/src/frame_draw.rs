@@ -22,7 +22,7 @@ use crate::volume_draw::VolumeArt;
 #[derive(Default)]
 pub struct Art {
     dock: Option<DockArt>,
-    // The Settings panel's art and the About card's, built when first shown.
+    // The Settings sheet's art and About's, built when first shown.
     layer: (Option<SettingsArt>, Option<AboutArt>),
     hint: Option<HintArt>,
     volume: Option<VolumeArt>,
