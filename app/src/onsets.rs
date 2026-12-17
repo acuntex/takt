@@ -48,13 +48,6 @@ impl Confidence {
         }
     }
 
-    /// Nothing carries over (a stream ended, a clear).
-    pub fn clear(&mut self) {
-        self.times.clear();
-        self.c = 0.0;
-        self.stepped = None;
-    }
-
     /// The target confidence at `now`, before the follower.
     fn target(&self, now: Instant) -> f32 {
         let recent = self
@@ -98,12 +91,6 @@ impl Confidence {
         self.c += (target - self.c) * (1.0 - (-dt / tau).exp());
         self.c
     }
-}
-
-/// How much onsets count at the moment: what the beats leave over, times the confidence. Beats
-/// win completely, so the two never add up to more than 1.
-pub fn gain(beat_gain: f32, confidence: f32) -> f32 {
-    (1.0 - beat_gain.clamp(0.0, 1.0)) * confidence.clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -176,31 +163,6 @@ mod tests {
             later = c.step(t0 + Duration::from_secs_f32(t));
         }
         assert!(later < 0.1, "{later}");
-    }
-
-    #[test]
-    fn the_blend_is_exclusive_with_the_beats() {
-        for beat in [0.0, 0.3, 0.7, 1.0] {
-            for c in [0.0, 0.5, 1.0] {
-                let g = gain(beat, c);
-                assert!(g + beat <= 1.0 + 1e-6, "{beat} {c}");
-                assert!(g >= 0.0);
-            }
-        }
-        assert_eq!(gain(1.0, 1.0), 0.0, "beats win completely");
-        assert_eq!(gain(0.0, 0.6), 0.6);
-    }
-
-    #[test]
-    fn a_clear_forgets_everything() {
-        let t0 = Instant::now();
-        let mut c = Confidence::new();
-        for k in 0..20 {
-            c.note(t0 + Duration::from_millis(500 * k));
-            c.step(t0 + Duration::from_millis(500 * k));
-        }
-        c.clear();
-        assert_eq!(c.step(t0 + Duration::from_secs(11)), 0.0);
     }
 
     fn at(t0: Instant, ms: u64) -> Instant {

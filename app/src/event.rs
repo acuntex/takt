@@ -172,6 +172,11 @@ pub fn quits(input: Input) -> bool {
     matches!(input, Input::Quit | Input::Key(ESCAPE))
 }
 
+/// Whether `input` ends the splash: any key or a click (a key that quits still quits).
+pub fn skips(input: Input) -> bool {
+    matches!(input, Input::Key(_) | Input::Press { .. })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,5 +389,19 @@ mod tests {
         assert!(!quits(Input::Key(482)), "Back goes through the dock");
         assert!(quits(Input::Key(41)));
         assert!(!quits(Input::Key(40)));
+    }
+
+    #[test]
+    fn a_key_or_a_click_skips_the_splash_and_nothing_else_does() {
+        assert!(skips(Input::Key(0)) && skips(Input::Press { x: 1, y: 2 }));
+        for other in [
+            Input::Motion { x: 1, y: 2 },
+            Input::Release { x: 1, y: 2 },
+            Input::Text([0; TEXT_LEN]),
+            Input::Window(Window::Shown),
+            Input::Quit,
+        ] {
+            assert!(!skips(other));
+        }
     }
 }

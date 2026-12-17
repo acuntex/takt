@@ -3,7 +3,6 @@
 mod about_draw;
 mod anim;
 mod art;
-mod avail;
 mod bar;
 mod batch;
 mod button;
@@ -16,19 +15,13 @@ mod dock_draw;
 mod draw;
 mod event;
 mod ffi;
-mod figure;
-mod figure_draw;
 mod frame_draw;
 mod frames;
-mod handover;
-mod handover_draw;
 mod http;
 mod inks;
-mod intro;
 mod label;
 mod layers;
 mod luna;
-mod motion;
 mod music;
 mod onsets;
 mod overlay;
@@ -38,8 +31,6 @@ mod plane;
 mod prep;
 mod progress;
 mod react;
-#[cfg(test)]
-mod replay;
 mod restart;
 mod restart_draw;
 mod screen;
@@ -67,7 +58,7 @@ use client::Event;
 use control::Control;
 use dock::{Do, Dock, Playing};
 use draw::Renderer;
-use frame_draw::{draw_intro, Art, Moment, Opening};
+use frame_draw::{Art, Moment};
 use screen::Screen;
 use settings::{Act, Settings};
 use still::Still;
@@ -256,20 +247,26 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return pixels::save_png(&renderer.read_frame(), &still.path);
     }
     // The first frame goes out before anything else is built: the OS splash shows the same picture,
-    // so the screen does not change at the switch. Fonts, textures and the daemon come after.
-    let figure = figure_draw::FigureArt::build(&renderer, intro::BOX.2 as u32);
-    draw_intro(&renderer, &figure, (0.0, 1.0, &[]));
-    if let Some(still) = still.as_ref().filter(|_| session.is_none()) {
-        // A still of the intro shows it at that time on a fixed clock, without waiting.
-        if let Some(ms) = still.intro_ms {
-            draw_intro(
-                &renderer,
-                &figure,
-                (intro::phase(ms), intro::dot_pop(ms), &intro::trail(ms)),
-            );
-            return pixels::save_png(&renderer.read_frame(), &still.path);
+    // so the screen does not change at the switch. Fonts, textures and the daemon come after. A
+    // screen still shows its own picture, without the splash.
+    let mut plane = match still {
+        Some(_) => plane::stage::Stage::new(Instant::now()),
+        None => plane::stage::Stage::with_splash(Instant::now()),
+    };
+    if let Some((still, ms)) = still.as_ref().and_then(|s| Some((s, s.splash_ms?))) {
+        // A still of the splash shows it at that time on a fixed clock, without waiting.
+        let start = Instant::now();
+        let mut plane = plane::stage::Stage::with_splash(start);
+        let view = Screen::starting(start).view(start);
+        for at in (0..=ms as u64).step_by(20) {
+            plane.step(start + Duration::from_millis(at), &view, None);
         }
+        plane.draw_splash(&renderer);
+        return pixels::save_png(&renderer.read_frame(), &still.path);
     }
+    let start = Instant::now();
+    plane.step(start, &Screen::starting(start).view(start), None);
+    plane.draw_splash(&renderer);
     // SAFETY: the window and its context are alive.
     unsafe { (sdl.SDL_GL_SwapWindow)(window) };
     let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
@@ -280,8 +277,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return pixels::save_png(&renderer.read_frame(), &still.path);
     }
     if let (Some(still), Some((dir, span))) = (&still, session) {
-        // No connection, no Luna call, no intro: only the recording.
-        let mut art = Art::new(figure);
+        // No connection, no Luna call, no splash: only the recording.
+        let mut art = Art::default();
         return session_draw::shoot(&renderer, &fonts, &mut art, still, &dir, span);
     }
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
@@ -303,21 +300,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         Instant::now(),
     );
     let mut last_track = 0;
-    // The intro plays on the first frame's picture; real screens wait for it. A screenshot shows
-    // its own picture at once.
-    let played = still.is_none();
-    if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
-        return Ok(());
-    }
-    let mut art = Art::new(figure);
-    // The landed figure keeps conducting until the first screen is ready; then the
-    // figure flies into its place there (see `handover`).
-    let mut beats_heard = false;
-    let mut hand = if played {
-        Hand::Waiting(Instant::now())
-    } else {
-        Hand::Done
-    };
+    let mut art = Art::default();
+    // Logged once: when the first words stand on the screen.
+    let mut worded = false;
     let mut raw = [0_u64; event::EVENT_SIZE / 8];
     let mut frames = frames::Frames::new(Instant::now());
     let mut first = true;
@@ -334,7 +319,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .and_then(|fonts| plane::stage::make(fonts, content))
         },
     );
-    let mut plane = plane::stage::Stage::new(Instant::now());
     let mut line = progress::Line::default();
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
@@ -381,6 +365,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 let input = event::decode(bytes, event::SCANCODE_AT);
                 if input.is_some_and(event::quits) {
                     return Ok(());
+                }
+                // A key or a click during the splash ends it, and does nothing else.
+                if plane.splashing() && input.is_some_and(event::skips) {
+                    plane.skip(&view);
+                    continue;
                 }
                 // Activity restarts the long pause's clock; the input that wakes a resting screen
                 // may have nothing else to do (OK, Back, a click).
@@ -519,7 +508,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 log_line(&format!("scene upload took {} ms", took.as_millis()));
             }
         }
-        let reaction = screen.react(started, view.playing, false);
+        screen.listen(started, view.playing);
         plane.step(started, &view, screen.facts());
 
         if let Some(still) = &still {
@@ -538,11 +527,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 now: at,
                 view: &view,
                 playing: &playing,
-                reaction: &react::Reaction::REST,
-                opening: still
-                    .flight_ms
-                    .map_or(Opening::Done, |ms| Opening::Flight { ms, at: 0.0 }),
-                beats_heard: false,
                 dock: (&dock, dock_amount),
                 settings: (&settings, behind),
                 hint: shot_restart.map(|view| (view, 1.0)),
@@ -581,58 +565,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         let dock_amount = dock_presence.value(started);
         settings_presence.set(settings.is_open(), started);
         let behind = settings_presence.value(started);
-        // Once a beat has moved the figure, the splash's dot goes with the beats to the end.
-        beats_heard |= figure::Dot::heard(&reaction);
-        // The hand-over from the intro: wait for the first screen, then run it from a beat point.
-        if let Hand::Waiting(landed) = hand {
-            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
-            // The empty "waiting" screen is not worth flying to: the first status
-            // comes within this time or the screen shows what it has.
-            let ready = plane.ready(&view) && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
-            if ready {
-                // With beats going the dot is on one every moment: start at once; otherwise on
-                // the next beat point of the fixed conducting.
-                let at = if beats_heard {
-                    since
-                } else {
-                    handover::next_beat(since)
-                };
-                hand = Hand::Armed(landed, at);
-            }
-        }
-        if let Hand::Armed(landed, at) = hand {
-            let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
-            if since >= at {
-                let begins = landed + Duration::from_secs_f32(at / 1000.0);
-                hand = Hand::Running(begins, at);
-            }
-        }
-        if let Hand::Running(begins, _) = hand {
-            let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
-            if ms >= intro::FLIGHT_MS {
-                hand = Hand::Done;
-            }
-        }
         // The restart hint's buttons come in softly and leave shorter.
         hint_presence.set(hint.visible(), started);
         let hint_amount = hint_presence.value(started);
-        let since = |at: Instant| started.saturating_duration_since(at).as_secs_f32() * 1000.0;
         let moment = Moment {
             now: started,
             view: &view,
             playing: &playing,
-            reaction: &reaction,
-            opening: match hand {
-                Hand::Waiting(landed) | Hand::Armed(landed, _) => Opening::Waiting {
-                    since: since(landed),
-                },
-                Hand::Running(begins, at) => Opening::Flight {
-                    ms: since(begins),
-                    at,
-                },
-                Hand::Done => Opening::Done,
-            },
-            beats_heard,
             dock: (&dock, dock_amount),
             settings: (&settings, behind),
             hint: (hint_amount > 0.0).then(|| (hint.shown(), hint_amount)),
@@ -648,6 +587,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if std::mem::take(&mut first) {
             eprintln!("takt-app: first screen");
         }
+        if !worded && !plane.splashing() && plane.ready(&view) {
+            worded = true;
+            let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
+            log_line(&format!("first words at {launched} ms"));
+        }
         if let Some(line) = frames.swapped(Instant::now(), drawn, started.elapsed()) {
             log_line(&line);
         }
@@ -655,69 +599,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     }
 }
 
-/// Where the start stands once the intro has landed.
-#[derive(Clone, Copy)]
-enum Hand {
-    /// The first screen is not ready: the figure conducts on (landed at this time).
-    Waiting(Instant),
-    /// It is: the hand-over starts at this many ms after the landing, on a beat point.
-    Armed(Instant, f32),
-    /// The hand-over began at this time, this many ms after the landing (a beat point).
-    Running(Instant, f32),
-    Done,
-}
-
-/// With no status yet, the first screen is not waited for longer than this after the landing.
-const WAIT_FOR_STATUS_MS: f32 = 700.0;
 /// The restart hint's buttons fade in over this long, and out over the other.
 const HINT_IN_MS: f32 = 400.0;
 const HINT_OUT_MS: f32 = 250.0;
-
-/// Plays the start intro on the first frame's picture until it lands or a key or click ends it
-/// (that input is consumed). Returns whether the user asked to quit meanwhile. The daemon's
-/// events wait in their channel: the screen applies them once the intro is over.
-fn play_intro(
-    sdl: &ffi::Sdl,
-    window: *mut c_void,
-    renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    began: Instant,
-) -> bool {
-    let mut raw = [0_u64; event::EVENT_SIZE / 8];
-    let mut skip: Option<intro::Skip> = None;
-    loop {
-        let frame = Instant::now();
-        let ms = intro::clock(began.elapsed().as_secs_f32() * 1000.0);
-        // SAFETY: the buffer is as large as an SDL_Event and aligned for it.
-        unsafe {
-            while (sdl.SDL_PollEvent)(raw.as_mut_ptr().cast()) != 0 {
-                let bytes: &[u8; event::EVENT_SIZE] = &*raw.as_ptr().cast();
-                match event::decode(bytes, event::SCANCODE_AT) {
-                    Some(input) if event::quits(input) => return true,
-                    Some(event::Input::Key(_) | event::Input::Press { .. }) => {
-                        skip.get_or_insert(intro::Skip::at(ms));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if intro::finished(ms, skip) {
-            return false;
-        }
-        draw_intro(
-            renderer,
-            figure,
-            (
-                intro::phase_with(ms, skip),
-                intro::pop_with(ms, skip),
-                &intro::trail_with(ms, skip),
-            ),
-        );
-        // SAFETY: the window and its context are alive.
-        unsafe { (sdl.SDL_GL_SwapWindow)(window) };
-        std::thread::sleep(FRAME.saturating_sub(frame.elapsed()));
-    }
-}
 
 /// Carries out what the layers left to do (see `overlay`); true when the app should end.
 fn carry_out(

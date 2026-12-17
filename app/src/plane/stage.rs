@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use super::change::{Art, Change, Gate, Target};
-use super::colours::{self, without_track, Scene, Scenes};
+use super::colours::{self, Scene, Scenes};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::dim::{Dim, Light};
@@ -39,10 +39,6 @@ use crate::react::BANDS;
 use crate::screen::{Cover, Empty, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
-
-/// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
-/// stroke ends at.
-pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
 
 /// An empty screen and what is known for its words.
 #[derive(Clone, Debug, PartialEq)]
@@ -613,7 +609,7 @@ impl Stage {
         // In the splash the figure flies it, on a screen without a track only up to the landing.
         let empty = idle(view).is_some();
         let figure_pose = match self.splash {
-            Some(splash) if !splash.over() && !(empty && splash.landed()) => Pose::Splash,
+            Some(splash) if !(splash.over() || empty && splash.landed()) => Pose::Splash,
             _ => pose(self.mode),
         };
         let quiet = Facts::quiet();
@@ -696,27 +692,12 @@ impl Stage {
         }
     }
 
-    /// Where the old intro's figure lands: the new figure's logo square, in its colours.
-    pub fn flight_target(&self, view: &View) -> FigureTarget {
-        let field = self.layout.figure();
-        let side = 100.0 * field.unit;
-        let scene = match view.mode {
-            Mode::Brand(_) => without_track(),
-            Mode::Playing | Mode::Paused | Mode::Offline => view.scene,
-        };
-        let left = field.x - side / 2.0;
-        let top = field.plane - 25.0 * field.unit;
-        ((left, top, side), scene.t, scene.hand_low, 1.0)
-    }
-
-    /// The frame. `figure` false leaves the figure out (the old intro's flight is on its way);
-    /// `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
+    /// The frame. `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
-        figure: bool,
         hints: bool,
     ) -> Result<(), String> {
         let kind = match view.mode {
@@ -739,13 +720,13 @@ impl Stage {
                     .as_ref()
                     .filter(|i| i.0.kind == kind)
                     .map(|i| &i.1),
-                figure: figure.then_some(&self.figure),
+                figure: &self.figure,
                 hints: hints && fresh,
             };
             return self.empty.draw(renderer, fonts, &frame);
         }
         renderer.set_circle(self.circle());
-        let drawn = self.draw_track(renderer, fonts, view, figure);
+        let drawn = self.draw_track(renderer, fonts, view);
         renderer.set_circle(Circle::default());
         renderer.set_veil(0.0);
         drawn
@@ -778,7 +759,6 @@ impl Stage {
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
-        figure: bool,
     ) -> Result<(), String> {
         let (old, new) = self.change.scenes();
         let (old, new) = (*old, *new);
@@ -803,7 +783,7 @@ impl Stage {
             renderer.batch(&self.back);
         }
         if renderer.layer(Layer::Sky) {
-            self.lay_sky(scenes, figure);
+            self.lay_sky(scenes);
             renderer.batch(&self.sky);
             if let Some((words, down)) = self.title() {
                 if let Some((texture, left, top)) = &words.cut_out {
@@ -899,7 +879,7 @@ impl Stage {
             }
         }
         dim(light.figure);
-        if figure && renderer.layer(Layer::Figure) {
+        if renderer.layer(Layer::Figure) {
             self.front.clear();
             self.figure.draw(&mut self.front, layout.figure(), scenes);
             renderer.batch(&self.front);
@@ -914,7 +894,7 @@ impl Stage {
 
     /// Puts the sky's dots into its batch, and over them the cut-outs around the cover and, where
     /// it is drawn, the figure.
-    fn lay_sky(&mut self, scenes: Scenes, figure: bool) {
+    fn lay_sky(&mut self, scenes: Scenes) {
         self.sky.clear();
         let (layout, grow) = (self.layout, self.change.dots());
         match &self.shown.dots {
@@ -945,10 +925,7 @@ impl Stage {
         if let Some(moves) = self.moves() {
             cover::cut_out(&mut self.sky, layout, &moves, scenes.ink(|s| s.sky));
         }
-        if figure {
-            let field = layout.figure();
-            self.figure.cut_out(&mut self.sky, field, scenes);
-        }
+        self.figure.cut_out(&mut self.sky, layout.figure(), scenes);
     }
 
     /// The cover, or the sleeve with its initials.
@@ -1164,6 +1141,7 @@ fn put(
 
 #[cfg(test)]
 mod tests {
+    use super::super::colours::without_track;
     use super::*;
     use crate::screen::Screen;
     use std::sync::Arc;
@@ -1333,13 +1311,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flight_to_an_empty_screen_lands_in_the_brand_s_colours() {
-        let stage = Stage::new(Instant::now());
-        let (_, t, hand, _) = stage.flight_target(&empty_view(Empty::Nothing));
-        assert_eq!((t, hand), (crate::colours::CREAM, crate::colours::NEON));
-    }
-
-    #[test]
     fn a_palette_or_state_change_wants_no_new_plan() {
         let mut stage = Stage::new(Instant::now());
         let playing = view(Mode::Playing);
@@ -1429,22 +1400,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flight_lands_on_the_figure_s_logo_square() {
-        let stage = Stage::new(Instant::now());
-        let v = view(Mode::Playing);
-        let ((left, top, side), t, hand, alpha) = stage.flight_target(&v);
-        let field = Layout::at(0.0).figure();
-        assert!(
-            (left + side / 2.0 - field.x).abs() < 1e-3,
-            "centred on the axis"
-        );
-        // The bar's top edge, 25 of the logo's 100 units, lies on the plane.
-        assert!((top + side * 0.25 - field.plane).abs() < 1e-3);
-        assert!((side - 100.0 * field.unit).abs() < 1e-3);
-        assert_eq!((t, hand, alpha), (v.scene.t, v.scene.hand_low, 1.0));
-    }
-
-    #[test]
     fn a_recorded_session_has_a_stage_with_known_beats() {
         use crate::session::Player;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/session");
@@ -1455,7 +1410,7 @@ mod tests {
         for ms in (0..21_000_u32).step_by(20) {
             let now = player.at(f64::from(ms));
             let v = player.view(now).unwrap();
-            player.react(now, v.playing, false);
+            player.listen(now, v.playing);
             stage.step(now, &v, player.facts());
             view = Some(v);
         }
@@ -1482,7 +1437,7 @@ mod tests {
                 let now = player.at(f64::from(ms));
                 let mut v = player.view(now).unwrap();
                 v.beat_reaction = reaction;
-                player.react(now, v.playing, false);
+                player.listen(now, v.playing);
                 stage.step(now, &v, player.facts());
                 kicked |= stage.kicks.level() > 0.0;
                 lit |= stage.reacting.line.is_some();
@@ -1808,10 +1763,19 @@ mod tests {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
         let mut empty = Stage::new(Instant::now());
-        empty.lay_sky((&v.scene).into(), false);
-        assert!(empty.sky.vertices().is_empty(), "no cover yet, no dots");
+        empty.lay_sky((&v.scene).into());
+        let mut figure = Batch::default();
+        let scene = Scenes::from(&v.scene);
+        empty
+            .figure
+            .cut_out(&mut figure, empty.layout.figure(), scene);
+        assert_eq!(
+            empty.sky.vertices(),
+            figure.vertices(),
+            "no cover yet, no dots"
+        );
         let (mut stage, _) = standing(&v);
-        stage.lay_sky((&v.scene).into(), false);
+        stage.lay_sky((&v.scene).into());
         let Some(Dots::Cover(sky)) = &stage.shown.dots else {
             panic!("the cover's dots");
         };
@@ -1835,22 +1799,22 @@ mod tests {
             dots(&new, Side::New),
         );
         let after = dots(&new, Side::Both);
-        stage.lay_sky((&old).into(), false);
+        stage.lay_sky((&old).into());
         assert_eq!(stage.sky.vertices()[..alone.len()], alone);
         let both = Scenes {
             old: &old,
             new: &new,
         };
-        stage.lay_sky(both, false);
+        stage.lay_sky(both);
         let n = outside.len();
         assert_eq!(stage.sky.vertices()[..n], outside);
         assert_eq!(stage.sky.vertices()[n..n + inside.len()], inside);
-        stage.lay_sky((&new).into(), false);
+        stage.lay_sky((&new).into());
         assert_eq!(stage.sky.vertices()[..after.len()], after);
         // Marked, to see that the next frame does not make them again.
         let marked = Sky::sleeve(&zones, sleeve_colours(&old));
         stage.sleeves[0].as_mut().unwrap().1 = marked;
-        stage.lay_sky((&new).into(), false);
+        stage.lay_sky((&new).into());
         assert_eq!(stage.sky.vertices()[..alone.len()], alone);
     }
 
@@ -1917,7 +1881,7 @@ mod tests {
         let free = |at, sky: &Batch| top(sky, at).is_none_or(|c| c == [r, g, b, 255]);
         for (dx, dy) in [(0.0, 0.0), (32.0, 12.0), (-32.0, -12.0), (32.0, -12.0)] {
             stage.layout = Layout { dx, dy };
-            stage.lay_sky((&v.scene).into(), true);
+            stage.lay_sky((&v.scene).into());
             let cover = cover::rect(stage.layout);
             for i in 0..=80 {
                 let along = i as f32 * 7.0;
@@ -1946,10 +1910,6 @@ mod tests {
             }
             assert!(seen > 20, "the figure rises above the plane");
         }
-        // Without the figure its place has dots.
-        let with = stage.sky.vertices().len();
-        stage.lay_sky((&v.scene).into(), false);
-        assert!(stage.sky.vertices().len() < with);
     }
 
     #[test]

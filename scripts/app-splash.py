@@ -5,8 +5,8 @@ frame are the same picture by construction.
 Usage (needs a host with GL; <repo> is the repository root):
 
     cd app && cargo build --release --locked
-    TAKT_SHOT=/path/intro-0ms.png TAKT_SHOT_INTRO_MS=0 ./target/release/takt-app
-    python3 scripts/app-splash.py /path/intro-0ms.png packaging/splash.png
+    TAKT_SHOT=/path/splash-0ms.png TAKT_SHOT_SPLASH_MS=0 ./target/release/takt-app
+    python3 scripts/app-splash.py /path/splash-0ms.png packaging/splash.png
 
 The picture is the shot with its alpha dropped: 1920 x 1080 RGB.
 """

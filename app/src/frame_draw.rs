@@ -4,46 +4,26 @@
 use std::time::Instant;
 
 use crate::about_draw::AboutArt;
-use crate::colours::{CREAM, NEON, SPLASH};
 use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer};
-use crate::figure_draw::{self, FigureArt};
-use crate::handover_draw::WaitingLight;
-use crate::plane::stage::{FigureTarget, Stage as Plane};
+use crate::plane::stage::Stage as Plane;
+use crate::restart;
 use crate::restart_draw::HintArt;
 use crate::screen;
 use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
 use crate::volume_draw::VolumeArt;
-use crate::{figure, handover, intro, react, restart};
 
-/// What is built when it is first shown. Owns the intro's figure too.
+/// What is built when it is first shown.
+#[derive(Default)]
 pub struct Art {
-    figure: FigureArt,
     dock: Option<DockArt>,
     // The Settings panel's art and the About card's, built when first shown.
     layer: (Option<SettingsArt>, Option<AboutArt>),
     hint: Option<HintArt>,
     volume: Option<VolumeArt>,
-    light: WaitingLight,
-}
-
-/// Where the start stands in this frame.
-#[derive(Clone, Copy)]
-pub enum Opening {
-    /// No screen yet: the figure conducts, this many ms after the landing.
-    Waiting {
-        since: f32,
-    },
-    /// The figure flies into the screen: ms since the hand-over began, and when that was after the
-    /// landing.
-    Flight {
-        ms: f32,
-        at: f32,
-    },
-    Done,
 }
 
 /// Everything one frame shows.
@@ -52,9 +32,6 @@ pub struct Moment<'a> {
     pub now: Instant,
     pub view: &'a screen::View,
     pub playing: &'a Playing,
-    pub reaction: &'a react::Reaction,
-    pub opening: Opening,
-    pub beats_heard: bool,
     /// The dock and how far it is in (0 to 1).
     pub dock: (&'a Dock, f32),
     /// Settings and how far the panel is up (0 to 1).
@@ -66,18 +43,7 @@ pub struct Moment<'a> {
 }
 
 impl Art {
-    pub fn new(figure: FigureArt) -> Self {
-        Self {
-            figure,
-            dock: None,
-            layer: (None, None),
-            hint: None,
-            volume: None,
-            light: WaitingLight::default(),
-        }
-    }
-
-    /// The frame: the scene (or the waiting figure), the flight, the dock, Settings with About, the
+    /// The frame: the scene, the dock, Settings with About, the
     /// restart hint, the volume chip and the layer's dimmer, in that order. The scene is
     /// `plane`'s stage.
     pub fn draw(
@@ -88,40 +54,11 @@ impl Art {
         plane: &mut Plane,
     ) -> Result<(), String> {
         let Moment {
-            now,
-            view,
-            reaction,
-            opening,
-            beats_heard,
-            volume,
-            ..
+            now, view, volume, ..
         } = *moment;
         let (settings, behind) = moment.settings;
-        if let Opening::Waiting { since } = opening {
-            // No screen yet: the splash colour with the figure, conducting.
-            draw_waiting(
-                renderer,
-                (&self.figure, &self.light),
-                since,
-                beats_heard,
-                reaction,
-            );
-        } else {
-            let flying = matches!(opening, Opening::Flight { ms, .. } if ms < intro::FLIGHT_MS);
-            let hints = moment.dock.1 <= 0.0 && behind <= 0.0;
-            plane.draw(renderer, fonts, view, !flying, hints)?;
-            if let Opening::Flight { ms, at } = opening {
-                let target = plane.flight_target(view);
-                draw_flight(
-                    renderer,
-                    &self.figure,
-                    (ms, at),
-                    target,
-                    beats_heard,
-                    reaction,
-                );
-            }
-        }
+        let hints = moment.dock.1 <= 0.0 && behind <= 0.0;
+        plane.draw(renderer, fonts, view, hints)?;
         self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self
@@ -168,98 +105,6 @@ impl Art {
         }
         Ok(())
     }
-}
-
-/// Where the intro stands while the first screen is not ready: the splash colour, the figure and
-/// its dot conducting on (`since` ms after the landing), the dot's light breathing on each beat.
-fn draw_waiting(
-    renderer: &Renderer,
-    (figure, light): (&figure_draw::FigureArt, &WaitingLight),
-    since: f32,
-    heard: bool,
-    react: &react::Reaction,
-) {
-    let dot = handover::dot(since, heard, react);
-    renderer.clear(SPLASH);
-    light.draw(renderer, dot.breath, 160.0);
-    let (left, top, side) = intro::BOX;
-    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: left,
-            y: top,
-            w: side,
-            h: side,
-        },
-        dot.phase,
-        dot.pop,
-        (colour(CREAM), colour(NEON)),
-        &dot.trail,
-    );
-}
-
-/// The figure `ms` after the hand-over began (`at` ms after the landing, on a beat point), on its
-/// way into the figure of the first screen: the target's box and the colours it settles into.
-fn draw_flight(
-    renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    (ms, at): (f32, f32),
-    (target, text, acc, end): FigureTarget,
-    heard: bool,
-    react: &react::Reaction,
-) {
-    if ms >= intro::FLIGHT_MS {
-        return;
-    }
-    let progress = intro::flight(ms);
-    let (left, top, side) = intro::flight_box(progress, target);
-    let (rect, colours) = (
-        (left, top, side),
-        intro::flight_colours(progress, text, acc, end),
-    );
-    // With beats the dot is the status figure's own, so nothing jumps where the flight ends.
-    let dot = figure::Dot::follow(heard, react, || figure::Dot {
-        phase: handover::arrival_phase(handover::conduct_phase(at), progress),
-        pop: handover::conduct_pop(at + ms),
-        trail: handover::conduct_trail(at + ms),
-        breath: 0.0,
-    });
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: rect.0,
-            y: rect.1,
-            w: rect.2,
-            h: rect.2,
-        },
-        dot.phase,
-        dot.pop,
-        colours,
-        &dot.trail,
-    );
-}
-
-/// The start intro: the splash colour with the figure, its dot at `phase`, popped by `pop` and
-/// followed by `trail`; the first frame equals the OS splash.
-pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f32, f32, &[f32])) {
-    renderer.clear(SPLASH);
-    let (left, top, side) = intro::BOX;
-    let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
-    let (phase, pop, trail) = dot;
-    figure.draw(
-        renderer,
-        draw::Rect {
-            x: left,
-            y: top,
-            w: side,
-            h: side,
-        },
-        phase,
-        pop,
-        (colour(CREAM), colour(NEON)),
-        trail,
-    );
 }
 
 /// The layer's full-screen dimmer, above the panel.

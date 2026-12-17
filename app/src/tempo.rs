@@ -127,11 +127,6 @@ impl Tempo {
     pub fn locked(&self) -> Option<f32> {
         self.locked.then_some(self.confidence)
     }
-
-    /// The gain of the locked pulse alone (what the onset accents give way for).
-    pub fn locked_gain(&self) -> f32 {
-        self.gain
-    }
 }
 
 fn signed_s(a: Instant, b: Instant) -> f32 {
@@ -299,11 +294,11 @@ mod tests {
         tempo.push(at(t0, 0), at(t0, 400), 600, 0.9, true);
         tempo.step(at(t0, 0), 0.0);
         // No time has passed: nothing moves.
-        assert_eq!(tempo.locked_gain(), 0.0);
+        assert_eq!(tempo.gain, 0.0);
         tempo.step(at(t0, 2_000), 0.0);
         // One step of the longest frame, 0.25 s, towards 0.9 with a time constant of 0.4 s.
         let want = 0.9 * (1.0 - (-0.625f32).exp());
-        assert!((tempo.locked_gain() - want).abs() < 1e-4);
+        assert!((tempo.gain - want).abs() < 1e-4);
         assert!((tempo.period_ms() - 600.0).abs() < 1e-3);
     }
 

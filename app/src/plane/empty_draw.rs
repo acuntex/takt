@@ -50,8 +50,8 @@ pub(super) struct Frame<'a> {
     pub seconds: f32,
     /// The words' pictures, once they are made.
     pub words: Option<&'a Words>,
-    /// The stage's figure, in the logo's pose; `None` leaves it out.
-    pub figure: Option<&'a Figure>,
+    /// The stage's figure, in the logo's pose.
+    pub figure: &'a Figure,
     /// Whether the key hints show (not under the controls or Settings).
     pub hints: bool,
 }
@@ -80,9 +80,9 @@ impl EmptyScreen {
             let ring = words.ring.then(|| empty::ring(frame.seconds));
             self.sky
                 .draw_ring(&mut self.batch, layout, ring, f32::INFINITY);
-            if let Some(figure) = frame.figure {
-                figure.cut_out(&mut self.batch, layout.figure(), &colours);
-            }
+            frame
+                .figure
+                .cut_out(&mut self.batch, layout.figure(), &colours);
             renderer.batch(&self.batch);
             if let Some((texture, left, top)) = frame.words.and_then(|w| w.cut_out.as_ref()) {
                 let rect = Rect {
@@ -106,9 +106,11 @@ impl EmptyScreen {
         if frame.hints {
             self.legends(renderer, fonts, frame.kind)?;
         }
-        if let (Some(figure), true) = (frame.figure, renderer.layer(Layer::Figure)) {
+        if renderer.layer(Layer::Figure) {
             self.batch.clear();
-            figure.draw(&mut self.batch, layout.figure(), &colours);
+            frame
+                .figure
+                .draw(&mut self.batch, layout.figure(), &colours);
             renderer.batch(&self.batch);
         }
         Ok(())

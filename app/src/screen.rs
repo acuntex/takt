@@ -80,19 +80,6 @@ impl Mode {
             ) => Link::Connected,
         }
     }
-
-    /// The empty screen before the first status has come.
-    pub fn waiting(self) -> bool {
-        match self {
-            Mode::Brand(Empty::Waiting) => true,
-            Mode::Playing
-            | Mode::Paused
-            | Mode::Offline
-            | Mode::Brand(
-                Empty::Connecting | Empty::Nothing | Empty::Error | Empty::Restart | Empty::Stalled,
-            ) => false,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -168,7 +155,6 @@ pub struct Screen {
     online: bool,
     /// The beats and levels the daemon announced, waiting for their moment.
     viz: crate::viz::Queue,
-    react: crate::react::Engine,
     /// The same beats and levels as facts for the new screen, and the place of the newest beat.
     music: Music,
     bar: Bar,
@@ -226,8 +212,6 @@ impl Screen {
         Self {
             online: false,
             viz: crate::viz::Queue::default(),
-            react: crate::react::Engine::new(crate::react::Intensity::default(), now)
-                .with_availability(now),
             music: Music::new(now),
             bar: Bar::new(),
             facts: None,
@@ -289,15 +273,14 @@ impl Screen {
                 // A clear from a moment on voids only what is still to come; the effects of what
                 // is playing now keep going.
                 if batch.clear == Some(crate::viz::Clear::All) {
-                    self.clear_music(now);
+                    self.clear_music();
                 }
                 self.viz.apply(*batch);
             }
             Event::Offline => {
                 self.online = false;
                 self.viz.reset();
-                self.clear_music(now);
-                self.react.reset_calibration();
+                self.clear_music();
                 self.music.reset_calibration();
                 // A daemon that comes back counts its artwork revisions from the start.
                 (self.latest, self.boundary) = (0, 0);
@@ -321,34 +304,22 @@ impl Screen {
         }
     }
 
-    /// What the music makes of the screen at `now`. `moving` is true while the layout moves the
-    /// cover (a track change), when the nod gives way.
-    pub fn react(&mut self, now: Instant, playing: bool, moving: bool) -> crate::react::Reaction {
-        let wanted = self
-            .status
-            .as_ref()
-            .map(|s| s.beat_reaction)
-            .unwrap_or_default();
-        if self.react.intensity() != wanted {
-            self.react.set_intensity(wanted, now);
-        }
+    /// Takes what is due of the music at `now`: the facts, and the place of the newest beat.
+    pub fn listen(&mut self, now: Instant, playing: bool) {
         let frames = self.viz.take_due(now + crate::react::LEAD);
-        self.music.push(frames.clone());
+        self.music.push(frames);
         let facts = self.music.step(now, playing, &self.viz);
         self.facts = Some((facts, self.bar.step(&facts)));
-        self.react.push(frames);
-        self.react.step(now, playing, moving)
     }
 
-    /// What is known about the music since the last [`Self::react`], and the place of its newest
+    /// What is known about the music since the last [`Self::listen`], and the place of its newest
     /// beat in the bar.
     pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
         self.facts
     }
 
     /// Nothing heard so far counts any more. The bar goes on: only a new title begins it anew.
-    fn clear_music(&mut self, now: Instant) {
-        self.react.clear(now);
+    fn clear_music(&mut self) {
         self.music.clear();
     }
 
@@ -373,14 +344,14 @@ impl Screen {
             && status.state != State::Playing
         {
             self.viz.flush();
-            self.clear_music(now);
+            self.clear_music();
         }
         let changed = self.status.as_ref().is_some_and(|old| {
             (&old.title, &old.artist, &old.album) != (&status.title, &status.artist, &status.album)
         });
         if changed {
             self.track += 1;
-            self.clear_music(now);
+            self.clear_music();
             self.bar.clear();
             // Music Assistant may send the new cover just before the new title: it has waited.
             // Otherwise whatever revision is known so far belongs to the previous track: its cover
@@ -1705,39 +1676,41 @@ mod tests {
         Event::Viz(Box::new(crate::viz::Batch::parse(&json, now).expect("viz")))
     }
 
+    /// What `screen` has heard of the music at `at`.
+    fn heard(screen: &mut Screen, at: Instant, playing: bool) -> crate::music::Facts {
+        screen.listen(at, playing);
+        screen.facts().expect("facts").0
+    }
+
+    /// Whether a beat sounded in the last `ms` milliseconds.
+    fn fresh_beat(facts: &crate::music::Facts, ms: f32) -> bool {
+        facts.beats[0].is_some_and(|beat| beat.age * 1000.0 < ms)
+    }
+
     #[test]
-    fn announced_beats_reach_the_cover_and_a_lost_link_forgets_them() {
+    fn announced_beats_reach_the_music_and_a_lost_link_forgets_them() {
         let now = Instant::now();
         let after = |ms: u64| now + Duration::from_millis(ms);
         let mut screen = Screen::new();
         screen.apply(steady_beats(now, 6), now);
-        let (mut early, mut dip, mut pop) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let (mut early, mut later) = (false, false);
         for ms in (0..=3_000).step_by(20) {
-            let nod = screen.react(after(ms), true, false).nod;
+            let facts = heard(&mut screen, after(ms), true);
             if ms <= 300 {
-                early = early.max(nod.abs());
-            }
-            // The sixth beat is the second that counts (the fifth is the first, the fourth
-            // enters): it nods at half strength.
-            if (2_800..=2_870).contains(&ms) {
-                dip = dip.min(nod);
-            }
-            if (2_900..=2_960).contains(&ms) {
-                pop = pop.max(nod);
+                early |= facts.beats[0].is_some();
+            } else {
+                later |= fresh_beat(&facts, 40.0);
             }
         }
-        assert!(early < 0.01, "not yet: {early}");
-        assert!(dip < 0.0, "the dip before it: {dip}");
-        assert!(pop > 0.15, "the pop after it: {pop}");
+        assert!(!early, "not yet");
+        assert!(later, "the beats sound");
 
         let mut screen = Screen::new();
         screen.apply(steady_beats(now, 6), now);
         screen.apply(Event::Offline, now);
-        let mut seen = 0.0_f32;
         for ms in (0..=3_000).step_by(20) {
-            seen = seen.max(screen.react(after(ms), true, false).nod.abs());
+            assert!(heard(&mut screen, after(ms), true).beats[0].is_none());
         }
-        assert!(seen < 0.01, "forgotten: {seen}");
     }
 
     #[test]
@@ -1750,24 +1723,23 @@ mod tests {
         for ms in (0..=4_000).step_by(30) {
             let batch = crate::viz::Batch::parse(loud, after(ms)).unwrap();
             screen.apply(Event::Viz(Box::new(batch)), after(ms));
-            level = screen.react(after(ms), true, false).loudness;
+            level = heard(&mut screen, after(ms), true).loudness;
         }
         assert!(level > 0.3, "{level}");
         let from =
             crate::viz::Batch::parse(r#"{"clear":{"from_in_ms":600}}"#, after(4_000)).unwrap();
         screen.apply(Event::Viz(Box::new(from)), after(4_000));
-        // The data keeps coming: 1.5 s on, the effects are still where they were. A cleared
-        // engine would be falling over 1.8 s, and have to qualify again.
+        // The data keeps coming: 1.5 s on, the loudness is still where it was.
         let mut kept = 0.0;
         for ms in (4_030..=5_500).step_by(30) {
             let batch = crate::viz::Batch::parse(loud, after(ms)).unwrap();
             screen.apply(Event::Viz(Box::new(batch)), after(ms));
-            kept = screen.react(after(ms), true, false).loudness;
+            kept = heard(&mut screen, after(ms), true).loudness;
         }
         assert!(kept > 0.9 * level, "kept {kept} of {level}");
         let all = crate::viz::Batch::parse(r#"{"clear":"all"}"#, after(5_600)).unwrap();
         screen.apply(Event::Viz(Box::new(all)), after(5_600));
-        let gone = screen.react(after(9_000), true, false).loudness;
+        let gone = heard(&mut screen, after(9_000), true).loudness;
         assert!(gone < 0.1, "{gone}");
     }
 
@@ -1780,24 +1752,21 @@ mod tests {
         // Twelve beats are announced up to six seconds ahead.
         screen.apply(steady_beats(now, 12), now);
         for ms in (0..=1_000).step_by(20) {
-            screen.react(after(ms), true, false);
+            screen.listen(after(ms), true);
         }
         let mut paused = status("One", 0);
         paused.state = State::Paused;
         screen.apply(Event::Status(Box::new(paused)), after(1_000));
         for ms in (1_000..=1_500).step_by(20) {
-            screen.react(after(ms), false, false);
+            screen.listen(after(ms), false);
         }
         // The same track plays on after a short pause: the daemon sends fresh frames, the old
         // ones (dated for the time before the pause) must not fire.
         screen.apply(Event::Status(Box::new(status("One", 0))), after(1_500));
-        let (mut nod, mut ring) = (0.0_f32, 0.0_f32);
-        for ms in (1_500..=7_000).step_by(20) {
-            let r = screen.react(after(ms), true, false);
-            nod = nod.max(r.nod.abs());
-            ring = ring.max(r.ring);
+        for ms in (1_520..=7_000).step_by(20) {
+            let facts = heard(&mut screen, after(ms), true);
+            assert!(!fresh_beat(&facts, 20.0), "a stale beat sounded at {ms} ms");
         }
-        assert!(nod < 0.05 && ring < 0.05, "stale beats fired: {nod} {ring}");
     }
 
     #[test]
@@ -1809,36 +1778,26 @@ mod tests {
         screen.apply(steady_beats(now, 12), now);
         // The daemon repeats the status of the playing track (position, volume): nothing is voided.
         screen.apply(Event::Status(Box::new(status("One", 0))), after(500));
-        let mut nod = 0.0_f32;
-        for ms in (0..=5_000).step_by(20) {
-            nod = nod.max(screen.react(after(ms), true, false).nod);
+        let mut sounded = false;
+        for ms in (600..=5_000).step_by(20) {
+            sounded |= fresh_beat(&heard(&mut screen, after(ms), true), 40.0);
         }
-        assert!(nod > 0.1, "the beats were voided: {nod}");
+        assert!(sounded, "the beats were voided");
     }
 
     #[test]
-    fn the_reported_beat_reaction_sets_how_far_the_cover_nods() {
+    fn the_view_carries_the_reported_beat_reaction() {
         use crate::react::Intensity;
         let now = Instant::now();
-        let after = |ms: u64| now + Duration::from_millis(ms);
-        let nod_with = |level: &str| {
+        let reported = |level: &str| {
             let mut screen = Screen::new();
             let json = format!(r#"{{"state":"playing","beat_reaction":"{level}"}}"#);
             screen.apply(Event::Status(Box::new(Status::parse(&json).unwrap())), now);
-            screen.apply(steady_beats(now, 9), now);
-            // Walk through the beats so the followers and the gain glide get their time.
-            let mut nod = 0.0;
-            for ms in (0..=4_800).step_by(20) {
-                nod = screen.react(after(ms), true, false).nod.max(nod);
-            }
-            (nod, screen.view(now).beat_reaction)
+            screen.view(now).beat_reaction
         };
-        let (off, off_view) = nod_with("off");
-        let (subtle, _) = nod_with("subtle");
-        let (lively, lively_view) = nod_with("lively");
-        assert_eq!((off_view, lively_view), (Intensity::Off, Intensity::Lively));
-        assert!(off < 0.01, "off does not nod: {off}");
-        assert!(subtle > 0.05 && subtle < lively, "{subtle} < {lively}");
+        assert_eq!(reported("off"), Intensity::Off);
+        assert_eq!(reported("subtle"), Intensity::Subtle);
+        assert_eq!(reported("lively"), Intensity::Lively);
         assert_eq!(
             Screen::new().view(now).beat_reaction,
             Intensity::Lively,
@@ -2283,14 +2242,18 @@ mod tests {
                 .step_by(16)
                 .map(|ms| {
                     let view = screen.view(at(ms));
-                    let reaction = screen.react(at(ms), view.playing, false);
-                    (ms, reaction, view.position_ms)
+                    screen.listen(at(ms), view.playing);
+                    let facts = screen.facts().expect("facts").0;
+                    (ms, facts, view.position_ms)
                 })
                 .collect::<Vec<_>>()
         };
         let base = Instant::now();
         let (one, two) = (run(base), run(base + Duration::from_millis(1_234)));
-        assert!(one.iter().any(|(_, r, _)| r.ring > 0.1), "the beats show");
+        assert!(
+            one.iter().any(|(_, f, _)| f.beats[0].is_some()),
+            "the beats sound"
+        );
         for (a, b) in one.iter().zip(&two) {
             assert_eq!(a, b);
         }
@@ -2300,29 +2263,22 @@ mod tests {
     fn every_mode_answers_every_question() {
         use Empty::{Connecting, Error, Nothing, Restart, Stalled, Waiting};
         use Link::{Connected, Unreachable};
-        // (mode, has a track, reachable, the server row, waiting for the first status)
+        // (mode, has a track, reachable, the server row)
         let table = [
-            (Mode::Playing, true, true, Connected, false),
-            (Mode::Paused, true, true, Connected, false),
-            (Mode::Offline, false, false, Unreachable, false),
-            (Mode::Brand(Waiting), false, false, Connected, true),
-            (
-                Mode::Brand(Connecting),
-                false,
-                true,
-                Link::Connecting,
-                false,
-            ),
-            (Mode::Brand(Nothing), false, true, Connected, false),
-            (Mode::Brand(Error), false, true, Connected, false),
-            (Mode::Brand(Restart), false, false, Connected, false),
-            (Mode::Brand(Stalled), false, false, Connected, false),
+            (Mode::Playing, true, true, Connected),
+            (Mode::Paused, true, true, Connected),
+            (Mode::Offline, false, false, Unreachable),
+            (Mode::Brand(Waiting), false, false, Connected),
+            (Mode::Brand(Connecting), false, true, Link::Connecting),
+            (Mode::Brand(Nothing), false, true, Connected),
+            (Mode::Brand(Error), false, true, Connected),
+            (Mode::Brand(Restart), false, false, Connected),
+            (Mode::Brand(Stalled), false, false, Connected),
         ];
-        for (mode, track, reachable, link, waiting) in table {
+        for (mode, track, reachable, link) in table {
             assert_eq!(mode.has_track(), track, "{mode:?}");
             assert_eq!(mode.reachable(), reachable, "{mode:?}");
             assert_eq!(mode.link(), link, "{mode:?}");
-            assert_eq!(mode.waiting(), waiting, "{mode:?}");
         }
     }
 }

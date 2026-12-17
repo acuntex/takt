@@ -2,8 +2,8 @@
 
 The native screen reacts to the `viz` data of Music Assistant (beats, loudness, spectrum). Its
 calibration values are not guesses: a host harness records the stream next to the audio it was for,
-derives the values, and replays the recording through the real engine against a table of criteria.
-Everything here runs on the host; nothing touches the TV.
+derives the values, and checks them in the app's tests. Everything here runs on the host; nothing
+touches the TV.
 
 ## Record
 
@@ -69,19 +69,6 @@ into two groups 40 ms apart: the recorded dates less the same onsets replayed on
 had a standard deviation of 27.3 ms over 1795 onsets. On the sample clock the same measurement reads
 0.7 ms over 505 onsets, in one group.
 
-## Replay
-
-`cargo test` in `app/` replays synthetic music, click, fade, pause and clear streams through the
-queue and the engine and checks one table of criteria (the module doc of `app/src/replay.rs`). To
-judge recorded runs too:
-
-```sh
-TAKT_VIZ_CORPUS=<dir of features files> cargo test --locked --release a_recorded_corpus -- --nocapture
-```
-
-Files named `music-`, `click-` or `fade-` are held to the matching column of the table; other files
-are only printed.
-
 ## When Music Assistant changes its version
 
 1. Record a click track (`120bpm Metronome and Click track` or any exact 2 Hz click), twice: it is
@@ -92,8 +79,8 @@ are only printed.
    tracks agree within 30 ms and the offset is later than the 45 ms a viewer tolerates for a late
    beat. On the 2.10 release candidate the offset is +26 ms on a click track and a drum solo, so the
    lead stays 0.
-4. Change a constant only with a test that fails first, replay the corpus, and put the new
-   recordings' features into the corpus.
+4. Change a constant only with a test that fails first, and put the new recordings' features into
+   the corpus.
 
 ## What the harness cannot measure
 
@@ -221,28 +208,13 @@ one. With `TV_HOST` set it appends what the app logged about beats, clears and c
 (`takt-app: beat ...`, `takt-app: clear ...`), so the daemon's and the app's view of a play sit side
 by side.
 
-## Jumps in the figure and the cover
-
-The app's reaction engine is replayed on a recording, and the largest step of the dot's walk, the
-cover's tilt and the dot's pop between two frames at 60 Hz is measured; every step beyond a jump's
-size is listed with its time (ms from the first viz event):
-
-```sh
-cd app && TAKT_VIZ_RECORDING=<dir>/events.jsonl cargo test --locked --release \
-  a_recording_is_replayed -- --nocapture | grep -E '^(STEPS|JUMP)'
-```
-
-On two recorded sessions the dot stepped up to 1.98 segments in one frame (a clear, the handover
-from the pulse to the server's beats); with the dot and the tilt limited to 12 segments and 20
-degrees per second the largest step is 0.2 segments and 0.33 degrees.
-
 ## A picture of a moment
 
-The app draws the screen at a given second of a recording, without a daemon, a network or the intro,
-and the same every time: the recording is played on a clock of its own, in steps of at most 1/60 s,
-and each line takes effect at its own time. `app/fixtures/session` is a made-up recording of two
-tracks of 14 s each (a first play without beats and a locked pulse from 6 s, then a track with known
-beats); `node scripts/viz/session.js <dir>` writes it again.
+The app draws the screen at a given second of a recording, without a daemon, a network or the
+splash, and the same every time: the recording is played on a clock of its own, in steps of at most
+1/60 s, and each line takes effect at its own time. `app/fixtures/session` is a made-up recording of
+two tracks of 14 s each (a first play without beats and a locked pulse from 6 s, then a track with
+known beats); `node scripts/viz/session.js <dir>` writes it again.
 
 ```sh
 (cd app && cargo build --release --locked)
@@ -279,7 +251,7 @@ node scripts/picture-test.js app/target/release/takt-app
 ```
 
 It draws eight stills with Mesa's software renderer (five moments of the made-up session on the new
-stage, the shape sheet, the intro and the About card) and fails when the app does not end well (a
+stage, the shape sheet, the splash and the About card) and fails when the app does not end well (a
 shader that does not compile or link ends it with the log), writes no picture, or a picture is
 nearly one colour or has far too many colours. The CI job `picture` runs it. It compares no
 reference pictures, since a software GL draws different pixels on different CPUs, so it says nothing
