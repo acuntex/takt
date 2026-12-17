@@ -23,7 +23,9 @@ function connect(url) {
 
     const ready = new Promise((resolve, reject) => {
         socket.addEventListener("open", resolve);
-        socket.addEventListener("error", () => reject(new Error("cannot connect to Music Assistant")));
+        socket.addEventListener("error", () =>
+            reject(new Error("cannot connect to Music Assistant"))
+        );
     });
 
     socket.addEventListener("message", (event) => {
