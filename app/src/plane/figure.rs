@@ -38,7 +38,7 @@ const REST_TILT: f32 = -8.0;
 const REST_SECS: f32 = 0.4;
 
 /// All amounts of the T's springs times this: the one value to tune on the device.
-const SPRINGS: f32 = 1.0;
+const SPRINGS: f32 = 1.5;
 /// The bar's spring: hertz and damping ratio; degrees of tilt at a beat far off the axis (and more
 /// by its strength), units of dip on a one.
 const BAR_SPRING: (f32, f32) = (6.0, 0.45);
@@ -1195,7 +1195,8 @@ mod tests {
 
     #[test]
     fn a_kick_counts_once_and_only_in_a_live_figure() {
-        let close = |dip: Option<f32>, to: f32| dip.is_some_and(|dip| (dip - to).abs() < 1e-5);
+        let close =
+            |dip: Option<f32>, to: f32| dip.is_some_and(|dip| (dip - SPRINGS * to).abs() < 1e-5);
         let mut figure = settled(Pose::Live);
         // The last beat is long over: the hand waits, so it is no beat one any more.
         figure.hit = Some(Hit { one: true, ..A_HIT });
@@ -1282,8 +1283,8 @@ mod tests {
             radius: 3.5,
             age: 0.05,
         });
-        // (4 + 3.4 x 0.8) x (0.4 + 0.6 x 0.8) x 0.9 x 0.5 and 0.9 x 2 x 0.8.
-        let (tilt, dip) = (2.6611_f32, 1.44);
+        // (4 + 3.4 x 0.8) x (0.4 + 0.6 x 0.8) x 0.9 x 0.5 and 0.9 x 2 x 0.8, each by the gain.
+        let (tilt, dip) = (SPRINGS * 2.661_12, SPRINGS * 1.44);
         let (sin, cos) = tilt.to_radians().sin_cos();
         let got = shapes(&drawn(&figure));
         let (stem, down, _) = got[0];

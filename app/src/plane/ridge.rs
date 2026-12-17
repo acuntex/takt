@@ -12,7 +12,7 @@ type Rgb = [u8; 3];
 
 /// A band's height in px: at silence, and at its loudest.
 pub const MIN: f32 = 8.0;
-pub const MAX: f32 = 120.0;
+pub const MAX: f32 = 40.0;
 /// A level is lifted by this before its curve, and the curve's power.
 const LIFT: f32 = 1.15;
 const CURVE: f32 = 0.8;
