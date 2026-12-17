@@ -42,7 +42,7 @@ reviewing the upstream changelog.
   There is no app-leave special case in the pause path: the pause stops the sink and never touches
   the TV mute. Our app, the launcher overlay raised by Back and Home (`com.webos.app.home`,
   `com.webos.app.launcher`) and an unnamed foreground do not pause; only another app or TV input
-  does. The page has no leave rule; `GET /api/foreground` stays as the readout of what the watchdog
+  does. The app has no leave rule; `GET /api/foreground` stays as the readout of what the watchdog
   sees.
 - **Reconnect is the client's.** A drop shows `connecting` in the UI (the client retries 1/2/4 … 30
   s on its own); the daemon shows `error` only after 30 s of failed retries. A fatal sink error ends

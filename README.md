@@ -57,8 +57,6 @@ answer, the app offers a single reboot.
 
 ## First run
 
-![The screen when nothing plays: the words "Nothing playing", the player's name and server address, and hints for Settings and Exit](docs/assets/screen-idle.png)
-
 1. If Music Assistant asks whether to allow Takt, approve it. The settings live in
    `/media/internal/takt.json`, so the approval survives a reinstall; back that file up only before
    reflashing or resetting the TV.
@@ -69,6 +67,8 @@ answer, the app offers a single reboot.
 ![The Settings sheet with the rows Setup PIN, Server, Player name, TV audio delay, Beat reaction and About](docs/assets/screen-settings.png)
 
 Open them with OK when nothing is playing, or from the controls while music plays.
+
+![The screen when nothing plays: the words "Nothing playing", the player's name and server address, and hints for Settings and Exit](docs/assets/screen-idle.png)
 
 | Row            | What it does                                                                     |
 | -------------- | -------------------------------------------------------------------------------- |
@@ -86,7 +86,7 @@ Two things to set besides:
   TV switches itself off mid-album.
 - **Optional: TV audio delay.** If the TV feeds a soundbar or receiver, group playback can be tens
   of milliseconds off. Step in 10 ms while another player runs until both line up. It applies live
-  and is stored; larger values than the row offers can be set in the config file.
+  and is stored.
 
 ## Known limits and project status
 

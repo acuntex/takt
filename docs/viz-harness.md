@@ -204,8 +204,8 @@ s.
 `node scripts/viz/plays.js <dir>` turns a `record.js` recording into one line per play (a skip back
 to a title heard before is a new play): seconds, beats and the rate, when the first beat came, the
 share of the pulse locked and its tempo, onsets, clears and the artwork revision against the bound
-one. With `TV_HOST` set it appends what the app logged about beats, clears and covers (its
-`title changed` and `artwork` lines), so the daemon's and the app's view of a play sit side by side.
+one. With `TV_HOST` set it appends what the app logged about titles and covers (its `title changed`
+and `artwork` lines), so the daemon's and the app's view of a play sit side by side.
 
 ## A picture of a moment
 
@@ -246,14 +246,14 @@ titles never go into it.
 
 The pictures in `docs/assets/` are the app's own stills, drawn with software GL (the environment of
 `scripts/picture-test.js`), with the cover art of `scripts/viz/cover.js` and invented titles. They
-show no real covers, songs or people.
+show no real covers, songs or people. Each is drawn with `TAKT_SHOT=<file>.png`.
 
 - `screen-playing.png`: the made-up session with `TAKT_SESSION_AT=20.5`.
 - `screen-settings.png` and `screen-idle.png`: `node scripts/app-fake-daemon.js playing <port>` with
   `TAKT_SETTINGS=reaction`, and `... empty <port>`, each with `TAKT_DAEMON=127.0.0.1:<port>` and
   `TAKT_SHOT_MIN_MS=2500`.
 - `figure.gif`: one bar of the session (`TAKT_SESSION_AT=19.0`, `TAKT_SESSION_TO=21.4`,
-  `TAKT_SESSION_FPS=25`), cropped and scaled with
+  `TAKT_SESSION_FPS=25`, `TAKT_SHOT=<out>/f.png`), cropped and scaled with
   `ffmpeg -framerate 25 -i <out>/f-%04d.png -vf "crop=500:500:717:390,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=none" -loop 0 docs/assets/figure.gif`.
 
 ## The picture test
