@@ -32,6 +32,8 @@
 //! - `TAKT_SESSION_TO=<s>`: a series up to that second (without it): `<name>-0000.png` and on,
 //!   beside `TAKT_SHOT`. Without it there is one picture, at `TAKT_SHOT` itself.
 //! - `TAKT_SESSION_FPS=<n>`: the series' frames a second, 30 without it.
+//! - `TAKT_SESSION_SPLASH=1`: the splash starts at `TAKT_SESSION_AT`, as at the app's launch.
+//! - `TAKT_SHOT=-` with a session: the frames go to stdout as raw RGBA, top row first.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -64,6 +66,8 @@ pub struct Still {
     settings: Option<String>,
     volume: Option<String>,
     sent: Option<String>,
+    /// `TAKT_SESSION_SPLASH`.
+    splash: bool,
     /// `TAKT_SESSION`, `_AT`, `_TO` and `_FPS` as given.
     session: [Option<String>; 4],
 }
@@ -108,6 +112,7 @@ impl Still {
             volume: get("TAKT_VOLUME"),
             sent: get("TAKT_SENT"),
             session: ["", "_AT", "_TO", "_FPS"].map(|part| get(&format!("TAKT_SESSION{part}"))),
+            splash: get("TAKT_SESSION_SPLASH").is_some(),
         })
     }
 
@@ -163,6 +168,16 @@ impl Still {
             .extension()
             .map_or("png".into(), |e| e.to_string_lossy());
         self.path.with_file_name(format!("{stem}-{n:04}.{ext}"))
+    }
+
+    /// Whether a session begins with the splash.
+    pub fn splash(&self) -> bool {
+        self.splash
+    }
+
+    /// Whether a session's frames go to stdout instead of files.
+    pub fn piped(&self) -> bool {
+        self.path.as_os_str() == "-"
     }
 
     /// Whether the sheet of flat shapes is wanted instead of the screen.
@@ -548,6 +563,14 @@ mod tests {
         .expect("a still");
         assert_eq!(series.frame_path(0), PathBuf::from("out/moment-0000.png"));
         assert_eq!(series.frame_path(149), PathBuf::from("out/moment-0149.png"));
+    }
+
+    #[test]
+    fn a_session_may_start_with_the_splash_and_pipe_its_frames() {
+        let plain = shot(&[]);
+        assert!(!plain.splash() && !plain.piped());
+        assert!(shot(&[("TAKT_SESSION_SPLASH", "1")]).splash());
+        assert!(still(&[("TAKT_SHOT", "-")]).expect("a still").piped());
     }
 
     #[test]

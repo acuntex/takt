@@ -3,6 +3,7 @@
 //! the span are saved as they are drawn. No daemon, no worker thread: the run may wait for a scene,
 //! the clock does not.
 
+use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
 
@@ -10,14 +11,14 @@ use crate::dock::{Dock, Playing};
 use crate::draw::Renderer;
 use crate::frame_draw::{Art, Moment};
 use crate::pixels;
-use crate::plane::stage::{make, Stage as Plane};
-use crate::session::{Player, Span};
+use crate::plane::stage::make;
+use crate::session::{Player, Session, Span};
 use crate::settings::Settings;
 use crate::still::Still;
 use crate::text::Fonts;
 
 /// Plays the recording in `dir` up to the end of `span` and saves each of its frames where
-/// `still` says, each before the next is drawn.
+/// `still` says (a file each, or raw RGBA on stdout), each before the next is drawn.
 pub fn shoot(
     renderer: &Renderer,
     fonts: &Fonts,
@@ -28,21 +29,21 @@ pub fn shoot(
 ) -> Result<(), String> {
     // The recording's start: every time after it is counted from here, so where it lies on the
     // host's clock does not matter.
-    let mut player = Player::open(dir, Instant::now())?;
+    let player = Player::open(dir, Instant::now())?;
     span.within(player.seconds())?;
-    // The drift counts from the recording's start, so a still is the same each time.
-    let mut plane = Plane::new(player.at(0.0));
+    let mut session = Session::new(player, span, still.splash());
+    let mut out = std::io::stdout().lock();
     // No input in a session: the dock and Settings stay closed (they are not drawn at 0).
     let (dock, settings) = (Dock::new(), Settings::default());
     for (ms, frame) in span.steps() {
-        let now = player.at(ms);
-        let view = player.view(now)?;
         // No worker: the pictures are made here, the clock waits for them.
-        if let Some(content) = plane.wants(&view) {
-            plane.take(renderer, make(fonts, content)?);
-        }
-        player.listen(now, view.playing);
-        plane.step(now, &view, player.facts());
+        let view = session.advance(ms, |plane, view| {
+            if let Some(content) = plane.wants(view) {
+                plane.take(renderer, make(fonts, content)?);
+            }
+            Ok(())
+        })?;
+        let now = session.player.at(ms);
         let Some(n) = frame else {
             continue;
         };
@@ -61,8 +62,15 @@ pub fn shoot(
             hint: None,
             volume: None,
         };
-        art.draw(renderer, fonts, &moment, &mut plane)?;
-        pixels::save_png(&renderer.read_frame(), &still.frame_path(n))?;
+        art.draw(renderer, fonts, &moment, &mut session.plane)?;
+        let picture = renderer.read_frame();
+        if still.piped() {
+            out.write_all(&picture.data)
+                .map_err(|e| format!("cannot write a frame: {e}"))?;
+        } else {
+            pixels::save_png(&picture, &still.frame_path(n))?;
+        }
     }
-    Ok(())
+    out.flush()
+        .map_err(|e| format!("cannot write a frame: {e}"))
 }
