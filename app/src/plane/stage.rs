@@ -581,6 +581,10 @@ impl Stage {
     /// The track change on by `dt`: whatever is due goes on the stage.
     fn change(&mut self, dt: f32, view: &View) {
         if let Some(idle) = idle(view) {
+            if self.showing.is_none() && self.change.cleared() {
+                // Nothing stood that could make way: the empty screen stands at once, dots and all.
+                self.rest = 1.0;
+            }
             // Cover and title sink; the empty screen shows once they are down.
             self.change.empty(dt);
             self.next = None;
@@ -889,9 +893,6 @@ impl Stage {
         }
         if renderer.layer(Layer::Sky) {
             self.lay_sky(scenes);
-            if self.rest > 0.0 {
-                self.empty.rest(&mut self.sky, layout, smooth(self.rest));
-            }
             renderer.batch(&self.sky);
             if let Some((words, down)) = self.title() {
                 if let Some((texture, left, top)) = &words.cut_out {
@@ -1085,6 +1086,10 @@ impl Stage {
                     }
                 }
             }
+        }
+        if self.rest > 0.0 {
+            // The empty screen's dots, as they shrink away.
+            self.empty.rest(&mut self.sky, layout, smooth(self.rest));
         }
         if let Some(moves) = self.moves() {
             cover::cut_out(&mut self.sky, layout, &moves, scenes.ink(|s| s.sky));
@@ -1986,6 +1991,16 @@ mod tests {
         run(&mut stage, &v, now, 1_000);
         assert!(stage.change.settled() && stage.idle.is_none());
         assert_eq!(stage.rest, 0.0);
+    }
+
+    #[test]
+    fn an_empty_screen_with_nothing_before_stands_with_all_its_dots() {
+        let nothing = empty_view(Empty::Nothing);
+        let start = Instant::now();
+        let mut stage = Stage::new(start);
+        run(&mut stage, &nothing, start, 20);
+        assert_eq!(stage.showing, Some(Empty::Nothing));
+        assert_eq!(stage.rest, 1.0);
     }
 
     #[test]
