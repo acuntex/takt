@@ -18,6 +18,12 @@ exclude_globs = [
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
 # and column; an edit above it makes it stale, and the mutant comes back as a survivor.
 exclude_re = [
+  # The logo's box in `icon::place` is symmetric about the axis and wider than tall: the x offset
+  # `(left + right) / 2 - AXIS` is 0, so its sign and `* unit` against `/ unit` change nothing, and
+  # `bottom - top` against `/` only competes in a `max` the width wins either way.
+  '^src/plane/icon\.rs:17:57: replace - with / in place',
+  '^src/plane/icon\.rs:19:23: replace - with \+ in place',
+  '^src/plane/icon\.rs:19:55: replace \* with / in place',
   # Both compare a moving amount with a bound it crosses between two frames: `age < LAND_ONE_SECS`
   # in the figure's head and a dot's distance `> front` in the splash's opening sky differ from
   # `<=`/`>=` only at the one exact f32 where they are equal, which no frame lands on.
