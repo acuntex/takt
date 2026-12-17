@@ -3,6 +3,12 @@
 // two beats dated after the music has ended.
 "use strict";
 const assert = require("assert");
+const { spawn } = require("child_process");
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+const sleep = require("timers/promises").setTimeout;
 const { analyze, maxOf } = require("./viz/analyze.js");
 const { informationGain } = require("./viz/pulse.js");
 
@@ -113,4 +119,46 @@ assert.ok(informationGain(even) < 0.1, `even ${informationGain(even)}`);
 assert.ok(Math.abs(informationGain([0, 0, 0.25, 0.25]) - (MAX - 1)) < 1e-9);
 assert.ok(Math.abs(informationGain([0.5, 0.5, -0.5, -0.5]) - (MAX - 1)) < 1e-9);
 assert.strictEqual(informationGain([]), null);
-console.log("viz analysis: ok");
+// record.js saves the cover of each artwork revision beside the events, named by its format.
+async function recorder() {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const asked = [];
+  const status = (revision) =>
+    `event: status\ndata: {"state":"playing","artwork_revision":${revision}}\n\n`;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/events") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(status(3) + status(3));
+      return;
+    }
+    asked.push(req.url);
+    res.writeHead(200, { etag: '"3"' });
+    res.end(jpeg);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "takt-record-"));
+  const child = spawn(process.execPath, [path.join(__dirname, "viz/record.js"), dir], {
+    env: { ...process.env, TAKT_DAEMON: `127.0.0.1:${server.address().port}` },
+    stdio: "inherit",
+  });
+  const cover = path.join(dir, "cover-3.jpg");
+  for (let i = 0; i < 100 && !fs.existsSync(cover); i++) await sleep(50);
+  child.kill("SIGINT");
+  const code = await new Promise((done) => child.on("exit", done));
+  server.closeAllConnections();
+  server.close();
+  assert.strictEqual(code, 0, "a stopped recording ends well");
+  assert.deepStrictEqual(fs.readFileSync(cover), jpeg);
+  assert.deepStrictEqual(asked, ["/api/artwork"], "once a revision");
+  const lines = fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").trim().split("\n");
+  assert.strictEqual(lines.length, 2);
+  fs.rmSync(dir, { recursive: true });
+}
+
+recorder().then(
+  () => console.log("viz analysis: ok"),
+  (error) => {
+    console.error(error);
+    process.exit(1);
+  }
+);
