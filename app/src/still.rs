@@ -38,15 +38,15 @@ use std::time::{Duration, Instant};
 
 use crate::control::Transport;
 use crate::dock::{Dock, Playing};
-
-/// How long before the still a `TAKT_SENT` command was sent: its disc stands at its full size.
-const SENT_AGO_MS: u64 = 400;
 use crate::event::Key;
 use crate::plane::controls;
 use crate::plane::stage::Stage;
 use crate::session::Span;
 use crate::settings::{Row, Settings, FOCUS_ORDER};
 use crate::{restart, screen};
+
+/// How long before the still a `TAKT_SENT` command was sent: its disc stands at its full size.
+const SENT_AGO_MS: u64 = 400;
 
 /// What the `TAKT_*` switches ask for. Read once at the start.
 pub struct Still {

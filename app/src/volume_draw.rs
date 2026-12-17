@@ -19,6 +19,8 @@ const GAP: f32 = 14.0;
 const ICON: f32 = 34.0;
 const MUTED_SHIFT: f32 = 8.0;
 const BAR_W: f32 = 150.0;
+/// The level's slot is as wide as "100" so the chip does not jump between 9 and 10 and 100.
+const DIGITS_W: f32 = 66.0;
 const BAR_H: f32 = 6.0;
 /// The bar's track: cream this far to black.
 const TRACK: f32 = 0.18;
@@ -26,10 +28,15 @@ const TEXT_SIZE: i32 = 30;
 /// The cross's stroke, half its width.
 const CROSS: f32 = 2.0;
 
-/// The pill for a word `word_w` wide: its right edge at 1824 in both forms, `amount` (0 hidden, 1
-/// shown) sliding it down from above the screen.
+/// The pill for "Muted" `word_w` wide, or for a level in its fixed slot: its right edge at 1824 in
+/// both forms, `amount` (0 hidden, 1 shown) sliding it down from above the screen.
 pub fn chip(muted: bool, word_w: f32, amount: f32) -> Rect {
-    let w = PAD + ICON + GAP + word_w + if muted { 0.0 } else { GAP + BAR_W } + PAD;
+    let middle = if muted {
+        word_w
+    } else {
+        DIGITS_W + GAP + BAR_W
+    };
+    let w = PAD + ICON + GAP + middle + PAD;
     Rect {
         x: RIGHT - w,
         y: TOP - SLIDE * (1.0 - amount.clamp(0.0, 1.0)),
@@ -102,7 +109,7 @@ impl VolumeArt {
         } else {
             b.rect(at(27.0, -5.0, 31.0, 5.0), 0.0, ink);
             let bar = Rect {
-                x: cx + ICON + GAP + word_w + GAP,
+                x: cx + ICON + GAP + DIGITS_W + GAP,
                 y: cy - BAR_H / 2.0,
                 w: BAR_W,
                 h: BAR_H,
@@ -114,7 +121,8 @@ impl VolumeArt {
         renderer.batch(b);
         if let Some(t) = &self.word.texture {
             let (w, h) = (t.width as f32, t.height as f32);
-            let x = cx + ICON + GAP + if muted { MUTED_SHIFT } else { 0.0 };
+            // "Muted" a little further from the speaker; a level at the right of its slot.
+            let x = cx + ICON + GAP + if muted { MUTED_SHIFT } else { DIGITS_W - w };
             let place = Rect {
                 x,
                 y: (cy - h / 2.0).round(),
@@ -139,7 +147,13 @@ mod tests {
             assert_eq!((r.y, r.h), (TOP, HEIGHT));
         }
         assert!(chip(true, 40.0, 1.0).w < chip(false, 40.0, 1.0).w);
-        assert_eq!(chip(false, 60.0, 1.0).w - chip(false, 40.0, 1.0).w, 20.0);
+        assert_eq!(chip(true, 60.0, 1.0).w - chip(true, 40.0, 1.0).w, 20.0);
+    }
+
+    #[test]
+    fn a_level_keeps_its_width_from_9_to_100() {
+        let (nine, hundred) = (chip(false, 18.0, 1.0), chip(false, 60.0, 1.0));
+        assert_eq!((nine.x, nine.w), (hundred.x, hundred.w));
     }
 
     #[test]

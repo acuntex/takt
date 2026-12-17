@@ -22,6 +22,7 @@ const END_MARGIN_MS: u64 = 1_000;
 /// The second row, left to right.
 const ROW: [Focus; 4] = [Focus::Prev, Focus::Play, Focus::Next, Focus::Settings];
 
+/// The order counts: `dock_draw` keeps one focus tween per control, indexed by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Seek,
