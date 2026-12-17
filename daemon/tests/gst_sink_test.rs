@@ -512,18 +512,20 @@ async fn played_around_skips(skips: &[Duration]) -> (Vec<u8>, bool) {
 
 #[tokio::test]
 async fn a_short_skip_is_replaced_by_silence_of_its_length() {
-    let (played, same_player) = played_around_skips(&[Duration::from_millis(100)]).await;
+    // 200 ms is the longest gap that is still filled. Bytes of S16LE stereo at 48 kHz.
+    for (millis, bytes) in [(100, 19_200), (200, 38_400)] {
+        let (played, same_player) = played_around_skips(&[Duration::from_millis(millis)]).await;
 
-    let mut expected = [HEADER, b"frame-1!"].concat();
-    // 100 ms of S16LE stereo at 48 kHz.
-    expected.extend([0u8; 19_200]);
-    expected.extend(b"frame-2!");
-    assert!(same_player);
-    assert_eq!(played.len(), expected.len());
-    assert!(
-        played == expected,
-        "the silence sits between the two frames"
-    );
+        let mut expected = [HEADER, b"frame-1!"].concat();
+        expected.extend(vec![0u8; bytes]);
+        expected.extend(b"frame-2!");
+        assert!(same_player, "{millis} ms");
+        assert_eq!(played.len(), expected.len(), "{millis} ms");
+        assert!(
+            played == expected,
+            "{millis} ms: the silence sits between the two frames"
+        );
+    }
 }
 
 #[tokio::test]
