@@ -25,10 +25,21 @@ pub fn place(side: f32) -> Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::batch::tests::top;
     use crate::batch::Batch;
     use crate::plane::colours::without_track;
     use crate::plane::figure::Figure;
+
+    #[test]
+    fn the_package_paints_the_os_splash_and_the_icon_in_the_app_s_colours() {
+        // The launcher shows these before the app draws: a different colour flashes at the switch.
+        let info: serde_json::Value =
+            serde_json::from_str(include_str!("../../../packaging/appinfo.json")).unwrap();
+        let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+        assert_eq!(info["bgColor"], hex(crate::colours::SPLASH).as_str());
+        assert_eq!(info["iconColor"], hex(ICON_FIELD).as_str());
+    }
 
     /// The box the logo covers when placed for `side`: left, top, right, bottom in px.
     fn covered(side: f32) -> (f32, f32, f32, f32) {

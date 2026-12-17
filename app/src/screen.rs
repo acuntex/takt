@@ -205,7 +205,7 @@ impl Screen {
         Self::starting(Instant::now())
     }
 
-    /// A screen whose clocks start at `now`: the reaction engine, its gates and the title time.
+    /// A screen whose clocks start at `now`: the music's and the title time.
     pub fn starting(now: Instant) -> Self {
         Self {
             online: false,

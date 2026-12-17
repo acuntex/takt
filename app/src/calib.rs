@@ -98,13 +98,19 @@ const BAND_TAU: f32 = 120.0;
 const BAND_FLOOR: f32 = 0.05;
 const GAIN: (f32, f32) = (0.6, 1.6);
 
+/// The levels the bands are steered toward: the bass (bins 0 to 2), the mids (bins 10 to 12) and
+/// the top three bins; between bass and mids the target falls in a straight line.
+const TARGET_BASS: f32 = 0.44;
+const TARGET_MID: f32 = 0.22;
+const TARGET_TOP: f32 = 0.17;
+
 /// The level each band is steered toward on average: bass about twice the mids, the top three bins lower still.
 fn target(band: usize) -> f32 {
     match band {
-        0..=2 => 0.44,
-        3..=9 => 0.44 - (band as f32 - 2.0) / 8.0 * 0.22,
-        10..=12 => 0.22,
-        _ => 0.17,
+        0..=2 => TARGET_BASS,
+        3..=9 => TARGET_BASS - (band as f32 - 2.0) / 8.0 * (TARGET_BASS - TARGET_MID),
+        10..=12 => TARGET_MID,
+        _ => TARGET_TOP,
     }
 }
 

@@ -1,18 +1,13 @@
-//! The daemon's pulse estimate (the viz batch's `pulse` field) as a swing phase for the cover:
+//! The daemon's pulse estimate (the viz batch's `pulse` field) as a grid of beats for the music:
 //! it is carried on between the messages (about four a second), a new message moves the phase
-//! only slowly, and its gain follows the confidence while the daemon says it is locked.
+//! only slowly, and four seconds without one end it.
 
 use std::time::Instant;
 
 /// How far the phase may be pulled toward a new message: a quarter of a period per beat.
 const SLEW: f32 = 0.25;
-/// No message for this long: the gain fades out (time constant `FADE_TAU`), and after `OFF_AFTER`
-/// the pulse is gone.
-const FADE_AFTER: f32 = 2.0;
+/// No message for this long: the pulse is gone.
 const OFF_AFTER: f32 = 4.0;
-const FADE_TAU: f32 = 1.5;
-/// How fast the gain follows a locked pulse's confidence.
-const FOLLOW_TAU: f32 = 0.4;
 
 pub struct Tempo {
     /// A beat of the extrapolated grid, and its period in seconds.
@@ -22,7 +17,6 @@ pub struct Tempo {
     pending: f32,
     locked: bool,
     confidence: f32,
-    gain: f32,
     heard: Option<Instant>,
     last: Option<Instant>,
 }
@@ -35,7 +29,6 @@ impl Tempo {
             pending: 0.0,
             locked: false,
             confidence: 0.0,
-            gain: 0.0,
             heard: None,
             last: None,
         }
@@ -87,9 +80,9 @@ impl Tempo {
         self.anchor.map(|a| signed_s(now, a) / self.period)
     }
 
-    /// Advances to `now`: the swing's phase and its gain (0 to 1). `others` is how much the
-    /// server's beats already carry the swing (0 to 1).
-    pub fn step(&mut self, now: Instant, others: f32) -> Option<(f32, f32)> {
+    /// Advances to `now`: a message's correction is taken out of the grid, and the pulse ends four
+    /// seconds after the last message.
+    pub fn step(&mut self, now: Instant) {
         let dt = self.last.map_or(0.0, |last| {
             now.saturating_duration_since(last).as_secs_f32().min(0.25)
         });
@@ -98,7 +91,7 @@ impl Tempo {
         if age > OFF_AFTER {
             self.clear();
             self.last = Some(now);
-            return None;
+            return;
         }
         // Take the correction out of the anchor, at most a quarter period per beat.
         let slew = (SLEW * dt).min(self.pending.abs()).copysign(self.pending);
@@ -106,16 +99,6 @@ impl Tempo {
             self.anchor = Some(shifted(anchor, slew));
         }
         self.pending -= slew;
-        let (target, tau) = if age > FADE_AFTER {
-            (0.0, FADE_TAU)
-        } else if self.locked {
-            (self.confidence, FOLLOW_TAU)
-        } else {
-            (0.0, FOLLOW_TAU)
-        };
-        self.gain += (target - self.gain) * (1.0 - (-dt / tau).exp());
-        let phase = self.phase(now)?;
-        Some((phase, self.gain * (1.0 - others.clamp(0.0, 1.0))))
     }
 
     /// The beat period in ms.
@@ -156,7 +139,7 @@ mod tests {
     }
 
     /// A locked 500 ms pulse with beats on 1.0 s + k x 0.5 s, announced every 250 ms.
-    type Run = Vec<(u64, Option<(f32, f32)>)>;
+    type Run = Vec<(u64, Option<f32>)>;
 
     fn run(t0: Instant, until_ms: u64, drift_ms: u64) -> (Tempo, Run) {
         let mut tempo = Tempo::new();
@@ -168,32 +151,19 @@ mod tests {
                     + (500 - (ms.saturating_sub(1_000 + drift_ms)) % 500) % 500;
                 tempo.push(at(t0, ms), at(t0, next), 500, 0.9, true);
             }
-            out.push((ms, tempo.step(at(t0, ms), 0.0)));
+            tempo.step(at(t0, ms));
+            out.push((ms, tempo.phase(at(t0, ms))));
             ms += 10;
         }
         (tempo, out)
     }
 
     #[test]
-    fn it_swings_on_the_beats_and_its_gain_follows_the_confidence() {
+    fn its_phase_is_on_the_beats() {
         let t0 = Instant::now();
         let (_, out) = run(t0, 6_000, 0);
-        let (phase, gain) = out.iter().find(|(ms, _)| *ms == 5_000).unwrap().1.unwrap();
+        let phase = out.iter().find(|(ms, _)| *ms == 5_000).unwrap().1.unwrap();
         assert!((phase - 8.0).abs() < 0.02, "{phase}"); // 1.0 s + 8 beats = 5.0 s
-        assert!((gain - 0.9).abs() < 0.03, "{gain}");
-    }
-
-    #[test]
-    fn an_unlocked_pulse_does_not_swing() {
-        let t0 = Instant::now();
-        let mut tempo = Tempo::new();
-        for ms in (0..3_000).step_by(10) {
-            if ms % 250 == 0 {
-                tempo.push(at(t0, ms), at(t0, ms + 100), 500, 0.9, false);
-            }
-            let (_, gain) = tempo.step(at(t0, ms), 0.0).unwrap_or((0.0, 0.0));
-            assert!(gain < 0.001, "{gain}");
-        }
     }
 
     #[test]
@@ -201,13 +171,13 @@ mod tests {
         let t0 = Instant::now();
         let mut tempo = Tempo::new();
         tempo.push(at(t0, 0), at(t0, 500), 500, 0.9, true);
-        tempo.step(at(t0, 0), 0.0);
+        tempo.step(at(t0, 0));
         // The next message says the beats are 100 ms later than the grid.
         tempo.push(at(t0, 1_000), at(t0, 1_600), 500, 0.9, true);
         let mut previous = tempo.phase(at(t0, 1_000)).unwrap();
         let mut moved = 0.0;
         for ms in (1_010..=2_000).step_by(10) {
-            tempo.step(at(t0, ms), 0.0);
+            tempo.step(at(t0, ms));
             let phase = tempo.phase(at(t0, ms)).unwrap();
             // The grid moves by its own 10 ms (0.02 beat); anything beyond is the correction.
             moved += (previous + 0.02) - phase;
@@ -219,11 +189,11 @@ mod tests {
         let t1 = Instant::now();
         let mut tempo = Tempo::new();
         tempo.push(at(t1, 0), at(t1, 500), 500, 0.9, true);
-        tempo.step(at(t1, 0), 0.0);
+        tempo.step(at(t1, 0));
         tempo.push(at(t1, 0), at(t1, 700), 500, 0.9, true); // 200 ms later than the grid
         let before = tempo.phase(at(t1, 100)).unwrap();
         for ms in (10..=100).step_by(10) {
-            tempo.step(at(t1, ms), 0.0);
+            tempo.step(at(t1, ms));
         }
         let after = tempo.phase(at(t1, 100)).unwrap();
         // In 100 ms the grid itself advances 0.2 beat; the correction is at most 0.025 s = 0.05.
@@ -231,30 +201,23 @@ mod tests {
     }
 
     #[test]
-    fn without_messages_it_fades_after_two_seconds_and_is_gone_after_four() {
+    fn without_messages_it_is_gone_after_four_seconds() {
         let t0 = Instant::now();
         let (_, out) = run(t0, 12_000, 0);
-        let gain_at = |ms: u64| out.iter().find(|(m, _)| *m == ms).unwrap().1.map(|g| g.1);
+        let phase_at = |ms: u64| out.iter().find(|(m, _)| *m == ms).unwrap().1;
         // The last message came at 6.0 s.
-        assert!(gain_at(7_900).unwrap() > 0.8);
-        let fading = gain_at(9_000).unwrap();
-        assert!(fading < 0.7 && fading > 0.1, "{fading}");
-        assert_eq!(gain_at(10_500), None);
+        assert!(phase_at(9_900).is_some());
+        assert_eq!(phase_at(10_500), None);
     }
 
     #[test]
-    fn the_servers_beats_win_and_a_bad_message_is_ignored() {
+    fn a_bad_message_is_ignored() {
         let t0 = Instant::now();
-        let mut tempo = Tempo::new();
-        tempo.push(at(t0, 0), at(t0, 400), 500, 0.9, true);
-        for ms in (0..2_000).step_by(10) {
-            tempo.step(at(t0, ms), 0.0);
-        }
-        assert!(tempo.step(at(t0, 2_000), 1.0).unwrap().1 < 0.001);
         let mut bad = Tempo::new();
         bad.push(at(t0, 0), at(t0, 400), 5, 0.9, true);
         bad.push(at(t0, 0), at(t0, 400), 500, f32::NAN, true);
-        assert!(bad.step(at(t0, 10), 0.0).is_none());
+        bad.step(at(t0, 10));
+        assert!(bad.phase(at(t0, 10)).is_none());
     }
 
     #[test]
@@ -283,22 +246,18 @@ mod tests {
         let t0 = Instant::now();
         let mut tempo = Tempo::new();
         tempo.push(at(t0, 0), at(t0, 400), 500, 0.9, true);
-        assert!(tempo.step(at(t0, 4_000), 0.0).is_some());
-        assert_eq!(tempo.step(at(t0, 4_500), 0.0), None);
+        tempo.step(at(t0, 4_000));
+        assert!(tempo.phase(at(t0, 4_000)).is_some());
+        tempo.step(at(t0, 4_500));
+        assert_eq!(tempo.phase(at(t0, 4_500)), None);
     }
 
     #[test]
-    fn at_two_seconds_the_gain_still_follows_the_confidence() {
+    fn the_period_is_the_message_s() {
         let t0 = Instant::now();
         let mut tempo = Tempo::new();
         tempo.push(at(t0, 0), at(t0, 400), 600, 0.9, true);
-        tempo.step(at(t0, 0), 0.0);
-        // No time has passed: nothing moves.
-        assert_eq!(tempo.gain, 0.0);
-        tempo.step(at(t0, 2_000), 0.0);
-        // One step of the longest frame, 0.25 s, towards 0.9 with a time constant of 0.4 s.
-        let want = 0.9 * (1.0 - (-0.625f32).exp());
-        assert!((tempo.gain - want).abs() < 1e-4);
+        tempo.step(at(t0, 2_000));
         assert!((tempo.period_ms() - 600.0).abs() < 1e-3);
     }
 

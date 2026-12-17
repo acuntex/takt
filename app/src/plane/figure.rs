@@ -671,7 +671,6 @@ mod tests {
             };
             let facts = Facts {
                 source: Source::Server,
-                confidence: 1.0,
                 downbeats: true,
                 beats: [1, 2, 3].map(|back| {
                     let i = sounded.checked_sub(back).filter(|_| self.beats)?;
@@ -935,7 +934,6 @@ mod tests {
     fn music(downbeat: bool) -> Facts {
         Facts {
             source: Source::Server,
-            confidence: 1.0,
             downbeats: true,
             beats: [
                 Some(Beat {

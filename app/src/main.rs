@@ -23,7 +23,6 @@ mod label;
 mod layers;
 mod luna;
 mod music;
-mod onsets;
 mod overlay;
 mod palette;
 mod pixels;
@@ -337,6 +336,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         hint.tick(started, screen.answered(), &mut luna);
         // A still of the restart hint shows it at once.
         let shot_restart = still.as_ref().and_then(Still::restart);
+        // The screen behind says so while the hint's buttons wait for Settings to close.
         screen.set_restart(hint.visible() || shot_restart.is_some());
         screen
             .set_not_now(hint.waiting_line_changed() || still.as_ref().is_some_and(Still::stalled));

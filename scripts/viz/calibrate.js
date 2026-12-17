@@ -25,6 +25,11 @@ function currentConstants(file = CALIB_RS) {
     if (!m) throw new Error(`constant ${name} not found in ${file}`);
     return Number(m[1]);
   };
+  const pair = (name) => {
+    const m = src.match(new RegExp(`const ${name}: \\(f32, f32\\) = \\(([0-9.]+), ([0-9.]+)\\);`));
+    if (!m) throw new Error(`constant ${name} not found in ${file}`);
+    return [Number(m[1]), Number(m[2])];
+  };
   return {
     loStart: num("LO_START"),
     hiStart: num("HI_START"),
@@ -35,14 +40,19 @@ function currentConstants(file = CALIB_RS) {
     quietBelow: num("QUIET_BELOW"),
     quietEnter: num("QUIET_ENTER"),
     bandFloor: num("BAND_FLOOR"),
+    targetBass: num("TARGET_BASS"),
+    targetMid: num("TARGET_MID"),
+    targetTop: num("TARGET_TOP"),
+    gain: pair("GAIN"),
   };
 }
 
-// The bands' target shape of calib.rs: 0.44 for bins 0 to 2, falling to 0.22 at bin 10, and 0.17 for the top three.
-function bandTarget(band) {
-  if (band <= 2) return 0.44;
-  if (band <= 9) return 0.44 - ((band - 2) / 8) * 0.22;
-  return band <= 12 ? 0.22 : 0.17;
+// The bands' target shape of calib.rs (`target`), its levels read from the source: the bass for
+// bins 0 to 2, falling in a straight line to the mids at bin 10, and the top for the last three.
+function bandTarget(band, c = currentConstants()) {
+  if (band <= 2) return c.targetBass;
+  if (band <= 9) return c.targetBass - ((band - 2) / 8) * (c.targetBass - c.targetMid);
+  return band <= 12 ? c.targetMid : c.targetTop;
 }
 
 // The app's calibration state at a (re)connect. A track change does not reset it, so the tracks of
@@ -52,12 +62,11 @@ function start(c) {
 }
 
 // Runs the app's range calibration and quiet rule over `frames` ([ms, level]) and returns the
-// quiet share, the share of time the dance energy sits at 0 or 1, and the final range.
+// quiet share and the final range.
 function simulate(frames, c, state = start(c)) {
   let { lo, hi, quiet, against } = state;
   let total = 0;
   let quietTime = 0;
-  let flat = 0;
   for (let i = 1; i < frames.length; i++) {
     const [t, x] = frames[i];
     const dt = Math.min(0.2, (t - frames[i - 1][0]) / 1000);
@@ -77,16 +86,12 @@ function simulate(frames, c, state = start(c)) {
       against = 0;
       quiet = false;
     }
-    // The dance energy is the calibrated loudness itself (before its follower).
-    const e = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
     total += dt;
     if (quiet) quietTime += dt;
-    if (e <= 0.02 || e >= 0.98) flat += dt;
   }
   Object.assign(state, { lo, hi, quiet, against });
   return {
     quietShare: total ? quietTime / total : null,
-    flatShare: total ? flat / total : null,
     lo,
     hi,
     seconds: total,
@@ -149,7 +154,6 @@ function derive(track, hits, c, until = Infinity, state = start(c)) {
     loudP5: loud.length ? round(percentile(loud, 0.05)) : null,
     loudP95: loud.length ? round(percentile(loud, 0.95)) : null,
     quietShare: round(sim.quietShare),
-    flatShare: round(sim.flatShare),
     bandMeans: bandMeans && bandMeans.map((v) => round(v)),
     frameMs: steps.length ? round(percentile(steps, 0.5), 1) : null,
     frameP95Ms: steps.length ? round(percentile(steps, 0.95), 1) : null,
@@ -191,7 +195,7 @@ function propose(rows, c) {
       ? bandMean.map((m, band) =>
           m === null || m < c.bandFloor
             ? 1
-            : round(Math.min(1.6, Math.max(0.6, bandTarget(band) / m)), 2)
+            : round(Math.min(c.gain[1], Math.max(c.gain[0], bandTarget(band, c) / m)), 2)
         )
       : null,
   };
@@ -214,7 +218,7 @@ function report(recordings, c = currentConstants()) {
       lines.push(
         `track ${i + 1}: ${r.seconds} s, beats ${r.beats} (matched ${r.matched}, rate ${r.matchRate}), ` +
           `offset ${r.offsetMs} ms spread ${r.spreadMs} ms${r.trusted ? " TRUSTED" : " not trusted"}, ` +
-          `loudness p5 ${r.loudP5} p95 ${r.loudP95}, quiet ${r.quietShare}, energy flat ${r.flatShare}, ` +
+          `loudness p5 ${r.loudP5} p95 ${r.loudP95}, quiet ${r.quietShare}, ` +
           `viz frame ${r.frameMs}/${r.frameP95Ms} ms, ahead ${r.aheadMs ? r.aheadMs.median : "-"} ms`
       )
     );

@@ -49,14 +49,6 @@ exclude_re = [
   # or its midpoint or step changed, the loop never ends (the run reports a timeout), so no test can
   # pin it.
   '^src/wrap\.rs:\d+:\d+: replace (< with <=|\+ with \*|- with [+/]) in ellipsize',
-  # `target > value` in the dancer's `follow` picks the time constant: at `target == value` the step
-  # is 0 whichever is used. In `nearest_start` a tie of two f32 distances would pick the earlier or
-  # the later of two path seconds that sit on the same point.
-  '^src/dance\.rs:\d+:\d+: replace > with >= in follow',
-  '^src/dance\.rs:\d+:\d+: replace < with <= in nearest_start',
-  # `target > self.c` in `Confidence::step` picks the follower's time constant: at `target == c` the
-  # step `(target - c) * ...` is 0 whichever constant is used.
-  '^src/onsets\.rs:\d+:\d+: replace > with >= in Confidence::step',
   # `>= 0.0` against `> 0.0` in the batch's `inside`: it differs only for a point exactly on an edge of
   # a candidate ear. On the diagonal, that point's own edges run outside the otherwise empty triangle,
   # so the ear lies inside the polygon and cutting it first or later fills the same area; on an outer
