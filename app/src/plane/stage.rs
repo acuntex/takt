@@ -1994,6 +1994,54 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_of_exactly_fifty_ms_ends_the_words() {
+        let nothing = empty_view(Empty::Nothing);
+        let (mut stage, now) = after_the_splash(&nothing);
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        supply(&mut stage, &v);
+        stage.step(now + Duration::from_millis(50), &v, None);
+        assert_eq!(stage.showing, None);
+    }
+
+    #[test]
+    fn the_music_s_facts_wait_for_the_track_s_stage() {
+        let mut loud = Facts::quiet();
+        loud.energy = 0.7;
+        let heard = |stage: &mut Stage, v: &View, now: Instant| {
+            supply(stage, v);
+            stage.step(now, v, Some((loud, None)));
+            stage.reacting.energy
+        };
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let (mut stage, now) = after_the_splash(&v);
+        let now = now + Duration::from_millis(20);
+        assert_eq!(heard(&mut stage, &v, now), 0.7, "on the track's stage");
+        // On the way down to an empty screen, and in the moment its words stay.
+        let nothing = empty_view(Empty::Nothing);
+        let now = now + Duration::from_millis(20);
+        assert_eq!(heard(&mut stage, &nothing, now), 0.0);
+        assert_eq!(stage.showing, None);
+        let now = run(&mut stage, &nothing, now, 1_000);
+        assert_eq!(heard(&mut stage, &v, now + Duration::from_millis(20)), 0.0);
+        assert!(stage.showing.is_some());
+    }
+
+    #[test]
+    fn the_resting_dots_lie_in_the_sky() {
+        let nothing = empty_view(Empty::Nothing);
+        let (mut stage, _) = standing(&nothing);
+        assert_eq!(stage.rest, 1.0);
+        stage.lay_sky((&nothing.scene).into());
+        let mut dots = Batch::default();
+        stage.empty.rest(&mut dots, stage.layout, 1.0);
+        let n = dots.vertices().len();
+        assert!(n > 0);
+        assert_eq!(stage.sky.vertices()[..n], *dots.vertices());
+    }
+
+    #[test]
     fn an_empty_screen_with_nothing_before_stands_with_all_its_dots() {
         let nothing = empty_view(Empty::Nothing);
         let start = Instant::now();

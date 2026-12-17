@@ -862,4 +862,17 @@ mod tests {
         assert!(inside > 0 && inside < sky.dots.len());
         assert_eq!(drawn(front) * sky.dots.len(), drawn(f32::INFINITY) * inside);
     }
+
+    #[test]
+    fn a_ring_grown_half_way_draws_its_dots_half_as_wide() {
+        let sky = Sky::resting([200, 200, 200]);
+        let mut drawn = Batch::default();
+        sky.draw_ring(&mut drawn, REST, None, f32::INFINITY, 0.5);
+        let mut half = Batch::default();
+        for dot in &sky.dots {
+            let ink = tint(sky.inks[dot.tone], 1.0);
+            half.disc((dot.x, dot.y), dot.radius * 0.5, 0.0, ink);
+        }
+        assert_eq!(drawn.vertices(), half.vertices());
+    }
 }

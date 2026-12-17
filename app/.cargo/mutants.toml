@@ -29,6 +29,9 @@ exclude_re = [
   # `<=`/`>=` only at the one exact f32 where they are equal, which no frame lands on.
   '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::head',
   '^src/plane/sky\.rs:\d+:\d+: replace > with >= in Sky::draw_ring',
+  # `self.rest > 0.0` in `Stage::lay_sky` against `>=`: at 0 the resting dots are asked for with a
+  # growth of 0, and `Sky::draw_ring` draws nothing at a growth of 0.
+  '^src/plane/stage\.rs:\d+:\d+: replace > with >= in Stage::lay_sky',
   # The splash's hand path is continuous at each of its four seams (`u < RISE`, `HANG`, `LANDS`,
   # `LIFTS`): both sides give the same point there, so `<` and `<=` draw the same.
   '^src/plane/splash\.rs:\d+:\d+: replace < with <= in path',
