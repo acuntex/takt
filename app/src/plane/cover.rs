@@ -32,13 +32,14 @@ pub fn rect(layout: Layout) -> Rect {
 }
 
 /// Where the cover stands as it moves: its rectangle (grown by the pop about its bottom centre,
-/// sunk into the floor), the corner it turns about and how far, clockwise.
+/// down by the knees and as far as the stage sinks it), the corner it turns about and how far,
+/// clockwise.
 pub fn placed(layout: Layout, moves: &Moves) -> (Rect, (f32, f32), f32) {
     let rest = rect(layout);
     let side = SIDE * (1.0 + moves.pop);
     let r = Rect {
         x: rest.x + (SIDE - side) / 2.0,
-        y: rest.y + SIDE - side + moves.sink,
+        y: rest.y + SIDE - side + moves.knees + moves.sink,
         w: side,
         h: side,
     };
@@ -185,7 +186,7 @@ pub fn letters(layout: Layout, moves: &Moves, size: (f32, f32), ascent: f32) -> 
 
 /// The sway: degrees at its widest, one side in two beats or one bar (design S 5.4).
 pub const SWAY: f32 = 3.6;
-/// The knees: px into the floor on a known one; other beats sink by this share plus the rest times
+/// The knees: px the cover goes down on a known one; other beats take this share plus the rest times
 /// their strength; the curve's power.
 pub const KNEES: f32 = 22.0;
 pub const KNEES_SHARE: f32 = 0.55;
@@ -217,7 +218,9 @@ const UNHEARD: f32 = 0.5;
 pub struct Moves {
     /// Turned clockwise, about the lower corner of the side it leans to.
     pub degrees: f32,
-    /// Px into the floor.
+    /// The knees: px the cover is down on the beat, before the floor and whole.
+    pub knees: f32,
+    /// Px the whole cover is down, behind the floor: a change of the stage, never the dance.
     pub sink: f32,
     /// The share it is grown by.
     pub pop: f32,
@@ -228,10 +231,17 @@ pub struct Moves {
 impl Moves {
     pub const REST: Self = Self {
         degrees: 0.0,
+        knees: 0.0,
         sink: 0.0,
         pop: 0.0,
         band: None,
     };
+
+    /// Whether the cover is drawn before the floor: it dances on it, whole, and goes behind it only
+    /// while the stage sinks it (a track change, a lost link).
+    pub fn before_the_floor(&self) -> bool {
+        self.sink <= 0.0
+    }
 }
 
 /// The cover's dance on the spot: knees on every beat and a slow sway, both led by the beat and
@@ -327,13 +337,13 @@ impl Groove {
             })
         };
         let curve = ((1.0 + (std::f32::consts::TAU * phase).cos()) / 2.0).powf(KNEES_POWER);
-        let mut sink = depth * curve * share;
+        let mut knees = depth * curve * share;
         let heard = if facts.gate { gain } else { 0.0 };
         if !locked {
             if let Some(low) = facts.onsets[0].filter(|o| o.age < ONSET_GONE) {
                 let rise = (low.age / ONSET_RISE).min(1.0);
-                let knees = KNEES_ONSET * low.strength.min(1.0) * rise;
-                sink = sink.max(knees * (-low.age / ONSET_DECAY).exp() * heard);
+                let bent = KNEES_ONSET * low.strength.min(1.0) * rise;
+                knees = knees.max(bent * (-low.age / ONSET_DECAY).exp() * heard);
             }
         }
         let pop = facts.onsets[1]
@@ -343,7 +353,8 @@ impl Groove {
             });
         Moves {
             degrees: SWAY * self.phase().cos() * share,
-            sink,
+            knees,
+            sink: 0.0,
             pop,
             band: self.hat(facts.onsets[2]).filter(|_| heard > 0.0),
         }
@@ -434,7 +445,8 @@ mod tests {
         let layout = Layout { dx: 3.0, dy: 2.0 };
         let moves = Moves {
             degrees: -SWAY,
-            sink: 11.0,
+            knees: 11.0,
+            sink: 4.0,
             pop: POP,
             band: None,
         };
@@ -465,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn the_initials_lie_in_the_sleeve_as_it_grows_and_sinks() {
+    fn the_initials_lie_in_the_sleeve_as_it_moves() {
         let layout = Layout { dx: 5.0, dy: -3.0 };
         let (size, ascent) = ((300.0, 280.0), 240.0);
         let rest = letters(layout, &Moves::REST, size, ascent);
@@ -478,6 +490,7 @@ mod tests {
         for moves in [
             Moves::REST,
             Moves {
+                knees: KNEES,
                 sink: 300.0,
                 pop: POP,
                 ..Moves::REST
@@ -583,6 +596,7 @@ mod tests {
             for degrees in [-SWAY, SWAY, -30.0, 30.0, 60.0] {
                 let moves = Moves {
                     degrees,
+                    knees: KNEES,
                     sink: 6.0,
                     pop: POP,
                     band: None,
@@ -626,15 +640,45 @@ mod tests {
         }
 
         #[test]
+        fn the_knees_move_the_whole_cover_down_and_keep_its_shape() {
+            for degrees in [-SWAY, 0.0, SWAY] {
+                let moves = Moves {
+                    knees: KNEES,
+                    ..turned(degrees)
+                };
+                let (r, _, _) = placed(AT, &moves);
+                assert_eq!((r.w, r.h), (SIDE, SIDE));
+                let (bent, up) = (corners(AT, &moves), corners(AT, &turned(degrees)));
+                for (a, b) in bent.iter().zip(up) {
+                    assert!(near(*a, (b.0, b.1 + KNEES)), "{a:?} {b:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_dance_is_before_the_floor_and_only_the_stage_puts_it_behind() {
+            let dancing = Moves {
+                degrees: SWAY,
+                knees: KNEES,
+                pop: POP,
+                ..Moves::REST
+            };
+            assert!(Moves::REST.before_the_floor() && dancing.before_the_floor());
+            for sink in [0.1, SIDE] {
+                assert!(!Moves { sink, ..dancing }.before_the_floor());
+            }
+        }
+
+        #[test]
         fn sinking_moves_the_whole_cover_down() {
             let moves = Moves {
-                sink: KNEES,
+                sink: 40.0,
                 degrees: SWAY,
                 ..Moves::REST
             };
             let (sunk, up) = (corners(AT, &moves), corners(AT, &turned(SWAY)));
             for (a, b) in sunk.iter().zip(up) {
-                assert!(near(*a, (b.0, b.1 + KNEES)), "{a:?} {b:?}");
+                assert!(near(*a, (b.0, b.1 + 40.0)), "{a:?} {b:?}");
             }
         }
 
@@ -642,7 +686,7 @@ mod tests {
         fn the_cut_out_follows_the_turned_cover() {
             let moves = Moves {
                 degrees: -SWAY,
-                sink: 9.0,
+                knees: KNEES,
                 ..Moves::REST
             };
             let mut batch = Batch::default();
@@ -668,6 +712,7 @@ mod tests {
                     let left = i as f32 / 20.0;
                     let moves = Moves {
                         degrees,
+                        knees: KNEES,
                         sink: 5.0,
                         pop: POP,
                         band: Some(left),
@@ -851,23 +896,23 @@ mod tests {
         fn deepest_exactly_on_the_beat() {
             let mut dance = Dance::steady(100.0, 4, 40);
             dance.ones = vec![false; 40];
-            let at = dance.to(20, 0.0).sink;
+            let at = dance.to(20, 0.0).knees;
             assert!(near(at, KNEES, 1e-3), "{at}");
-            let half = dance.to(20, dance.period / 2.0).sink;
+            let half = dance.to(20, dance.period / 2.0).knees;
             assert!(near(half, 0.0, 1e-3), "{half}");
             let mut deepest: f32 = 0.0;
             while dance.t() < dance.announced(30) {
-                deepest = deepest.max(dance.step().sink);
+                deepest = deepest.max(dance.step().knees);
             }
             assert!(deepest <= KNEES + 1e-3, "{deepest}");
         }
 
         #[test]
-        fn a_known_one_sinks_full_depth_a_plain_beat_less() {
+        fn a_known_one_bends_the_knees_fully_a_plain_beat_less() {
             let mut dance = Dance::steady(100.0, 4, 40);
             dance.strength = 0.0;
-            let one = dance.to(20, 0.0).sink;
-            let plain = dance.to(21, 0.0).sink;
+            let one = dance.to(20, 0.0).knees;
+            let plain = dance.to(21, 0.0).knees;
             assert!(near(one, KNEES, 1e-3), "{one}");
             assert!(near(plain, KNEES * KNEES_SHARE, 1e-3), "{plain}");
         }
@@ -959,7 +1004,7 @@ mod tests {
                 dance.step();
             }
             assert!(near(
-                dance.moves.sink,
+                dance.moves.knees,
                 KNEES_ONSET * (-ONSET_RISE / ONSET_DECAY).exp(),
                 1e-2
             ));
@@ -967,11 +1012,15 @@ mod tests {
                 dance.step();
             }
             let later = KNEES_ONSET * (-(ONSET_RISE + ONSET_DECAY) / ONSET_DECAY).exp();
-            assert!(near(dance.moves.sink, later, 1e-2), "{}", dance.moves.sink);
+            assert!(
+                near(dance.moves.knees, later, 1e-2),
+                "{}",
+                dance.moves.knees
+            );
             // Locked: a low onset leaves the knees to the beats.
             let mut locked = Dance::steady(100.0, 4, 40);
             locked.onsets[0] = vec![locked.announced(20) + locked.period / 2.0];
-            let quiet = locked.to(20, locked.period / 2.0 + ONSET_RISE).sink;
+            let quiet = locked.to(20, locked.period / 2.0 + ONSET_RISE).knees;
             assert!(quiet < 1.0, "{quiet}");
         }
 
@@ -1101,12 +1150,12 @@ mod tests {
             dance.strength = 0.0;
             dance.to(20, 0.6 * dance.period);
             dance.strength = 1.0;
-            let sink = dance.to(20, 0.75 * dance.period).sink;
+            let knees = dance.to(20, 0.75 * dance.period).knees;
             let u = (dance.t() - dance.sounds(20)) / dance.period;
             let curve = ((1.0 + (std::f32::consts::TAU * u).cos()) / 2.0).powf(KNEES_POWER);
             let want = KNEES * KNEES_SHARE * curve;
-            assert!(near(sink, want, 1e-2), "{sink} against {want}");
-            let at = dance.to(21, 0.0).sink;
+            assert!(near(knees, want, 1e-2), "{knees} against {want}");
+            let at = dance.to(21, 0.0).knees;
             assert!(near(at, KNEES * KNEES_SHARE, 1e-2), "{at}");
         }
 
@@ -1122,16 +1171,16 @@ mod tests {
             };
             let age = ONSET_RISE / 2.0;
             let moves = quiet(age, age);
-            let sink = KNEES_ONSET * 0.5 * 0.5 * (-age / ONSET_DECAY).exp() * 0.5;
+            let knees = KNEES_ONSET * 0.5 * 0.5 * (-age / ONSET_DECAY).exp() * 0.5;
             assert!(
-                near(moves.sink, sink, 1e-4),
-                "{} against {sink}",
-                moves.sink
+                near(moves.knees, knees, 1e-4),
+                "{} against {knees}",
+                moves.knees
             );
             let pop = POP * 0.5 * (-age / POP_DECAY).exp() * 0.5;
             assert!(near(moves.pop, pop, 1e-6), "{} against {pop}", moves.pop);
             let gone = quiet(ONSET_GONE, POP_GONE);
-            assert_eq!((gone.sink, gone.pop), (0.0, 0.0));
+            assert_eq!((gone.knees, gone.pop), (0.0, 0.0));
         }
 
         #[test]
@@ -1146,7 +1195,7 @@ mod tests {
 
         #[test]
         fn the_knees_ease_out_without_a_step_when_the_lock_is_lost() {
-            // Strong beats sink deeper than an unheard coming one: lost early in a beat, the
+            // Strong beats go deeper than an unheard coming one: lost early in a beat, the
             // knees go on with the depth they hold, never back to the last beat's.
             // The beats end after beat 20: no next one is known from then on.
             let mut dance = Dance::steady(60.0, 4, 21);
@@ -1154,17 +1203,17 @@ mod tests {
             dance.to(20, 0.0);
             let slope = 3.4 * KNEES * FRAME / dance.period;
             let ramp = 1.5 * KNEES * FRAME / (RAMP_BEATS * dance.period);
-            let mut sink = dance.moves.sink;
+            let mut knees = dance.moves.knees;
             while dance.t() < dance.announced(23) {
-                let now = dance.step().sink;
+                let now = dance.step().knees;
                 assert!(
-                    (now - sink).abs() <= slope + ramp + 1e-3,
-                    "{sink} to {now} at {}",
+                    (now - knees).abs() <= slope + ramp + 1e-3,
+                    "{knees} to {now} at {}",
                     dance.t()
                 );
-                sink = now;
+                knees = now;
             }
-            assert_eq!(dance.moves.sink, 0.0);
+            assert_eq!(dance.moves.knees, 0.0);
         }
 
         #[test]
@@ -1185,7 +1234,7 @@ mod tests {
                     angle = now;
                 }
                 assert_eq!(dance.moves.degrees, 0.0);
-                assert_eq!(dance.moves.sink, 0.0);
+                assert_eq!(dance.moves.knees, 0.0);
             }
         }
     }

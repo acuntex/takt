@@ -1,7 +1,8 @@
 //! The stage of a track: what its elements need made ahead (the cover and the lines of text, on
 //! the worker), their textures on screen and those waiting for their moment in the track change,
 //! the figure and the knowledge line, and the frame in the order of the design: sky with its
-//! cut-outs, ridge, cover, title, floor with what moves on it, texts, figure.
+//! cut-outs, ridge, title, floor with what moves on it, cover (behind title and floor while the
+//! stage sinks it), texts, figure.
 
 use std::time::Instant;
 
@@ -915,8 +916,9 @@ impl Stage {
                 .polygon(&outline, 0.0, scenes.ink(|s| ridge::colour(s, kick)));
             renderer.batch(&self.ridge);
         }
-        dim(light.cover);
-        if renderer.layer(Layer::Cover) {
+        let dances = self.moves().is_some_and(|m| m.before_the_floor());
+        if !dances && renderer.layer(Layer::Cover) {
+            dim(light.cover);
             self.draw_cover(renderer, scenes);
         }
         dim(light.text);
@@ -958,6 +960,11 @@ impl Stage {
                 self.floor.rect(line, 0.0, scenes.ink(|s| s.known));
             }
             renderer.batch(&self.floor);
+        }
+        if dances && renderer.layer(Layer::Cover) {
+            dim(light.cover);
+            self.draw_cover(renderer, scenes);
+            dim(light.floor);
         }
         if let (Some(seek), true) = (seek, renderer.layer(Layer::Floor)) {
             self.draw_seek(renderer, fonts, scenes, seek)?;
