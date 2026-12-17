@@ -1,7 +1,7 @@
 //! Draws a screen without a track on the stage: the resting sky with its ring, the floor, the
 //! title with its hint and identity below the plane, the running dots, the key hints and the logo.
 
-use super::colours::{without_track, Scenes};
+use super::colours::Scenes;
 use super::controls::{hint_slide, HINT};
 use super::figure::Figure;
 use super::layout::Layout;
@@ -23,6 +23,13 @@ use crate::text::Fonts;
 /// The unlit dots' and the identity's share of their colour.
 const DOT_DIM: f32 = 0.35;
 const IDENTITY_DIM: f32 = 0.85;
+/// The whole screen, for the sky inside the circle.
+const SCREEN: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: WIDTH as f32,
+    h: HEIGHT as f32,
+};
 
 /// What the screens without a track keep from frame to frame.
 pub(super) struct EmptyScreen {
@@ -53,6 +60,8 @@ pub(super) struct Frame<'a> {
     pub figure: &'a Figure,
     /// How far the key hints are in (they give way to the controls and Settings).
     pub hints: f32,
+    /// The share of the resting dots' radii.
+    pub grow: f32,
 }
 
 impl EmptyScreen {
@@ -69,19 +78,20 @@ impl EmptyScreen {
         renderer: &Renderer,
         fonts: &Fonts,
         frame: &Frame,
+        scenes: Scenes,
     ) -> Result<(), String> {
-        let colours = without_track();
         let layout = frame.layout;
         let words = empty::copy(frame.kind, "", "");
-        renderer.clear(colours.sky);
+        renderer.clear(scenes.old.sky);
         if renderer.layer(Layer::Sky) {
             self.batch.clear();
+            self.batch.rect(SCREEN, 0.0, scenes.ink(|s| s.sky));
             let ring = words.ring.then(|| empty::ring(frame.seconds));
             self.sky
-                .draw_ring(&mut self.batch, layout, ring, f32::INFINITY);
+                .draw_ring(&mut self.batch, layout, ring, f32::INFINITY, frame.grow);
             frame
                 .figure
-                .cut_out(&mut self.batch, layout.figure(), &colours);
+                .cut_out(&mut self.batch, layout.figure(), scenes);
             renderer.batch(&self.batch);
             if let Some((texture, left, top)) = frame.words.and_then(|w| w.cut_out.as_ref()) {
                 let rect = Rect {
@@ -90,13 +100,13 @@ impl EmptyScreen {
                     w: texture.width as f32,
                     h: texture.height as f32,
                 };
-                renderer.draw(texture, rect, tint(colours.sky, 1.0));
+                renderer.draw(texture, rect, scenes.ink(|s| s.sky));
             }
         }
         if renderer.layer(Layer::Floor) {
             self.batch.clear();
             let (whole, _) = floor::rects(layout, 0.0);
-            self.batch.rect(whole, 0.0, tint(colours.floor, 1.0));
+            self.batch.rect(whole, 0.0, scenes.ink(|s| s.floor));
             renderer.batch(&self.batch);
         }
         if let Some(shown) = frame.words {
@@ -107,12 +117,16 @@ impl EmptyScreen {
         }
         if renderer.layer(Layer::Figure) {
             self.batch.clear();
-            frame
-                .figure
-                .draw(&mut self.batch, layout.figure(), &colours);
+            frame.figure.draw(&mut self.batch, layout.figure(), scenes);
             renderer.batch(&self.batch);
         }
         Ok(())
+    }
+
+    /// The resting dots at the share `grow` of their radii, without their ring: on a track's stage
+    /// as they shrink away.
+    pub fn rest(&self, batch: &mut Batch, layout: Layout, grow: f32) {
+        self.sky.draw_ring(batch, layout, None, f32::INFINITY, grow);
     }
 
     /// The splash: the dark, the resting dots as far as its front, the neon line, the floor as far
@@ -122,15 +136,10 @@ impl EmptyScreen {
         renderer.clear(scenes.old.sky);
         if renderer.layer(Layer::Sky) {
             self.batch.clear();
-            let screen = Rect {
-                x: 0.0,
-                y: 0.0,
-                w: WIDTH as f32,
-                h: HEIGHT as f32,
-            };
-            self.batch.rect(screen, 0.0, scenes.ink(|s| s.sky));
+            self.batch.rect(SCREEN, 0.0, scenes.ink(|s| s.sky));
             let front = frame.splash.front();
-            self.sky.draw_ring(&mut self.batch, layout, None, front);
+            self.sky
+                .draw_ring(&mut self.batch, layout, None, front, 1.0);
             frame
                 .figure
                 .cut_out(&mut self.batch, layout.figure(), scenes);
