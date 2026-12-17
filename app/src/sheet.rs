@@ -234,6 +234,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_s_fill_reaches_past_the_content_and_stays_off_the_rules() {
+        for row in [3, 4] {
+            let fill = row_fill(row);
+            assert_eq!(fill.x, CONTENT_X - 22.0);
+            assert_eq!(fill.x + fill.w, CONTENT_RIGHT + 22.0);
+            assert_eq!(fill.y, row_top(row) + 2.0);
+            assert_eq!(fill.y + fill.h, row_top(row + 1) - 2.0);
+        }
+    }
+
+    #[test]
+    fn done_spans_the_content() {
+        let done = done_button();
+        assert_eq!((done.x, done.x + done.w), (CONTENT_X, CONTENT_RIGHT));
+    }
+
+    #[test]
     fn a_focused_value_and_its_ring_stay_in_the_row_s_fill() {
         use crate::button::{Shape, GROW, RING_GAP};
         for row in [3, 4] {
@@ -250,7 +267,8 @@ mod tests {
     fn the_name_leaves_room_for_the_draft_left_of_save() {
         assert!(name_room(true) >= 400.0);
         assert!(name_room(false) > name_room(true));
-        assert!(CONTENT_X + name_room(true) < save_button().x);
+        // The caret and the gap to Save.
+        assert_eq!(CONTENT_X + name_room(true), save_button().x - 15.0 - 24.0);
     }
 
     #[test]
@@ -271,6 +289,7 @@ mod tests {
         let close = close_button();
         assert!(close.y > about::CREDITS[2]);
         assert!(close.y + close.h < LEGEND_Y - crate::plane::legend::HEIGHT / 2.0);
+        assert_eq!(about::MIDDLE, 1360.0);
         assert_eq!(middle(close).0, about::MIDDLE);
     }
 

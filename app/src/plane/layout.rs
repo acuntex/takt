@@ -119,6 +119,7 @@ mod tests {
         assert_eq!(rest.aside(0.5).dx, rest.dx - SLIDE / 2.0);
         // The texts below the plane go out at the bottom.
         assert_eq!(away(0.0), 0.0);
+        assert_eq!(away(1.0), 480.0);
         let album = texts::places(rest).album.1 - texts::ALBUM_SIZE as f32;
         assert!(album + away(1.0) > HEIGHT as f32);
     }

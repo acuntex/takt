@@ -341,6 +341,13 @@ fn words(slot: &mut (Option<u64>, String), ms: u64, make: fn(u64) -> String) -> 
     text
 }
 
+/// The words the empty screen `kind` shows: none while the sheet is `aside`.
+fn idle_words(idle: &Option<(Idle, Words)>, kind: Empty, aside: f32) -> Option<&Words> {
+    idle.as_ref()
+        .filter(|i| i.0.kind == kind && aside <= 0.0)
+        .map(|i| &i.1)
+}
+
 pub struct Stage {
     /// The drift counts from here.
     origin: Instant,
@@ -769,11 +776,7 @@ impl Stage {
                 kind,
                 layout: self.layout,
                 seconds: self.seconds,
-                words: self
-                    .idle
-                    .as_ref()
-                    .filter(|i| i.0.kind == kind && self.aside <= 0.0)
-                    .map(|i| &i.1),
+                words: idle_words(&self.idle, kind, self.aside),
                 figure: &self.figure,
                 hints,
             };
@@ -902,10 +905,7 @@ impl Stage {
             // The markers were placed on the stage at rest.
             let moved = -SLIDE * self.aside;
             for marker in reacting.markers.iter().flatten() {
-                let marker = Rect {
-                    x: marker.x + moved,
-                    ..*marker
-                };
+                let marker = marker.shifted(moved);
                 let r = marker.h / 2.0;
                 let y = marker.y + r;
                 let (a, b) = ((marker.x + r, y), (marker.x + marker.w - r, y));
@@ -1839,6 +1839,18 @@ mod tests {
         assert_eq!(stage.moves, dancing, "it sinks as it stands");
         stage.change(0.5, &next);
         assert_eq!(stage.moves, Moves::REST);
+    }
+
+    #[test]
+    fn the_empty_screen_s_words_stand_only_for_it_and_without_the_sheet() {
+        let nothing = empty_view(Empty::Nothing);
+        let (stage, _) = standing(&nothing);
+        assert!(idle_words(&stage.idle, Empty::Nothing, 0.0).is_some());
+        assert!(
+            idle_words(&stage.idle, Empty::Restart, 0.0).is_none(),
+            "another screen's"
+        );
+        assert!(idle_words(&stage.idle, Empty::Nothing, 0.01).is_none());
     }
 
     #[test]

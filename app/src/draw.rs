@@ -136,6 +136,14 @@ pub fn tint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 }
 
 impl Rect {
+    /// The same rectangle `dx` px to the right.
+    pub fn shifted(self, dx: f32) -> Self {
+        Self {
+            x: self.x + dx,
+            ..self
+        }
+    }
+
     /// Whether the point is on it: the left and top edges are in, the right and bottom ones out.
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
@@ -592,6 +600,18 @@ unsafe fn shader(gl: &Gl, kind: u32, source: &CStr) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shifted_rect_keeps_its_size() {
+        let r = Rect {
+            x: 10.0,
+            y: 2.0,
+            w: 4.0,
+            h: 6.0,
+        };
+        let s = r.shifted(-3.0);
+        assert_eq!((s.x, s.y, s.w, s.h), (7.0, 2.0, 4.0, 6.0));
+    }
 
     #[test]
     fn a_rect_holds_its_left_and_top_edge_only() {
