@@ -18,9 +18,9 @@ const sleep = require("timers/promises").setTimeout;
 const { readJsonl } = require("./analyze.js");
 const song = require("./song.js");
 
-// How long after the silent player took a byte the viz dates say it is heard. Measured with a
-// click track (docs/viz-harness.md).
-const HEARD_OFFSET_MS = 0;
+// How long after the silent player took a byte it is heard: the cushion of the real `pacat`
+// (`LEAD` in daemon/src/onset.rs), which the stand-in does not have (docs/viz-harness.md).
+const HEARD_OFFSET_MS = 500;
 const PLAYER_NAME = "Takt video";
 const DAEMON = "127.0.0.1:3927";
 const root = path.resolve(__dirname, "../..");

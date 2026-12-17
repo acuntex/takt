@@ -256,6 +256,10 @@ encodes (NVENC) where ffmpeg can use it, otherwise libx264 does.
   `${XDG_CACHE_HOME:-~/.cache}/takt-video/`: approve the player in Music Assistant once.
 - It fails while another player is playing, and stops none but its own.
 - A track without beats (a first play) is played a second time.
+- The sound is placed 500 ms after the silent player took it: the cushion of the real `pacat`, which
+  the stand-in does not have. With it a click track shows its beats 25 ms after the click, the
+  offset of Music Assistant's beats. Without it they would run half a second late, which matching
+  onsets cannot see on a steady 120 BPM.
 - Recording takes as long as the track, rendering about three times as long at 60 fps on a desktop
   GPU.
 - The video lands in `~/Videos/takt/` unless `--out` says otherwise; never under `/tmp`. The work
