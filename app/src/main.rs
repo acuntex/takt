@@ -578,7 +578,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         settings_presence.set(settings.is_open(), started);
         let behind = settings_presence.value(started);
         // The restart hint's buttons come in softly and leave shorter.
-        hint_presence.set(hint.visible(), started);
+        // A hint that waits for Settings to close is not drawn over it.
+        let hint_on_top = overlay::top(hint.visible(), settings.is_open()) == overlay::Layer::Hint;
+        hint_presence.set(hint_on_top, started);
         let hint_amount = hint_presence.value(started);
         let moment = Moment {
             now: started,
