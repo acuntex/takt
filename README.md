@@ -24,8 +24,7 @@ through its own speakers and draws the music.
 - A native TV screen built from flat shapes. Cover, beat figure and title stand on a straight edge,
   the plane, in front of a sky of dots; the colours come from Music Assistant's palette for the
   track.
-- The screen follows the music: a dot conducts the bar and lands on every beat, the spectrum is the
-  skyline of the floor, a kick brightens it, and a beat sends a wave through the dots.
+- The screen follows the music; see [What moves, and why](#what-moves-and-why).
 - The remote pauses, skips, seeks and changes the volume; the Magic Remote's pointer works too.
 - Leaves the volume to the TV. Music Assistant shows 100 and its slider changes nothing; mute works
   from both sides.
@@ -37,6 +36,45 @@ through its own speakers and draws the music.
 
 The details of volume and mute, the leave rule and `output_delay_ms` are in
 [`docs/behaviour.md`](docs/behaviour.md).
+
+### Built in Rust, no browser
+
+The daemon and the TV screen are both written in Rust. The screen draws with the TV's own SDL2 and
+GLES2 libraries, and the daemon decodes and plays through the TV's GStreamer and PulseAudio tools.
+There is no web view and no browser engine.
+
+### What it costs the TV
+
+Measured on the author's webOS 4 TV while music plays:
+
+|        | TV screen (`takt-app`)               | Daemon (`takt`)         |
+| ------ | ------------------------------------ | ----------------------- |
+| Memory | about 50–55 MB over an hour of music | _measurement to follow_ |
+| CPU    | _measurement to follow_              | _measurement to follow_ |
+
+The screen holds 50 frames per second, the panel's rate.
+
+### What moves, and why
+
+![The playing screen in motion: the dot conducts above the T, rings run through the dots, the cover sinks and sways](docs/assets/moving.webp)
+
+| In the music                        | On the screen                                                                         |
+| ----------------------------------- | ------------------------------------------------------------------------------------- |
+| Every beat                          | The dot lands on the plane, the T's bar tips, a ring runs up through the sky          |
+| Every beat, once the tempo is known | The cover bends its knees and sways from side to side; the title ticks in colour      |
+| The first beat of a bar             | The T flashes and the cover goes deeper; needs a track that marks its downbeats       |
+| A kick (low end)                    | The T's stem gives way, the floor brightens and two runners shoot out along the plane |
+| A hit in the middle range           | The cover pops slightly                                                               |
+| A hit in the highs                  | A light band crosses the cover                                                        |
+| The spectrum                        | It is the skyline of the floor, bass in the middle and treble at the edges            |
+| The loudest frequency               | Two markers on the floor slide to it                                                  |
+| Loudness over a few seconds         | The dot's gesture grows and shrinks                                                   |
+| A track change                      | Cover and title sink, the new colours spread from the figure in a hard circle         |
+
+A track heard for the first time has no beat data yet: until the tempo is found, the kicks move
+cover and sky and the dot circles above the T. Where the beats come from is written under the time,
+for example **Beats known · 4/4 · 100 BPM**. **Beat reaction** in Settings sets how strongly the
+picture answers: **Off** leaves it still, **Subtle** halves it (the dot keeps its full gesture).
 
 ## What you need
 

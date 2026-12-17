@@ -255,6 +255,9 @@ show no real covers, songs or people. Each is drawn with `TAKT_SHOT=<file>.png`.
 - `figure.gif`: one bar of the session (`TAKT_SESSION_AT=19.0`, `TAKT_SESSION_TO=21.4`,
   `TAKT_SESSION_FPS=25`, `TAKT_SHOT=<out>/f.png`), cropped and scaled with
   `ffmpeg -framerate 25 -i <out>/f-%04d.png -vf "crop=500:500:717:390,scale=360:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=none" -loop 0 docs/assets/figure.gif`.
+- `moving.webp`: the session from 19.0 to 23.8 s at 20 frames a second (`TAKT_SHOT=<out>/m.png`),
+  then
+  `ffmpeg -framerate 20 -i <out>/m-%04d.png -vf scale=640:-1:flags=lanczos -c:v libwebp_anim -lossless 0 -q:v 75 -loop 0 docs/assets/moving.webp`.
 
 ## The picture test
 
