@@ -13,7 +13,7 @@ In scope:
   (`/api/pin`) and the PIN protection of the writing endpoints (`/api/transport`, `/api/config`);
 - credential handling: the boot PIN, the Music Assistant token, the player identity in
   `/media/internal/takt.json` and anything that ends up in logs or error messages;
-- the packaged service and its permissions on the TV (init script, LS2 dev files, app wrapper).
+- the packaged service and its permissions on the TV (init script, LS2 dev files, native app).
 
 Out of scope:
 
@@ -38,8 +38,8 @@ That channel is private between you and the maintainer.
 - what you expected and what happened, with the steps that reproduce it;
 - relevant lines from `/tmp/takt.log` and the output of `GET /api/status`, with the PIN, tokens, the
   public key and any private path redacted;
-- your assessment of the impact, and whether the issue is reachable from the LAN, from the loopback
-  page only, or only with physical access.
+- your assessment of the impact, and whether the issue is reachable from the LAN, from the TV itself
+  (loopback) only, or only with physical access.
 
 ## What to expect
 
