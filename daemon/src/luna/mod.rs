@@ -926,7 +926,7 @@ unsafe extern "C" fn volume_poll_cb(context: *mut c_void) -> c_int {
             1
         }
         Err(error) => {
-            // Keep the single poll source alive: a transient LSCall failure must not disable
+            // Keep the single poll source alive: a transient LS2 call failure must not disable
             // external volume/mute reporting until restart.
             context.poll_failures = context.poll_failures.saturating_add(1);
             if should_log_poll_failure(context.poll_failures) {
