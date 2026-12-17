@@ -302,4 +302,18 @@ mod tests {
         let half = START_PLANE + (drift.plane() - START_PLANE) * smooth(0.5);
         assert!((splash.layout(drift).plane() - half).abs() < 1e-3);
     }
+
+    #[test]
+    fn line_and_floor_grow_on_their_own_clocks() {
+        let layout = Layout::at(0.0);
+        let at = |u: f32| Splash { u };
+        let u = LANDS + LINE_GROWS / 2.0;
+        let half = LINE_HALF.0 + (LINE_HALF.1 - LINE_HALF.0) * ease_out(0.5);
+        let line = at(u).line(layout).expect("the line");
+        assert!((line.w - 2.0 * half).abs() < 1e-3, "{}", line.w);
+        let u = FLOOR_FROM + FLOOR_DROPS / 2.0;
+        let deep = HEIGHT as f32 - layout.plane();
+        let floor = at(u).floor(layout).expect("the floor");
+        assert!((floor.h - deep * smooth(0.5)).abs() < 1e-3, "{}", floor.h);
+    }
 }

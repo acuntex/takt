@@ -606,12 +606,7 @@ impl Stage {
         // Nothing plays on an empty screen, whatever is left of the music's facts.
         let facts = facts.filter(|_| idle(view).is_none());
         let gain = view.beat_reaction.gain();
-        // In the splash the figure flies it, on a screen without a track only up to the landing.
-        let empty = idle(view).is_some();
-        let figure_pose = match self.splash {
-            Some(splash) if !(splash.over() || empty && splash.landed()) => Pose::Splash,
-            _ => pose(self.mode),
-        };
+        let figure_pose = figure_pose(self.splash, idle(view).is_some(), self.mode);
         let quiet = Facts::quiet();
         let (heard, at) = facts.as_ref().map_or((&quiet, None), |(f, p)| (f, *p));
         let landing = self.figure.step(now, heard, at, gain, figure_pose);
@@ -1090,6 +1085,15 @@ fn burst(landing: Option<Landing>, facts: &Facts) -> Option<Burst> {
         known: beat.downbeat,
         id: beat.id,
     })
+}
+
+/// The figure's pose: in the splash it flies it, on a screen without a track only up to the
+/// landing; otherwise the mode's.
+fn figure_pose(splash: Option<Splash>, empty: bool, mode: Mode) -> Pose {
+    match splash {
+        Some(splash) if !(splash.over() || empty && splash.landed()) => Pose::Splash,
+        _ => pose(mode),
+    }
 }
 
 /// The figure conducts while a track plays and rests otherwise.
@@ -1982,5 +1986,54 @@ mod tests {
         stage.touch();
         run(&mut stage, &nothing, now + Duration::from_secs(10), 100);
         assert!(!stage.splashing());
+    }
+
+    #[test]
+    fn the_figure_flies_the_splash_until_it_ends_or_lands_on_an_empty_screen() {
+        use super::super::splash::{ENDS, LANDS};
+        let at = |u: f32| {
+            let mut splash = Splash::new();
+            splash.step(u);
+            Some(splash)
+        };
+        let early = (LANDS / 2.0, true);
+        let landed = ((LANDS + ENDS) / 2.0, true);
+        let over = (ENDS + 0.1, false);
+        let cases = [
+            (early, true, Pose::Splash),
+            ((early.0, false), false, Pose::Splash),
+            (landed, true, Pose::Logo),
+            ((landed.0, false), false, Pose::Splash),
+            (over, false, Pose::Live),
+        ];
+        for ((u, _), empty, want) in cases {
+            let mode = if empty {
+                Mode::Brand(Empty::Nothing)
+            } else {
+                Mode::Playing
+            };
+            assert_eq!(figure_pose(at(u), empty, mode), want, "{u} {empty}");
+        }
+        assert_eq!(figure_pose(None, false, Mode::Paused), Pose::Rest);
+    }
+
+    #[test]
+    fn the_splash_stage_s_figure_flies_the_splash() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let mut figure = Figure::splash();
+        let nothing = empty_view(Empty::Nothing);
+        let quiet = Facts::quiet();
+        for ms in (0..=600).step_by(20) {
+            let now = start + Duration::from_millis(ms);
+            stage.step(now, &nothing, None);
+            figure.step(now, &quiet, None, 1.0, Pose::Splash);
+        }
+        let drawn = |figure: &Figure| {
+            let mut batch = Batch::default();
+            figure.draw(&mut batch, Layout::at(0.0).figure(), &without_track());
+            batch.vertices().to_vec()
+        };
+        assert_eq!(drawn(&stage.figure), drawn(&figure));
     }
 }

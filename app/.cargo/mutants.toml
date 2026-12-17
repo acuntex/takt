@@ -23,6 +23,9 @@ exclude_re = [
   # `<=`/`>=` only at the one exact f32 where they are equal, which no frame lands on.
   '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::head',
   '^src/plane/sky\.rs:\d+:\d+: replace > with >= in Sky::draw_ring',
+  # The splash's hand path is continuous at each of its four seams (`u < RISE`, `HANG`, `LANDS`,
+  # `LIFTS`): both sides give the same point there, so `<` and `<=` draw the same.
+  '^src/plane/splash\.rs:\d+:\d+: replace < with <= in path',
   # `diff < EPSILON` against `<=`: they differ only for a difference of exactly one machine epsilon,
   # which no target the app sets can produce.
   '^src/anim\.rs:112:33: replace < with <= in Tween::set',
@@ -99,13 +102,13 @@ exclude_re = [
   # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
   # the hand would fly for ever (the run reports a timeout), so no test can pin it.
   '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
-  # The stage's drawing (`Stage::draw`, `draw_track`, `draw_cover`, `write_texts`, `draw_texts`,
-  # `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
+  # The stage's drawing (`Stage::draw`, `draw_splash`, `draw_track`, `draw_cover`, `write_texts`,
+  # `draw_texts`, `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
   # window and a context; what it draws is decided by tested functions (`Change`, `Stage::wants` and
   # `accepts`, `Stage::change`, `moves`, `title` and `circle`, `lay_sky`,
   # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_splash|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.
