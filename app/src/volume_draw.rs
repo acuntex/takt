@@ -32,7 +32,7 @@ const CROSS: f32 = 2.0;
 /// both forms, `amount` (0 hidden, 1 shown) sliding it down from above the screen.
 pub fn chip(muted: bool, word_w: f32, amount: f32) -> Rect {
     let middle = if muted {
-        word_w
+        MUTED_SHIFT + word_w
     } else {
         DIGITS_W + GAP + BAR_W
     };
@@ -148,6 +148,17 @@ mod tests {
         }
         assert!(chip(true, 40.0, 1.0).w < chip(false, 40.0, 1.0).w);
         assert_eq!(chip(true, 60.0, 1.0).w - chip(true, 40.0, 1.0).w, 20.0);
+    }
+
+    #[test]
+    fn muted_has_the_same_room_on_both_sides() {
+        let (word_w, r) = (90.0, chip(true, 90.0, 1.0));
+        let left = ICON + GAP + MUTED_SHIFT;
+        let right = r.w - PAD - left - word_w;
+        assert_eq!(
+            right, PAD,
+            "as far from the right edge as the speaker from the left"
+        );
     }
 
     #[test]
