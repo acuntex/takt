@@ -208,6 +208,36 @@ mod tests {
     }
 
     #[test]
+    fn a_ring_grows_in_with_the_focus() {
+        let mut batch = Batch::default();
+        let disc = Shape::disc((500.0, 500.0), 40.0);
+        let drawn = draw(&mut batch, disc, REST, CREAM, (0.5, 0.0));
+        let outer = drawn.radius + RING_GAP;
+        let at = |d: f32| top(&batch, (500.0 + d, 500.0));
+        assert_eq!(at(outer - RING / 4.0), opaque(CREAM), "half the ring");
+        assert_eq!(at(outer - RING * 3.0 / 4.0), None, "the other half not yet");
+    }
+
+    #[test]
+    fn a_shape_moves_and_scales_with_both_ends() {
+        let slant = Shape {
+            a: (0.0, 0.0),
+            b: (10.0, 20.0),
+            radius: 4.0,
+        };
+        let moved = slant.offset((3.0, -2.0));
+        assert_eq!(
+            (moved.a, moved.b, moved.radius),
+            ((3.0, -2.0), (13.0, 18.0), 4.0)
+        );
+        let grown = slant.scaled(2.0);
+        assert_eq!(
+            (grown.a, grown.b, grown.radius),
+            ((-5.0, -10.0), (15.0, 30.0), 8.0)
+        );
+    }
+
+    #[test]
     fn at_rest_only_fill_and_outline() {
         let mut batch = Batch::default();
         let pill = Shape::pill(Rect {
@@ -242,6 +272,16 @@ mod tests {
         let half = disc.scaled(0.5);
         assert_eq!((half.a, half.radius), ((50.0, 50.0), 5.0));
         assert_eq!(pill.scaled(0.5).a, (65.0, 30.0));
+        // Slanted, the same: about its line and round its ends.
+        let slant = Shape {
+            a: (10.0, 20.0),
+            b: (110.0, 120.0),
+            radius: 10.0,
+        };
+        assert!(slant.contains(60.0, 70.0) && slant.contains(66.0, 64.0));
+        assert!(!slant.contains(68.0, 62.0), "beside the line");
+        assert!(slant.contains(115.0, 125.0) && !slant.contains(118.0, 128.0));
+        assert!(slant.contains(5.0, 15.0) && !slant.contains(2.0, 12.0));
     }
 
     fn ms(base: Instant, ms: u64) -> Instant {

@@ -503,6 +503,24 @@ pub(crate) mod tests {
         assert_eq!(coverage(&pill, (429.0, 300.0)), 1.0, "right end");
         assert_eq!(coverage(&pill, (175.0, 300.0)), 0.0);
         assert_eq!(coverage(&pill, (168.5, 300.0)), 0.0);
+        // A slanted capsule's ring: its ends lie beyond its ends, its sides beside its line.
+        let mut slant = Batch::default();
+        slant.ring((100.0, 100.0), (200.0, 200.0), 30.0, 2.0, RED);
+        let side = 29.0 / 2.0_f32.sqrt();
+        assert_eq!(coverage(&slant, (200.0, 229.0)), 1.0, "round the far end");
+        assert_eq!(coverage(&slant, (100.0, 71.0)), 1.0, "round the near end");
+        assert_eq!(
+            coverage(&slant, (150.0 + side, 150.0 - side)),
+            1.0,
+            "a side"
+        );
+        assert_eq!(
+            coverage(&slant, (150.0 - side, 150.0 + side)),
+            1.0,
+            "the other"
+        );
+        assert_eq!(coverage(&slant, (150.0, 150.0)), 0.0, "inside");
+        assert_eq!(coverage(&slant, (200.0, 171.0)), 0.0, "inside by the end");
     }
 
     #[test]

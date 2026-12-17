@@ -491,6 +491,14 @@ mod tests {
             1.0
         );
         assert!(!dock.visible());
+        for (name, sent) in [
+            ("play", Transport::Play),
+            ("pause", Transport::Pause),
+            ("prev", Transport::Prev),
+        ] {
+            let Posed { dock, .. } = posed(&[("TAKT_SENT", name)], &track());
+            assert_eq!(dock.last_sent().map(|(t, _)| t), Some(sent), "{name}");
+        }
     }
 
     #[test]

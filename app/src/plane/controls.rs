@@ -275,17 +275,12 @@ pub fn hint_slide(amount: f32) -> f32 {
 }
 
 /// How far something shown for `stay_ms` is in, `age_ms` after it began: in over [`IN_MS`],
-/// out over [`OUT_MS`] at the end of its stay.
+/// out over [`OUT_MS`] at the end of its stay. The curves hold 0 before and 1 after their span, so
+/// the lower of the two is the whole course.
 pub fn shown(age_ms: f32, stay_ms: f32) -> f32 {
-    if age_ms < 0.0 || age_ms >= stay_ms {
-        0.0
-    } else if age_ms < IN_MS {
-        Curve::Out.at(age_ms / IN_MS)
-    } else if age_ms > stay_ms - OUT_MS {
-        1.0 - Curve::CoverOut.at((age_ms - (stay_ms - OUT_MS)) / OUT_MS)
-    } else {
-        1.0
-    }
+    let rise = Curve::Out.at(age_ms / IN_MS);
+    let fall = Curve::CoverOut.at((age_ms - (stay_ms - OUT_MS)) / OUT_MS);
+    rise.min(1.0 - fall)
 }
 
 /// The middle of the cover where the stage stands: the disc's place.
@@ -389,11 +384,42 @@ mod tests {
             (r.y, r.h),
             (layout.plane() + LABEL.top, LABEL.bottom - LABEL.top)
         );
+        // Where it does not fit on the right it stands left of the handle, and at the end it stays
+        // inside the screen.
+        let late = label(layout, 0.88, 140.0);
+        let gap = handle_x(layout, 0.88) - (late.x + late.w);
+        assert!((gap - LABEL.gap).abs() < 1e-3, "left of it: {late:?}");
         let end = label(layout, 0.99, 140.0);
-        assert!(
-            end.x + end.w <= handle(layout, 0.99).x,
-            "left of it at the end"
+        assert_eq!(end.x + end.w, WIDTH as f32 - EDGE, "inside at the end");
+        // Left of the T, with room before it, the label stays beside the handle.
+        let t0 = layout.figure().x(T_SPAN.0);
+        let early = (0..=100)
+            .map(|i| i as f32 / 100.0)
+            .find(|&r| {
+                let right = handle_x(layout, r) + LABEL.gap;
+                right >= EDGE && right + 140.0 + LABEL.pad < t0 - 1.0
+            })
+            .expect("a ratio left of the T");
+        assert_eq!(
+            label(layout, early, 140.0).x,
+            handle_x(layout, early) + LABEL.gap
         );
+    }
+
+    #[test]
+    fn a_label_pushed_off_the_t_stays_on_the_handle_s_side() {
+        let layout = Layout { dx: 0.0, dy: 0.0 };
+        let field = layout.figure();
+        let (t0, t1) = (field.x(T_SPAN.0), field.x(T_SPAN.1));
+        let under = |a: f32, b: f32| {
+            (0..=100)
+                .map(|i| i as f32 / 100.0)
+                .find(|&r| (field.x(a)..field.x(b)).contains(&handle_x(layout, r)))
+                .expect("a ratio under the T")
+        };
+        let w = 140.0 + LABEL.pad;
+        assert_eq!(label(layout, under(20.0, 40.0), 140.0).x, t0 - T_KEEP - w);
+        assert_eq!(label(layout, under(60.0, 80.0), 140.0).x, t1 + T_KEEP);
     }
 
     #[test]
@@ -447,11 +473,14 @@ mod tests {
         assert_eq!(shown(0.0, DISC_MS), 0.0);
         let half_in = shown(IN_MS / 2.0, DISC_MS);
         assert!(half_in > 0.5 && half_in < 1.0, "eased out: {half_in}");
+        assert_eq!(half_in, Curve::Out.at(0.5));
         assert_eq!(shown(IN_MS, DISC_MS), 1.0);
         assert_eq!(shown(DISC_MS - OUT_MS, DISC_MS), 1.0);
         let half_out = shown(DISC_MS - OUT_MS / 2.0, DISC_MS);
         assert!(half_out > 0.5 && half_out < 1.0, "accelerating: {half_out}");
+        assert_eq!(half_out, 1.0 - Curve::CoverOut.at(0.5));
         assert_eq!(shown(DISC_MS, DISC_MS), 0.0);
+        assert_eq!(shown(DISC_MS + 1.0, DISC_MS), 0.0);
     }
 
     #[test]
@@ -504,5 +533,56 @@ mod tests {
         let tip = |kind| glyph(kind, (0.0, 0.0), 10.0)[0][0];
         assert_eq!(tip(Glyph::Right), (10.0, 0.0));
         assert_eq!(tip(Glyph::Up), (0.0, -10.0));
+    }
+
+    #[test]
+    fn the_discs_stand_evenly_about_the_stem_and_the_pill_at_the_right() {
+        let x = |focus| shape(focus).expect("a shape").middle().0;
+        assert_eq!(x(Focus::Play), CENTRE);
+        assert_eq!(x(Focus::Play) - x(Focus::Prev), 136.0);
+        assert_eq!(x(Focus::Next) - x(Focus::Play), 136.0);
+        let pill = shape(Focus::Settings).expect("the pill");
+        assert_eq!(pill.middle(), (PILL.0, ROW_Y));
+        assert_eq!(pill.radius * 2.0, PILL.2);
+        assert_eq!(pill.b.0 - pill.a.0 + pill.radius * 2.0, PILL.1);
+    }
+
+    #[test]
+    fn glyphs_have_their_points() {
+        let near = |kind: Glyph, want: &[&[(f32, f32)]]| {
+            let got = glyph(kind, (100.0, 200.0), 10.0);
+            assert_eq!(got.len(), want.len(), "{kind:?}");
+            for (part, want) in got.iter().zip(want) {
+                assert_eq!(part.len(), want.len(), "{kind:?}");
+                for (&(x, y), &(wx, wy)) in part.iter().zip(*want) {
+                    let close = (x - wx).abs() < 1e-3 && (y - wy).abs() < 1e-3;
+                    assert!(close, "{kind:?}: {part:?}");
+                }
+            }
+        };
+        let next_bar = [
+            (104.5, 193.0),
+            (107.5, 193.0),
+            (107.5, 207.0),
+            (104.5, 207.0),
+        ];
+        let next = [(92.5, 193.0), (92.5, 207.0), (103.5, 200.0)];
+        near(Glyph::Next, &[&next, &next_bar]);
+        near(
+            Glyph::Right,
+            &[&[(110.0, 200.0), (94.0, 210.0), (94.0, 190.0)]],
+        );
+        near(
+            Glyph::Left,
+            &[&[(90.0, 200.0), (106.0, 190.0), (106.0, 210.0)]],
+        );
+        near(
+            Glyph::Up,
+            &[&[(100.0, 190.0), (110.0, 206.0), (90.0, 206.0)]],
+        );
+        near(
+            Glyph::Down,
+            &[&[(100.0, 210.0), (90.0, 194.0), (110.0, 194.0)]],
+        );
     }
 }

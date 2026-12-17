@@ -1313,6 +1313,16 @@ mod tests {
     }
 
     #[test]
+    fn the_controls_stand_on_the_brand_s_floor_without_a_track() {
+        let now = Instant::now();
+        let mut stage = Stage::new(now);
+        let mut empty = view(Mode::Playing);
+        empty.mode = Mode::Brand(Empty::Nothing);
+        stage.step(now, &empty, None);
+        assert_eq!(stage.ground(&empty), without_track().floor);
+    }
+
+    #[test]
     fn the_offline_cover_sinks_by_half_its_side() {
         use super::super::dim::{OFFLINE, PAUSED};
         let moves = Moves {
