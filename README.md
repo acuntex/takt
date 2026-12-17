@@ -58,18 +58,18 @@ The screen holds 50 frames per second, the panel's rate.
 
 ![The playing screen in motion: the dot conducts above the T, rings run through the dots, the cover sinks and sways](docs/assets/moving.webp)
 
-| In the music                        | On the screen                                                                         |
-| ----------------------------------- | ------------------------------------------------------------------------------------- |
-| Every beat                          | The dot lands on the plane, the T's bar tips, a ring runs up through the sky          |
-| Every beat, once the tempo is known | The cover bends its knees and sways from side to side; the title ticks in colour      |
-| The first beat of a bar             | The T flashes and the cover goes deeper; needs a track that marks its downbeats       |
-| A kick (low end)                    | The T's stem gives way, the floor brightens and two runners shoot out along the plane |
-| A hit in the middle range           | The cover pops slightly                                                               |
-| A hit in the highs                  | A light band crosses the cover                                                        |
-| The spectrum                        | It is the skyline of the floor, bass in the middle and treble at the edges            |
-| The loudest frequency               | Two markers on the floor slide to it                                                  |
-| Loudness over a few seconds         | The dot's gesture grows and shrinks                                                   |
-| A track change                      | Cover and title sink, the new colours spread from the figure in a hard circle         |
+| In the music                        | On the screen                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Every beat                          | The dot lands on the plane, the T's bar tips (on the one it dips), a ring runs up through the sky |
+| Every beat, once the tempo is known | The cover bends its knees and sways from side to side; the title ticks in colour                  |
+| The first beat of a bar             | The T flashes and the cover goes deeper; needs a track that marks its downbeats                   |
+| A kick (low end)                    | The T's stem gives way, the floor brightens and two runners shoot out along the plane             |
+| A hit in the middle range           | The cover pops slightly                                                                           |
+| A hit in the highs                  | A light band flashes across the cover                                                             |
+| The spectrum                        | It is the skyline of the floor, bass in the middle and treble at the edges                        |
+| The loudest frequency               | Two markers on the floor point it out                                                             |
+| Loudness over a few seconds         | The dot's gesture grows and shrinks                                                               |
+| A track change                      | Cover and title sink, the new colours spread from the figure in a hard circle                     |
 
 A track heard for the first time has no beat data yet: until the tempo is found, the kicks move
 cover and sky and the dot circles above the T. Where the beats come from is written under the time,
