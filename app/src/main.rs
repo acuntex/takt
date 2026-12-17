@@ -11,19 +11,17 @@ mod calib;
 mod client;
 mod colours;
 mod control;
-mod dither;
 mod dock;
 mod dock_draw;
 mod draw;
-mod empty;
 mod event;
 mod ffi;
-mod field;
 mod figure;
 mod figure_draw;
 mod frame_draw;
 mod frames;
 mod handover;
+mod handover_draw;
 mod http;
 mod inks;
 mod intro;
@@ -44,7 +42,6 @@ mod react;
 mod replay;
 mod restart;
 mod restart_draw;
-mod scene;
 mod screen;
 mod session;
 mod session_draw;
@@ -71,7 +68,6 @@ use control::Control;
 use dock::{Do, Dock, Playing};
 use draw::Renderer;
 use frame_draw::{draw_intro, Art, Moment, Opening};
-use scene::{Scene, Stage};
 use screen::Screen;
 use settings::{Act, Settings};
 use still::Still;
@@ -140,7 +136,7 @@ fn gl_string(gl: &ffi::Gl, name: u32) -> String {
 }
 
 /// The GPU's name and whether it can hold a texture in more than 8 bits per channel, as a log
-/// line: that decides whether the room could be computed on the GPU alone.
+/// line, for judging what a shader on it can afford.
 fn gpu_report(renderer: &str, extensions: &str) -> String {
     let has = |name: &str| extensions.split_whitespace().any(|e| e == name);
     format!(
@@ -307,7 +303,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         Instant::now(),
     );
     let mut last_track = 0;
-    let mut stage = Stage::default();
     // The intro plays on the first frame's picture; real screens wait for it. A screenshot shows
     // its own picture at once.
     let played = still.is_none();
@@ -315,8 +310,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         return Ok(());
     }
     let mut art = Art::new(figure);
-    // The landed figure keeps conducting until the first screen is ready; then the dot turns the
-    // room on (see `handover`) and the figure flies into its place.
+    // The landed figure keeps conducting until the first screen is ready; then the
+    // figure flies into its place there (see `handover`).
     let mut beats_heard = false;
     let mut hand = if played {
         Hand::Waiting(Instant::now())
@@ -361,8 +356,8 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // A still of the restart hint shows it at once.
         let shot_restart = still.as_ref().and_then(Still::restart);
         screen.set_restart(hint.visible() || shot_restart.is_some());
-        screen.set_not_now(hint.waiting_line_changed());
-        screen.tick(started);
+        screen
+            .set_not_now(hint.waiting_line_changed() || still.as_ref().is_some_and(Still::stalled));
         let mut view = screen.view(started);
         // The line between updates: by time, with drift and jumps reconciled (see `progress`).
         line.apply(&mut view, started);
@@ -427,6 +422,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                         kind,
                         x as f32,
                         y as f32,
+                        plane.layout(),
                         &mut hint,
                         &mut settings,
                         &mut dock,
@@ -509,51 +505,39 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
-        if plane::stage::shows(&view) {
-            // A track's pictures take a few hundred milliseconds on the TV: a worker makes them
-            // while the loop keeps drawing; the newest is shown as soon as it is there.
-            if let Some(content) = plane.wants(&view) {
-                prep.submit(content);
-            }
-            while let Some(made) = prep.poll() {
-                let uploading = Instant::now();
-                plane.take(&renderer, made?);
-                // Uploads are the one part of a track change the loop still does itself.
-                let took = uploading.elapsed();
-                if took >= SLOW {
-                    log_line(&format!("scene upload took {} ms", took.as_millis()));
-                }
-            }
-            // An empty screen after this one starts afresh.
-            stage.forget();
-        } else {
-            stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
+        // A screen's pictures take a few hundred milliseconds on the TV: a worker makes them
+        // while the loop keeps drawing; the newest is shown as soon as it is there.
+        if let Some(content) = plane.wants(&view) {
+            prep.submit(content);
         }
-        stage.advance(started);
-        let reaction = screen.react(started, view.playing, stage.in_transition());
+        while let Some(made) = prep.poll() {
+            let uploading = Instant::now();
+            plane.take(&renderer, made?);
+            // Uploads are the one part of a track change the loop still does itself.
+            let took = uploading.elapsed();
+            if took >= SLOW {
+                log_line(&format!("scene upload took {} ms", took.as_millis()));
+            }
+        }
+        let reaction = screen.react(started, view.playing, false);
         plane.step(started, &view, screen.facts());
 
         if let Some(still) = &still {
-            // A still of a track waits for its pictures.
-            if plane::stage::shows(&view) && !plane.ready(&view) {
+            // A still waits for its pictures.
+            if !plane.ready(&view) {
                 std::thread::sleep(FRAME);
                 continue;
             }
-            let change = stage.started().filter(|_| stage.in_transition());
-            let Some(at) = still.due(started, began, heard, change) else {
+            let Some(at) = still.due(started, began, heard) else {
                 std::thread::sleep(FRAME);
                 continue;
             };
             let (dock_amount, behind) =
                 still.pose(at, &view, &playing, &mut dock, &mut settings, &mut plane);
-            if let Some(ms) = still.flight_ms {
-                stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
-            }
             let moment = Moment {
                 now: at,
                 view: &view,
                 playing: &playing,
-                stage: &stage,
                 reaction: &react::Reaction::REST,
                 opening: still
                     .flight_ms
@@ -576,6 +560,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     settings: (&settings, 0.0),
                     ..moment
                 },
+                &plane,
             )?;
             art.settle(
                 &renderer,
@@ -585,6 +570,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     hint: None,
                     ..moment
                 },
+                &plane,
             )?;
             art.draw(&renderer, &fonts, &moment, &mut plane)?;
             return pixels::save_png(&renderer.read_frame(), &still.path);
@@ -600,14 +586,9 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         // The hand-over from the intro: wait for the first screen, then run it from a beat point.
         if let Hand::Waiting(landed) = hand {
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
-            // The empty "waiting" screen is not worth turning the room on for: the first status
+            // The empty "waiting" screen is not worth flying to: the first status
             // comes within this time or the screen shows what it has.
-            let shown = if plane::stage::shows(&view) {
-                plane.ready(&view)
-            } else {
-                stage.has_scene() && !stage.stale(&view)
-            };
-            let ready = shown && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
+            let ready = plane.ready(&view) && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
             if ready {
                 // With beats going the dot is on one every moment: start at once; otherwise on
                 // the next beat point of the fixed conducting.
@@ -623,13 +604,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
             if since >= at {
                 let begins = landed + Duration::from_secs_f32(at / 1000.0);
-                stage.start_hand_over(begins);
                 hand = Hand::Running(begins, at);
             }
         }
         if let Hand::Running(begins, _) = hand {
             let ms = started.saturating_duration_since(begins).as_secs_f32() * 1000.0;
-            if ms >= handover::DONE_MS {
+            if ms >= intro::FLIGHT_MS {
                 hand = Hand::Done;
             }
         }
@@ -641,7 +621,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             now: started,
             view: &view,
             playing: &playing,
-            stage: &stage,
             reaction: &reaction,
             opening: match hand {
                 Hand::Waiting(landed) | Hand::Armed(landed, _) => Opening::Waiting {

@@ -10,8 +10,7 @@ use crate::dock::{Dock, Playing};
 use crate::draw::Renderer;
 use crate::frame_draw::{Art, Moment, Opening};
 use crate::pixels;
-use crate::plane::stage::{make, shows, Stage as Plane};
-use crate::scene::{Scene, Stage};
+use crate::plane::stage::{make, Stage as Plane};
 use crate::session::{Player, Span};
 use crate::settings::Settings;
 use crate::still::Still;
@@ -31,7 +30,6 @@ pub fn shoot(
     // host's clock does not matter.
     let mut player = Player::open(dir, Instant::now())?;
     span.within(player.seconds())?;
-    let mut stage = Stage::default();
     // The drift counts from the recording's start, so a still is the same each time.
     let mut plane = Plane::new(player.at(0.0));
     // No input in a session: the dock and Settings stay closed (they are not drawn at 0).
@@ -39,16 +37,11 @@ pub fn shoot(
     for (ms, frame) in span.steps() {
         let now = player.at(ms);
         let view = player.view(now)?;
-        if shows(&view) {
-            // No worker: the pictures are made here, the clock waits for them.
-            if let Some(content) = plane.wants(&view) {
-                plane.take(renderer, make(fonts, content)?);
-            }
-        } else {
-            stage.update(&view, || Scene::build(renderer, fonts, &view), now)?;
+        // No worker: the pictures are made here, the clock waits for them.
+        if let Some(content) = plane.wants(&view) {
+            plane.take(renderer, make(fonts, content)?);
         }
-        stage.advance(now);
-        let reaction = player.react(now, view.playing, stage.in_transition());
+        let reaction = player.react(now, view.playing, false);
         plane.step(now, &view, player.facts());
         let Some(n) = frame else {
             continue;
@@ -63,7 +56,6 @@ pub fn shoot(
             now,
             view: &view,
             playing: &playing,
-            stage: &stage,
             reaction: &reaction,
             opening: Opening::Done,
             beats_heard: false,

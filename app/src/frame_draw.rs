@@ -9,15 +9,15 @@ use crate::dock::{Dock, Playing};
 use crate::dock_draw::{DockArt, Show};
 use crate::draw::{self, Renderer};
 use crate::figure_draw::{self, FigureArt};
-use crate::plane::stage::Stage as Plane;
+use crate::handover_draw::WaitingLight;
+use crate::plane::stage::{FigureTarget, Stage as Plane};
 use crate::restart_draw::HintArt;
-use crate::scene::{self, Stage};
 use crate::screen;
 use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
 use crate::volume_draw::VolumeArt;
-use crate::{anim, figure, handover, intro, plane, react, restart};
+use crate::{figure, handover, intro, react, restart};
 
 /// What is built when it is first shown. Owns the intro's figure too.
 pub struct Art {
@@ -27,6 +27,7 @@ pub struct Art {
     layer: (Option<SettingsArt>, Option<AboutArt>),
     hint: Option<HintArt>,
     volume: Option<VolumeArt>,
+    light: WaitingLight,
 }
 
 /// Where the start stands in this frame.
@@ -51,7 +52,6 @@ pub struct Moment<'a> {
     pub now: Instant,
     pub view: &'a screen::View,
     pub playing: &'a Playing,
-    pub stage: &'a Stage,
     pub reaction: &'a react::Reaction,
     pub opening: Opening,
     pub beats_heard: bool,
@@ -73,12 +73,13 @@ impl Art {
             layer: (None, None),
             hint: None,
             volume: None,
+            light: WaitingLight::default(),
         }
     }
 
     /// The frame: the scene (or the waiting figure), the flight, the dock, Settings with About, the
-    /// restart hint, the volume chip and the layer's dimmer, in that order. A
-    /// screen with a track is `plane`'s stage; the empty screens are the old scene's.
+    /// restart hint, the volume chip and the layer's dimmer, in that order. The scene is
+    /// `plane`'s stage.
     pub fn draw(
         &mut self,
         renderer: &Renderer,
@@ -89,7 +90,6 @@ impl Art {
         let Moment {
             now,
             view,
-            stage,
             reaction,
             opening,
             beats_heard,
@@ -99,33 +99,30 @@ impl Art {
         let (settings, behind) = moment.settings;
         if let Opening::Waiting { since } = opening {
             // No screen yet: the splash colour with the figure, conducting.
-            draw_waiting(renderer, &self.figure, stage, since, beats_heard, reaction);
+            draw_waiting(
+                renderer,
+                (&self.figure, &self.light),
+                since,
+                beats_heard,
+                reaction,
+            );
         } else {
-            let track = plane::stage::shows(view);
             let flying = matches!(opening, Opening::Flight { ms, .. } if ms < intro::FLIGHT_MS);
-            if track {
-                plane.draw(renderer, fonts, view, !flying)?;
-            } else {
-                draw_scene(stage, renderer, behind, now);
-            }
+            let hints = moment.dock.1 <= 0.0 && behind <= 0.0;
+            plane.draw(renderer, fonts, view, !flying, hints)?;
             if let Opening::Flight { ms, at } = opening {
-                let target = if track {
-                    Some(plane.flight_target(view))
-                } else {
-                    stage.flight_target()
-                };
+                let target = plane.flight_target(view);
                 draw_flight(
                     renderer,
                     &self.figure,
-                    ms,
-                    at,
+                    (ms, at),
                     target,
                     beats_heard,
                     reaction,
                 );
             }
         }
-        self.settle(renderer, fonts, moment)?;
+        self.settle(renderer, fonts, moment, plane)?;
         if let Some((shown, amount)) = volume {
             let art = self
                 .volume
@@ -142,6 +139,7 @@ impl Art {
         renderer: &Renderer,
         fonts: &Fonts,
         moment: &Moment,
+        plane: &Plane,
     ) -> Result<(), String> {
         let (dock, dock_amount) = moment.dock;
         let (settings, behind) = moment.settings;
@@ -165,8 +163,8 @@ impl Art {
             moment.now,
         )?;
         if let Some((shown, amount)) = moment.hint {
-            let art = self.hint.get_or_insert_with(|| HintArt::build(renderer));
-            art.draw(renderer, fonts, shown, amount, moment.now)?;
+            let art = self.hint.get_or_insert_with(HintArt::build);
+            art.draw(renderer, fonts, (shown, plane.layout()), amount, moment.now)?;
         }
         Ok(())
     }
@@ -176,15 +174,14 @@ impl Art {
 /// its dot conducting on (`since` ms after the landing), the dot's light breathing on each beat.
 fn draw_waiting(
     renderer: &Renderer,
-    figure: &figure_draw::FigureArt,
-    stage: &Stage,
+    (figure, light): (&figure_draw::FigureArt, &WaitingLight),
     since: f32,
     heard: bool,
     react: &react::Reaction,
 ) {
     let dot = handover::dot(since, heard, react);
     renderer.clear(SPLASH);
-    stage.waiting_light(renderer, dot.breath, 160.0);
+    light.draw(renderer, dot.breath, 160.0);
     let (left, top, side) = intro::BOX;
     let colour = |[r, g, b]: [u8; 3]| [r, g, b, 255].map(|c| f32::from(c) / 255.0);
     figure.draw(
@@ -202,15 +199,13 @@ fn draw_waiting(
     );
 }
 
-/// The figure `ms` after the hand-over began (`at` ms after the landing, on a beat point), on its way into the
-/// figure of the first screen: the target's box and the colours it settles into. A screen without
-/// a figure (paused, offline) lets it fade out where it is.
+/// The figure `ms` after the hand-over began (`at` ms after the landing, on a beat point), on its
+/// way into the figure of the first screen: the target's box and the colours it settles into.
 fn draw_flight(
     renderer: &Renderer,
     figure: &figure_draw::FigureArt,
-    ms: f32,
-    at: f32,
-    target: Option<scene::FigureTarget>,
+    (ms, at): (f32, f32),
+    (target, text, acc, end): FigureTarget,
     heard: bool,
     react: &react::Reaction,
 ) {
@@ -218,22 +213,11 @@ fn draw_flight(
         return;
     }
     let progress = intro::flight(ms);
-    let (rect, colours) = match target {
-        Some((target, text, acc, end)) => {
-            let (left, top, side) = intro::flight_box(progress, target);
-            (
-                (left, top, side),
-                intro::flight_colours(progress, text, acc, end),
-            )
-        }
-        None => {
-            let (mut stroke, mut dot) = intro::flight_colours(0.0, [0; 3], [0; 3], 1.0);
-            let fade = 1.0 - anim::Curve::Out.at((ms / 400.0).clamp(0.0, 1.0));
-            stroke[3] *= fade;
-            dot[3] *= fade;
-            (intro::BOX, (stroke, dot))
-        }
-    };
+    let (left, top, side) = intro::flight_box(progress, target);
+    let (rect, colours) = (
+        (left, top, side),
+        intro::flight_colours(progress, text, acc, end),
+    );
     // With beats the dot is the status figure's own, so nothing jumps where the flight ends.
     let dot = figure::Dot::follow(heard, react, || figure::Dot {
         phase: handover::arrival_phase(handover::conduct_phase(at), progress),
@@ -256,8 +240,8 @@ fn draw_flight(
     );
 }
 
-/// The start intro: the room's colour with the figure, its dot at `phase`, popped by `pop` and
-/// followed by `trail` (no room pass and no dither, so the first frame equals the OS splash).
+/// The start intro: the splash colour with the figure, its dot at `phase`, popped by `pop` and
+/// followed by `trail`; the first frame equals the OS splash.
 pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f32, f32, &[f32])) {
     renderer.clear(SPLASH);
     let (left, top, side) = intro::BOX;
@@ -276,18 +260,6 @@ pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f3
         (colour(CREAM), colour(NEON)),
         trail,
     );
-}
-
-/// An empty screen; `behind` is how far the Settings panel sits in front of it.
-fn draw_scene(stage: &Stage, renderer: &draw::Renderer, behind: f32, now: Instant) {
-    // Behind the Settings panel the cover and text group sits back: 0.94 and 0.22.
-    let block = (behind > 0.0).then_some(draw::Block {
-        scale: 1.0 - 0.06 * behind,
-        dx: 0.0,
-        dy: 0.0,
-        alpha: 1.0 - 0.78 * behind,
-    });
-    stage.draw(renderer, now, block);
 }
 
 /// The layer's full-screen dimmer, above the panel.

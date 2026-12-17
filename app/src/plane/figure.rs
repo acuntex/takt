@@ -103,7 +103,6 @@ pub enum Pose {
     /// The logo's pose in the track's colours.
     Rest,
     /// The logo in the brand's colours.
-    #[cfg_attr(not(test), allow(dead_code))] // the empty screens' pose, from their task on
     Logo,
 }
 
@@ -251,6 +250,14 @@ impl Figure {
             energy: 0.0,
             breath: 0.0,
             last: None,
+        }
+    }
+
+    /// The logo, at rest: the screens without a track.
+    pub fn logo() -> Self {
+        Self {
+            pose: Pose::Logo,
+            ..Self::new()
         }
     }
 
@@ -696,6 +703,14 @@ mod tests {
             assert_eq!(on_top(&batch, end), Some(solid(NEON)));
             assert_eq!(on_top(&batch, (end.0, end.1 - sign * 2.2 * lift)), None);
         }
+    }
+
+    #[test]
+    fn a_figure_made_as_the_logo_is_the_settled_logo() {
+        assert_eq!(
+            drawn(&Figure::logo()).vertices(),
+            drawn(&settled(Pose::Logo)).vertices()
+        );
     }
 
     #[test]

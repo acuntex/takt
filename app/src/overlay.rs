@@ -10,6 +10,7 @@ use crate::control::{self, Transport};
 use crate::dock::{Do, Dock, Playing};
 use crate::event::Key;
 use crate::luna::Spawn;
+use crate::plane::layout::Layout;
 use crate::restart::{self, Hint};
 use crate::settings::{self, Act, Settings};
 use crate::{about_draw, dock_draw, restart_draw, settings_draw};
@@ -96,6 +97,7 @@ pub fn pointer(
     kind: Pointer,
     x: f32,
     y: f32,
+    layout: Layout,
     hint: &mut Hint,
     settings: &mut Settings,
     dock: &mut Dock,
@@ -106,7 +108,7 @@ pub fn pointer(
     let mut effects = Vec::new();
     match top(hint.visible(), settings.is_open()) {
         Layer::Hint => {
-            let target = restart_draw::hit(x, y);
+            let target = restart_draw::hit(x, y, layout);
             match kind {
                 Pointer::Move => hint.pointer_moved(target),
                 Pointer::Press => hint.pointer_pressed(target),
@@ -178,6 +180,8 @@ fn dock_did(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const REST: Layout = Layout { dx: 0.0, dy: 0.0 };
     use crate::dock::Focus;
     use crate::luna::Call;
     use crate::settings::Row;
@@ -252,6 +256,7 @@ mod tests {
                 kind,
                 x,
                 y,
+                REST,
                 &mut self.hint,
                 &mut self.settings,
                 &mut self.dock,
@@ -464,7 +469,7 @@ mod tests {
         assert_eq!(w.pointer(Pointer::Move, pill(), &NO_TRACK), []);
         assert_eq!(w.click(pill(), &NO_TRACK), []);
         assert!(!w.settings.is_open() && !w.dock.visible());
-        let not_now = spot(|x, y| restart_draw::hit(x, y) == Some(restart::Button::NotNow));
+        let not_now = spot(|x, y| restart_draw::hit(x, y, REST) == Some(restart::Button::NotNow));
         assert_eq!(w.click(not_now, &NO_TRACK), []);
         assert!(!w.hint.visible(), "Not now closed it");
 
@@ -528,7 +533,7 @@ mod tests {
         assert!(w.settings.is_open());
         let mut w = World::new();
         w.show_hint();
-        let not_now = spot(|x, y| restart_draw::hit(x, y) == Some(restart::Button::NotNow));
+        let not_now = spot(|x, y| restart_draw::hit(x, y, REST) == Some(restart::Button::NotNow));
         assert_eq!(w.pointer(Pointer::Release, not_now, &TRACK), []);
         assert!(w.hint.visible());
     }

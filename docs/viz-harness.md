@@ -317,29 +317,12 @@ The script prints both hashes. `TAKT_APP_BIN` names another binary.
 ## What a layer costs in frames
 
 The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers to leave out at
-the next start of the app: `room`, `brand`, `cover`, `title`, `floor`, `texts`, `figure`, `sky`,
-`ridge`, `mist`. The playing screen (the new stage) draws `sky` (with its waves), `ridge`, `cover`,
-`title`, `floor` (with the kick's runners, the markers and the line of a known one), `texts`,
-`figure` and `mist`; `room` and `brand` belong to the empty screens. Without it every layer is
-drawn. `scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI;
-the environment is that of `scenario.js`) and prints the last frame lines of each; without arguments
-it takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up
-to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
+the next start of the app: `cover`, `title`, `floor`, `texts`, `figure`, `sky`, `ridge`, `mist`. The
+screen draws `sky` (with its waves), `ridge`, `cover`, `title`, `floor` (with the kick's runners,
+the markers and the line of a known one), `texts`, `figure` and `mist`; the empty screens obey
+`sky`, `floor`, `title`, `texts` and `figure`. Without it every layer is drawn.
+`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
+environment is that of `scenario.js`) and prints the last frame lines of each; without arguments it
+takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up to
+the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
 frame cost is in the GPU or the compositor and not in the app's CPU.
-
-## The empty screens' room
-
-The empty screens draw Takt's own room through a pass of its own: worked out at half the frame's
-size (960x540) into a texture and stretched by one quad, and only when its picture or its dim
-changes. Its noise is laid in that field, before the field rounds to 8 bits, so that the gradient
-does not step in whole levels. `TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV) picks how:
-
-| Mode    | Noise (triangular)   | Field                                     |
-| ------- | -------------------- | ----------------------------------------- |
-| `block` | 1.5 levels per texel | half the frame, so a texel is a 2x2 block |
-| `pixel` | 1 level per pixel    | the whole frame, whatever `TAKT_ROOM_RES` |
-| `off`   | none                 | half the frame                            |
-
-`pixel` is for comparison only: its field has four times the texels of the default.
-`TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res`) makes the field a quarter of the frame. The
-pass and both switches go when the empty screens get the new look.

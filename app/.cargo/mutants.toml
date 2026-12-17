@@ -10,9 +10,9 @@ exclude_globs = [
   "src/text.rs",          # FreeType through SDL_ttf
   "src/art.rs",           # generated textures
   "src/shapes.rs",        # generated icon and shape textures
-  "src/scene.rs",         # draws the empty screens through the renderer
   "src/draw.rs",          # the GL renderer
   "src/*_draw.rs",        # the dock, Settings and volume chip drawings
+  "src/plane/empty_draw.rs", # the empty screens' drawing
 ]
 
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
@@ -24,9 +24,6 @@ exclude_re = [
   # `diff < EPSILON` against `<=`: they differ only for a difference of exactly one machine epsilon,
   # which no target the app sets can produce.
   '^src/anim\.rs:87:33: replace < with <= in Tween::set',
-  # `phase < 0.4` against `<=`: at exactly 0.4 both branches give 1.0, so the curve is continuous
-  # there and no input tells them apart.
-  '^src/motion\.rs:\d+:23: replace < with <= in dot_pulse',
   # `Label::set` and `set_face` rasterise through SDL_ttf and upload to GL, which needs a window and a
   # context; what decides whether they run at all (`Label::stale`) is tested on its own.
   '^src/label\.rs:\d+:\d+: .*Label::set',
@@ -131,7 +128,7 @@ exclude_re = [
   # it draws is decided by tested functions (`pick_cover`, `Stage::wants` and `accepts`,
   # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_cover|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.

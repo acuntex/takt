@@ -115,8 +115,6 @@ pub struct View {
     /// The new screen's colours, held like `palette`.
     pub scene: crate::plane::colours::Scene,
     pub cover: Cover,
-    /// Changes whenever the scene has to be rebuilt; progress is not part of it.
-    pub revision: u64,
     /// Bumped when title, artist or album change: a new track.
     pub track: u64,
     /// Bumped when the shown cover changes.
@@ -139,19 +137,6 @@ pub struct View {
     pub muted: bool,
     /// How many statuses have arrived; the volume chip tells a fresh report from a held one.
     pub status_seq: u64,
-}
-
-#[derive(PartialEq)]
-struct Key {
-    mode: u8,
-    kind: Option<Empty>,
-    server: String,
-    player: String,
-    title: String,
-    artist: String,
-    album: String,
-    palette: Palette,
-    cover: u64,
 }
 
 /// How long the old palette stays while the server sends an all-empty colour object: it does so for
@@ -202,8 +187,6 @@ pub struct Screen {
     /// awaited.
     held: Option<Arc<Rgba>>,
     track: u64,
-    key: Option<Key>,
-    revision: u64,
     /// The daemon reported `connecting` or `error` while a track was held.
     fault: bool,
     /// Since when the link has been lost: the daemon is unreachable or reports a fault.
@@ -244,8 +227,6 @@ impl Screen {
             cover_id: 0,
             track: 0,
             held: None,
-            key: None,
-            revision: 0,
             fault: false,
             lost_since: None,
             restart: false,
@@ -313,7 +294,6 @@ impl Screen {
             (false, Some(_)) => self.lost_since = None,
             _ => {}
         }
-        self.refresh(now);
     }
 
     /// What the music makes of the screen at `now`. `moving` is true while the layout moves the
@@ -345,19 +325,6 @@ impl Screen {
     fn clear_music(&mut self, now: Instant) {
         self.react.clear(now);
         self.music.clear();
-    }
-
-    /// Time passing: the flicker guard of a lost link runs out without any event.
-    pub fn tick(&mut self, now: Instant) {
-        self.refresh(now);
-    }
-
-    fn refresh(&mut self, now: Instant) {
-        let key = self.key(now);
-        if self.key.as_ref() != Some(&key) {
-            self.key = Some(key);
-            self.revision += 1;
-        }
     }
 
     fn take_status(&mut self, status: Status, now: Instant) {
@@ -607,32 +574,6 @@ impl Screen {
         crate::plane::colours::derive(held)
     }
 
-    fn key(&self, now: Instant) -> Key {
-        let (title, artist, album) = self.texts();
-        let (mode, kind) = match self.mode(now) {
-            Mode::Playing => (0, None),
-            Mode::Paused => (1, None),
-            Mode::Offline => (3, None),
-            Mode::Brand(kind) => (2, Some(kind)),
-        };
-        // Only the empty screens show who and where; a rename while playing is no rebuild.
-        let (server, player) = match kind {
-            Some(_) => self.identity(),
-            None => Default::default(),
-        };
-        Key {
-            mode,
-            kind,
-            server,
-            player,
-            title,
-            artist,
-            album,
-            palette: self.palette_at(now),
-            cover: self.shown_cover_id(now),
-        }
-    }
-
     /// The position in milliseconds now: the last status plus the time since, while playing.
     fn position(&self, now: Instant) -> Option<u64> {
         // The position stops where the link was lost.
@@ -687,7 +628,6 @@ impl Screen {
                 (None, Some(held)) if self.hold_on(now) => Cover::Image(Arc::clone(held)),
                 _ => Cover::Sleeve,
             },
-            revision: self.revision,
             track: self.track,
             cover_id: self.shown_cover_id(now),
             position_ms: self.position(now).filter(|_| self.duration().is_some()),
@@ -1093,12 +1033,12 @@ mod tests {
         let later = now + Duration::from_secs(10);
         screen.apply(Event::Status(Box::new(status("Two", 7))), later);
         assert!(is_sleeve(&screen, later));
-        let before = screen.view(later).revision;
+        let before = screen.view(later).cover_id;
         screen.apply(Event::Status(Box::new(status("Two", 9))), later);
         artwork(&mut screen, 9, Some(png(200)), later);
         let view = screen.view(later);
         assert!(matches!(view.cover, Cover::Image(_)));
-        assert!(view.revision > before);
+        assert_ne!(view.cover_id, before);
         assert_eq!(view.title, "Two");
     }
 
@@ -1117,10 +1057,10 @@ mod tests {
         let (mut screen, now) = (Screen::new(), Instant::now());
         feed(&mut screen, status("One", 7), now);
         artwork(&mut screen, 7, Some(png(10)), now);
-        let before = screen.view(now).revision;
+        let before = screen.view(now).cover_id;
         screen.apply(Event::Status(Box::new(status("One", 8))), now);
         artwork(&mut screen, 8, Some(png(10)), now);
-        assert_eq!(screen.view(now).revision, before);
+        assert_eq!(screen.view(now).cover_id, before);
         assert!(!is_sleeve(&screen, now));
     }
 
@@ -1275,15 +1215,6 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_restart_flag_rebuilds_the_scene() {
-        let (mut screen, now) = (Screen::new(), Instant::now());
-        let before = screen.view(now).revision;
-        screen.set_restart(true);
-        screen.tick(now);
-        assert!(screen.view(now).revision > before);
-    }
-
-    #[test]
     fn the_daemon_has_answered_once_it_was_online_or_sent_a_status() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         assert!(!screen.answered(), "nothing yet");
@@ -1369,17 +1300,13 @@ mod tests {
     }
 
     #[test]
-    fn the_revision_changes_when_the_grace_runs_out_and_the_cover_stays() {
+    fn the_cover_stays_when_the_grace_runs_out() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         feed(&mut screen, status("One", 3), now);
         artwork(&mut screen, 3, Some(png(10)), now);
         screen.apply(Event::Offline, now);
-        let before = screen.view(now).revision;
-        screen.tick(now + Duration::from_secs(1));
-        assert_eq!(screen.view(now).revision, before);
-        screen.tick(now + Duration::from_secs(3));
-        assert_ne!(screen.view(now).revision, before);
-        assert!(!is_sleeve(&screen, now), "the cover stays while offline");
+        let later = now + Duration::from_secs(3);
+        assert!(!is_sleeve(&screen, later), "the cover stays while offline");
     }
 
     #[test]
@@ -1453,22 +1380,20 @@ mod tests {
     }
 
     #[test]
-    fn the_view_carries_the_reported_output_delay_without_changing_the_revision() {
+    fn the_view_carries_the_reported_output_delay() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         assert_eq!(screen.view(now).output_delay_ms, 0);
         let mut s = status("One", 1);
         s.output_delay_ms = 120;
         feed(&mut screen, s.clone(), now);
-        let view = screen.view(now);
-        assert_eq!(view.output_delay_ms, 120);
+        assert_eq!(screen.view(now).output_delay_ms, 120);
         s.output_delay_ms = 130;
         feed(&mut screen, s, now);
         assert_eq!(screen.view(now).output_delay_ms, 130);
-        assert_eq!(screen.view(now).revision, view.revision);
     }
 
     #[test]
-    fn the_identity_comes_from_the_status_and_changes_the_revision() {
+    fn the_identity_comes_from_the_status() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         let mut s = status("", 0);
         s.state = State::Connecting;
@@ -1478,29 +1403,20 @@ mod tests {
         let view = screen.view(now);
         assert_eq!(view.server, "192.0.2.10:8927");
         assert_eq!(view.player, "Living Room");
-        let revision = view.revision;
-        feed(&mut screen, s.clone(), now);
-        assert_eq!(
-            screen.view(now).revision,
-            revision,
-            "the same identity is no change"
-        );
         s.server = "192.0.2.11:8927".to_owned();
         feed(&mut screen, s, now);
-        assert_ne!(screen.view(now).revision, revision);
+        assert_eq!(screen.view(now).server, "192.0.2.11:8927");
     }
 
     #[test]
-    fn the_last_identity_stays_while_the_daemon_is_gone_and_a_rename_while_playing_is_no_rebuild() {
+    fn the_last_identity_stays_while_the_daemon_is_gone() {
         let (mut screen, now) = (Screen::new(), Instant::now());
         let mut s = status("One", 0);
         s.server = "192.0.2.10:8927".to_owned();
         s.player_name = "Living Room".to_owned();
         feed(&mut screen, s.clone(), now);
-        let revision = screen.view(now).revision;
         s.player_name = "Kitchen".to_owned();
         feed(&mut screen, s, now);
-        assert_eq!(screen.view(now).revision, revision, "playing: no rebuild");
         screen.apply(Event::Offline, now);
         let view = screen.view(now + Duration::from_secs(4));
         assert!(matches!(view.mode, Mode::Offline));
