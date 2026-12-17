@@ -67,7 +67,6 @@ mod volume;
 mod volume_draw;
 mod wrap;
 
-use std::collections::HashSet;
 use std::ffi::{c_void, CStr};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -342,18 +341,17 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
     let fixed = scene::Fixed::new();
-    // Its own fonts: the thread that makes the playing scene's pictures needs them too.
+    // Its own fonts: the thread that makes the pictures of a track needs them too.
     let prep = prep::Worker::spawn(
         move || Fonts::open(sdl, ttf),
-        |fonts: &Result<Fonts, String>, (revision, spec, known): (u64, plan::Spec, HashSet<_>)| {
-            let made = fonts
+        |fonts: &Result<Fonts, String>, content: plane::stage::Content| {
+            fonts
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(|fonts| plan::make(fonts, &spec, &known));
-            (revision, made)
+                .and_then(|fonts| plane::stage::make(fonts, content))
         },
     );
-    let mut preparing: Option<u64> = None;
+    let mut plane = plane::stage::Stage::new(Instant::now());
     let mut line = progress::Line::default();
     // The window is hidden or minimised: events are still read, nothing is drawn.
     let mut hidden = false;
@@ -533,49 +531,41 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         if act_on(act, &mut control, &mut dock, started) {
             return Ok(());
         }
-        match plan::Spec::of(&view) {
-            // A playing track's pictures take a few hundred milliseconds on the TV: a worker makes
-            // them while the loop keeps drawing the scene that is shown.
-            Some(spec) if stage.stale(&view) => {
-                // The lines the shown scene has are not rasterised again; the plan's scene takes
-                // their textures. Only a plan for the newest revision is taken, and the shown scene
-                // changes only by taking one or by a revision without a plan, so the lines a plan
-                // left out are still there when it comes.
-                let lines = stage.lines();
-                if preparing != Some(view.revision) {
-                    let known = lines.keys().cloned().collect();
-                    prep.submit((view.revision, spec.clone(), known));
-                    preparing = Some(view.revision);
-                }
-                // The first scene waits for the pictures made ahead instead of freezing the intro.
-                while let Some((revision, plan)) = fixed.ready().then(|| prep.poll()).flatten() {
-                    if revision == view.revision {
-                        let uploading = Instant::now();
-                        stage.update(
-                            &view,
-                            || Scene::from_plan(&renderer, &fixed, &spec, plan?, &lines),
-                            started,
-                        )?;
-                        preparing = None;
-                        // Uploads are the one part of a track change the loop still does itself.
-                        let took = uploading.elapsed();
-                        if took >= SLOW {
-                            log_line(&format!("scene upload took {} ms", took.as_millis()));
-                        }
-                    }
+        if plane::stage::shows(&view) {
+            // A track's pictures take a few hundred milliseconds on the TV: a worker makes them
+            // while the loop keeps drawing; the newest is shown as soon as it is there.
+            if let Some(content) = plane.wants(&view) {
+                prep.submit(content);
+            }
+            while let Some(made) = prep.poll() {
+                let uploading = Instant::now();
+                plane.take(&renderer, made?);
+                // Uploads are the one part of a track change the loop still does itself.
+                let took = uploading.elapsed();
+                if took >= SLOW {
+                    log_line(&format!("scene upload took {} ms", took.as_millis()));
                 }
             }
-            _ => stage.update(
+            // An empty screen after this one starts afresh.
+            stage.forget();
+        } else {
+            stage.update(
                 &view,
                 || Scene::build(&renderer, &fonts, &fixed, &view),
                 started,
-            )?,
+            )?;
         }
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
+        plane.step(started, &view, screen.facts());
         idle.dance_to(started, &reaction);
 
         if let Some(still) = &still {
+            // A still of a track waits for its pictures.
+            if plane::stage::shows(&view) && !plane.ready(&view) {
+                std::thread::sleep(FRAME);
+                continue;
+            }
             let change = stage.started().filter(|_| stage.in_transition());
             let Some(at) = still.due(started, began, heard, change) else {
                 std::thread::sleep(FRAME);
@@ -625,7 +615,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                     ..moment
                 },
             )?;
-            art.draw(&renderer, &fonts, &moment)?;
+            art.draw(&renderer, &fonts, &moment, &mut plane)?;
             return pixels::save_png(&renderer.read_frame(), &still.path);
         }
         // The dock comes in softly and leaves shorter and accelerating; a key during the exit
@@ -641,9 +631,12 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             let since = started.saturating_duration_since(landed).as_secs_f32() * 1000.0;
             // The empty "waiting" screen is not worth turning the room on for: the first status
             // comes within this time or the screen shows what it has.
-            let ready = stage.has_scene()
-                && !stage.stale(&view)
-                && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
+            let shown = if plane::stage::shows(&view) {
+                plane.ready(&view)
+            } else {
+                stage.has_scene() && !stage.stale(&view)
+            };
+            let ready = shown && (!view.mode.waiting() || since >= WAIT_FOR_STATUS_MS);
             if ready {
                 // With beats going the dot is on one every moment: start at once; otherwise on
                 // the next beat point of the fixed conducting.
@@ -701,7 +694,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 .filter(|_| volume.amount(started) > 0.0)
                 .map(|shown| (shown, volume.amount(started))),
         };
-        art.draw(&renderer, &fonts, &moment)?;
+        art.draw(&renderer, &fonts, &moment, &mut plane)?;
         let drawn = started.elapsed();
         // SAFETY: the window and its context are alive.
         unsafe { (sdl.SDL_GL_SwapWindow)(window) };

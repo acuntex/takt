@@ -28,6 +28,11 @@ impl Label {
         }
     }
 
+    /// The size the text is set in.
+    pub fn size(&self) -> i32 {
+        self.size
+    }
+
     /// The colour to draw the texture in.
     pub fn color(&self) -> [u8; 3] {
         self.color

@@ -112,6 +112,8 @@ pub struct View {
     /// How visible the progress fill is: a change of track fades it out and in.
     pub fill: f32,
     pub palette: Palette,
+    /// The new screen's colours, held like `palette`.
+    pub scene: crate::plane::colours::Scene,
     pub cover: Cover,
     /// Changes whenever the scene has to be rebuilt; progress is not part of it.
     pub revision: u64,
@@ -177,6 +179,8 @@ pub struct Screen {
     /// When `status` arrived, for the position between two statuses.
     at: Instant,
     palette: Palette,
+    /// The last real colours as Music Assistant sent them, for the new screen; `None` for none.
+    colours: Option<Colors>,
     /// When the colour object last became all-empty; `None` while real colors (or none) show.
     empty_since: Option<Instant>,
     /// The highest artwork revision seen so far, from a status or from bytes.
@@ -228,6 +232,7 @@ impl Screen {
             status: None,
             at: now,
             palette: Palette::resolve(None),
+            colours: None,
             empty_since: None,
             latest: 0,
             boundary: 0,
@@ -342,11 +347,6 @@ impl Screen {
         self.music.clear();
     }
 
-    /// The colours of the last status as Music Assistant sent them.
-    pub fn colours(&self) -> Option<&Colors> {
-        self.status.as_ref()?.color.as_ref()
-    }
-
     /// Time passing: the flicker guard of a lost link runs out without any event.
     pub fn tick(&mut self, now: Instant) {
         self.refresh(now);
@@ -445,6 +445,7 @@ impl Screen {
         } else {
             self.empty_since = None;
             self.palette = Palette::resolve(status.color.as_ref());
+            self.colours.clone_from(&status.color);
         }
         // The daemon resends the same snapshot every second, with the position of its last
         // metadata update: only a changed base (position, duration, speed, state, revision or
@@ -597,6 +598,15 @@ impl Screen {
         }
     }
 
+    /// The new screen's colours by the same hold as [`Self::palette_at`].
+    fn scene_at(&self, now: Instant) -> crate::plane::colours::Scene {
+        let held = match self.empty_since {
+            Some(since) if now.saturating_duration_since(since) >= COLOUR_HOLD => None,
+            _ => self.colours.as_ref(),
+        };
+        crate::plane::colours::derive(held)
+    }
+
     fn key(&self, now: Instant) -> Key {
         let (title, artist, album) = self.texts();
         let (mode, kind) = match self.mode(now) {
@@ -671,6 +681,7 @@ impl Screen {
             progress: self.progress(now),
             fill: 1.0,
             palette: self.palette_at(now),
+            scene: self.scene_at(now),
             cover: match (&self.image, &self.held) {
                 (Some(image), _) => Cover::Image(Arc::clone(image)),
                 (None, Some(held)) if self.hold_on(now) => Cover::Image(Arc::clone(held)),
@@ -1555,6 +1566,40 @@ mod tests {
         let two = screen.view(later + Duration::from_millis(1000)).palette;
         assert_ne!(two, one);
         assert_ne!(two, brand);
+    }
+
+    #[test]
+    fn the_scene_colours_hold_over_an_empty_colour_object() {
+        use crate::plane::colours::derive;
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        let one = colours("One", [10, 40, 20]);
+        feed(&mut screen, one.clone(), now);
+        let held = derive(one.color.as_ref());
+        assert_eq!(screen.view(now).scene, held);
+        let mut gap = status("One", 0);
+        gap.color = Some(Colors::default());
+        feed(&mut screen, gap, now);
+        let end = now + COLOUR_HOLD;
+        assert_eq!(
+            screen.view(end - Duration::from_millis(1)).scene,
+            held,
+            "no brand flash between two songs"
+        );
+        assert_eq!(screen.view(end).scene, derive(None));
+    }
+
+    #[test]
+    fn a_new_palette_changes_the_scene_at_once() {
+        let (mut screen, now) = (Screen::new(), Instant::now());
+        feed(&mut screen, colours("One", [10, 40, 20]), now);
+        let one = screen.view(now).scene;
+        let two = colours("Two", [60, 20, 40]);
+        feed(&mut screen, two.clone(), now);
+        assert_ne!(screen.view(now).scene, one);
+        assert_eq!(
+            screen.view(now).scene,
+            crate::plane::colours::derive(two.color.as_ref())
+        );
     }
 
     #[test]

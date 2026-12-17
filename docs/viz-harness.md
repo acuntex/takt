@@ -266,9 +266,6 @@ rate of 0 or a value that is no number ends the app with a message and a failure
 session the other `TAKT_SHOT_*` switches, `TAKT_DOCK`, `TAKT_POINTER`, `TAKT_SETTINGS` and
 `TAKT_VOLUME` have no effect.
 
-`TAKT_SESSION_FIGURE=1` draws the new screen's figure alone, between sky and floor, instead of the
-screen: what it does at that second of the music, for a still or a series.
-
 An own recording of `scripts/viz/record.js` plays as it is. Its covers are not in it: save each by
 hand beside `events.jsonl` as `cover-<artwork_revision>.png` or `.jpg` (a revision without a file
 shows the sleeve). Nobody presses a key in a recording, so after 30 s (15 s when not playing) the
@@ -282,10 +279,10 @@ repository: real covers and titles never go into it.
 node scripts/picture-test.js app/target/release/takt-app
 ```
 
-It draws eight stills with Mesa's software renderer (four moments of the made-up session, the new
-screen's figure, the shape sheet, the intro and the About card) and fails when the app does not end
-well (a shader that does not compile or link ends it with the log), writes no picture, or a picture
-is nearly one colour or has far too many colours. The CI job `picture` runs it. It compares no
+It draws eight stills with Mesa's software renderer (five moments of the made-up session on the new
+stage, the shape sheet, the intro and the About card) and fails when the app does not end well (a
+shader that does not compile or link ends it with the log), writes no picture, or a picture is
+nearly one colour or has far too many colours. The CI job `picture` runs it. It compares no
 reference pictures, since a software GL draws different pixels on different CPUs, so it says nothing
 about the look. It cannot see what only the TV's GPU does: llvmpipe computes everything in high
 precision.
@@ -320,14 +317,16 @@ The script prints both hashes. `TAKT_APP_BIN` names another binary.
 
 ## What a layer costs in frames
 
-The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers of the playing
-screen to leave out at the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`,
-`ring`, `sheen`, `texts`, `figure`, `caption`, `progress`, `brand`. Without it every layer is drawn.
-`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
-environment is that of `scenario.js`) and prints the last frame lines of each; without arguments it
-takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up to
-the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
-frame cost is in the GPU or the compositor and not in the app's CPU.
+The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers to leave out at
+the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`, `ring`, `sheen`,
+`texts`, `figure`, `caption`, `progress`, `brand`, `floor`, `title`. The playing screen (the new
+stage) draws only `cover`, `title`, `floor`, `texts` and `figure`; the others belong to the empty
+screens. Without it every layer is drawn. `scripts/tv/layer-costs.sh` plays one track per variant
+(`TRACK` is a Music Assistant URI; the environment is that of `scenario.js`) and prints the last
+frame lines of each; without arguments it takes every name from the table in `app/src/layers.rs`.
+`draw` in the frame line is the time up to the swap: when it sits at the panel's period (20 ms at 50
+Hz) the app waits for a buffer, so the frame cost is in the GPU or the compositor and not in the
+app's CPU.
 
 The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
 it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and

@@ -24,9 +24,13 @@ pub enum Layer {
     Caption,
     Progress,
     Brand,
+    /// The new stage's floor and its played part.
+    Floor,
+    /// The new stage's title.
+    Title,
 }
 
-const ALL: [(Layer, &str); 12] = [
+const ALL: [(Layer, &str); 14] = [
     (Layer::Room, "room"),
     (Layer::Lights, "lights"),
     (Layer::Vignette, "vignette"),
@@ -39,6 +43,8 @@ const ALL: [(Layer, &str); 12] = [
     (Layer::Caption, "caption"),
     (Layer::Progress, "progress"),
     (Layer::Brand, "brand"),
+    (Layer::Floor, "floor"),
+    (Layer::Title, "title"),
 ];
 
 /// The layers that are left out.

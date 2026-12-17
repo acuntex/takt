@@ -100,6 +100,7 @@ pub enum Pose {
     /// The logo's pose in the track's colours.
     Rest,
     /// The logo in the brand's colours.
+    #[cfg_attr(not(test), allow(dead_code))] // the empty screens' pose, from their task on
     Logo,
 }
 

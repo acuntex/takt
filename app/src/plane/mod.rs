@@ -1,5 +1,12 @@
 //! The screen "Plane", one file per element.
 
 pub mod colours;
+pub mod cover;
 pub mod figure;
+pub mod floor;
 pub mod hand;
+pub mod knowledge;
+pub mod layout;
+pub mod stage;
+pub mod texts;
+pub mod title;

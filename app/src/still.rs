@@ -27,7 +27,6 @@
 //! - `TAKT_SESSION_TO=<s>`: a series up to that second (without it): `<name>-0000.png` and on,
 //!   beside `TAKT_SHOT`. Without it there is one picture, at `TAKT_SHOT` itself.
 //! - `TAKT_SESSION_FPS=<n>`: the series' frames a second, 30 without it.
-//! - `TAKT_SESSION_FIGURE=1`: the new screen's figure alone on its stage instead of the screen.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -56,7 +55,6 @@ pub struct Still {
     volume: Option<String>,
     /// `TAKT_SESSION`, `_AT`, `_TO` and `_FPS` as given.
     session: [Option<String>; 4],
-    figure: bool,
 }
 
 /// The names `TAKT_SETTINGS` takes for a row, and that row.
@@ -103,7 +101,6 @@ impl Still {
             settings: get("TAKT_SETTINGS"),
             volume: get("TAKT_VOLUME"),
             session: ["", "_AT", "_TO", "_FPS"].map(|part| get(&format!("TAKT_SESSION{part}"))),
-            figure: get("TAKT_SESSION_FIGURE").is_some(),
         })
     }
 
@@ -145,11 +142,6 @@ impl Still {
                 .ok_or_else(|| format!("TAKT_SESSION_FPS={v:?} is no frame rate above 0"))?,
         };
         Ok(Some((PathBuf::from(dir), Span { from, to, fps })))
-    }
-
-    /// Whether a session shows the figure alone.
-    pub fn figure(&self) -> bool {
-        self.figure
     }
 
     /// Where frame `n` of a session is saved: `TAKT_SHOT` for one still, `<name>-0000.png` and on
@@ -380,12 +372,6 @@ mod tests {
             idle,
             amounts,
         }
-    }
-
-    #[test]
-    fn a_session_shows_the_figure_alone_only_when_asked() {
-        assert!(!shot(&[("TAKT_SESSION", "dir")]).figure());
-        assert!(shot(&[("TAKT_SESSION", "dir"), ("TAKT_SESSION_FIGURE", "1")]).figure());
     }
 
     #[test]

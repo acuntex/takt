@@ -124,20 +124,6 @@ impl Fixed {
         }
     }
 
-    /// Whether the rasters made ahead are done, so that building a scene does not wait for them.
-    pub fn ready(&self) -> bool {
-        let mut rasters = self.rasters.borrow_mut();
-        if rasters.is_none() {
-            match self.ahead.try_recv() {
-                Ok(made) => *rasters = Some(made),
-                // The thread is gone: `ahead` falls back to rasterising on demand.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        rasters.is_some()
-    }
-
     /// Takes one piece out of the rasters made ahead, waiting for them if they are not done.
     fn ahead<T>(&self, pick: impl FnOnce(&mut Rasters) -> Option<T>) -> Option<T> {
         let mut rasters = self.rasters.borrow_mut();
@@ -1310,6 +1296,13 @@ impl Default for Stage {
 }
 
 impl Stage {
+    /// Drops every scene: the next one comes as the first, with nothing to change from.
+    pub fn forget(&mut self) {
+        self.shown = None;
+        self.leaving.clear();
+        self.word = None;
+    }
+
     /// Whether a scene is shown yet.
     pub fn has_scene(&self) -> bool {
         self.shown.is_some()
@@ -1320,14 +1313,6 @@ impl Stage {
         self.art
             .get_or_init(|| HandOverArt::new(renderer))
             .light(renderer, alpha, radius);
-    }
-
-    /// The lines of text of the shown scene: a plan does not rasterise them again, and the scene
-    /// made from it takes their textures.
-    pub fn lines(&self) -> Lines {
-        self.shown
-            .as_ref()
-            .map_or_else(Lines::new, |e| e.scene.lines.clone())
     }
 
     /// Whether the shown scene is not the one `view` asks for.
