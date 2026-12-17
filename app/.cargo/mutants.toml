@@ -9,7 +9,6 @@ exclude_globs = [
   "src/ffi.rs",           # dynamically loaded C API
   "src/text.rs",          # FreeType through SDL_ttf
   "src/art.rs",           # generated textures
-  "src/shapes.rs",        # generated icon and shape textures
   "src/draw.rs",          # the GL renderer
   "src/*_draw.rs",        # the dock, Settings and volume chip drawings
   "src/plane/empty_draw.rs", # the empty screens' drawing
