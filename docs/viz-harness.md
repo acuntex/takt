@@ -310,5 +310,6 @@ and the line of a known one), `cover` (behind title and floor instead while the 
 Without it every layer is drawn. `scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is
 a Music Assistant URI; the environment is that of `scenario.js`) and prints the last frame lines of
 each; without arguments it takes every name from the table in `app/src/layers.rs`. `draw` in the
-frame line is the time up to the swap: when it sits at the panel's period (20 ms at 50 Hz) the app
-waits for a buffer, so the frame cost is in the GPU or the compositor and not in the app's CPU.
+frame line is the time up to the swap: when it sits at the output's period (20 ms at 50 Hz, 16.7 ms
+at 60 Hz) the app waits for a buffer, so the frame cost is in the GPU or the compositor and not in
+the app's CPU.

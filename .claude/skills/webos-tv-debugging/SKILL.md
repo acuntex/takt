@@ -36,9 +36,10 @@ session or `scripts/app-fake-daemon.js`): [`docs/viz-harness.md`](../../../docs/
 
 ## Stutter
 
-The app writes a `frames` line to `/tmp/takt-app.log` every 5 s; the TV's panel is at 50 Hz (period
-20 ms). `scripts/tv/layer-costs.sh` leaves one layer out per run to find the costly one
-(`docs/viz-harness.md`, "What a layer costs in frames"). Compare with the same track and state.
+The app writes a `frames` line to `/tmp/takt-app.log` every 5 s; its period follows the TV's output
+(20 ms at 50 Hz, 16.7 ms at 60 Hz). `scripts/tv/layer-costs.sh` leaves one layer out per run to find
+the costly one (`docs/viz-harness.md`, "What a layer costs in frames"). Compare with the same track
+and state.
 
 ## Verify leave behaviour
 

@@ -45,14 +45,15 @@ There is no web view and no browser engine.
 
 ### What it costs the TV
 
-Measured on the author's webOS 4 TV while music plays:
+Measured over 5 minutes of music on a webOS 4 TV with a 4-core ARM processor:
 
-|        | TV screen (`takt-app`)  | Daemon (`takt`)         |
-| ------ | ----------------------- | ----------------------- |
-| Memory | about 50–55 MB          | _measurement to follow_ |
-| CPU    | _measurement to follow_ | _measurement to follow_ |
+|                | TV screen | Daemon | Audio helpers (GStreamer, `pacat`) | Total |
+| -------------- | --------- | ------ | ---------------------------------- | ----- |
+| CPU (one core) | 26 %      | 10 %   | 2.5 %                              | 38 %  |
+| Memory (RSS)   | 50 MB     | 7 MB   | 6 MB                               | 65 MB |
 
-The screen holds 50 frames per second, the panel's rate.
+All figures are approximate. The total is under 10 % of the whole CPU. The screen draws 50 or 60
+frames per second, following the TV's output.
 
 ### What moves, and why
 
