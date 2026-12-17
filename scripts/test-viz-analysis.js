@@ -12,7 +12,7 @@ const sleep = require("timers/promises").setTimeout;
 const { analyze, maxOf } = require("./viz/analyze.js");
 const { informationGain } = require("./viz/pulse.js");
 const song = require("./viz/song.js");
-const { busyPlayer, fileName, hasBeats, parseArgs, soundtrack, videoWindow } = song;
+const { busyPlayer, fileName, hasBeats, parseArgs, soundtrack, videoCodec, videoWindow } = song;
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -193,6 +193,10 @@ assert.strictEqual(videoWindow([titled(4500, "a"), titled(8500, "b")], chunked, 
 const viz = (data) => ({ t: 1, name: "viz", data });
 assert.strictEqual(hasBeats([viz({ stream: { beat: false }, beats: [] })]), false);
 assert.strictEqual(hasBeats([viz({ beats: [{ in_ms: 1 }] })]), true);
+
+// The graphics card encodes where it can, the CPU where it cannot.
+assert.ok(videoCodec(true).includes("h264_nvenc"));
+assert.ok(videoCodec(false).includes("libx264"));
 
 // Only another player that is playing stands in the way.
 const players = [

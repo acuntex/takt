@@ -248,7 +248,8 @@ outside the repository: real covers and titles never go into it.
 `node scripts/viz/video.js <track-uri> [--fps 60] [--out <file.mp4>]` makes a 1920x1080 MP4 with
 sound of the app's screen for any track of Music Assistant, on the host and without the TV. It opens
 with the splash and the app's own transition while the song already sounds. `MA_WS_URL` and
-`MA_TOKEN_FILE` as for `scripts/ma/ma.mjs`; `ffmpeg` and GStreamer are needed.
+`MA_TOKEN_FILE` as for `scripts/ma/ma.mjs`; `ffmpeg` and GStreamer are needed. An NVIDIA card
+encodes (NVENC) where ffmpeg can use it, otherwise libx264 does.
 
 - It builds the daemon and the app, starts the daemon with `scripts/viz/shim` and plays the track on
   the daemon's own player, "Takt video". Its identity is kept in

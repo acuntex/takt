@@ -99,6 +99,14 @@ function hasBeats(events) {
   return events.some((e) => e.name === "viz" && (e.data.beats || []).length > 0);
 }
 
+// ffmpeg's H.264 encoder at a quality hard to tell from the frames.
+function videoCodec(nvenc) {
+  const encoder = nvenc
+    ? ["h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
+    : ["libx264", "-crf", "18"];
+  return ["-c:v", ...encoder, "-pix_fmt", "yuv420p"];
+}
+
 // The name of another player that is playing: a streaming service allows one stream at a time.
 function busyPlayer(players, ownId) {
   const busy = players.find(
@@ -114,5 +122,6 @@ module.exports = {
   hasBeats,
   parseArgs,
   soundtrack,
+  videoCodec,
   videoWindow,
 };

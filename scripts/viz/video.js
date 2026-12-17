@@ -151,6 +151,15 @@ async function take(ma, playerId, uri, dir) {
   await recorder.done;
 }
 
+// Whether this host's ffmpeg can encode on an NVIDIA card: listed is not enough, try it.
+function hasNvenc() {
+  const source = ["-f", "lavfi", "-i", "color=size=256x256:duration=0.1"];
+  const tried = spawnSync("ffmpeg", [
+    ...["-loglevel", "quiet", ...source, "-c:v", "h264_nvenc", "-f", "null", "-"],
+  ]);
+  return tried.status === 0;
+}
+
 async function render(dir, fps, out) {
   const events = readJsonl(path.join(dir, "events.jsonl"));
   const chunks = readJsonl(path.join(dir, "chunks.jsonl"));
@@ -185,7 +194,7 @@ async function render(dir, fps, out) {
   });
   const input = ["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", "1920x1080"];
   const sound = ["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", audio];
-  const video = ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"];
+  const video = song.videoCodec(hasNvenc());
   const ffmpeg = start(
     "ffmpeg",
     ["-loglevel", "error", "-stats", "-y", ...input, "-framerate", String(fps), "-i", "-"].concat(
