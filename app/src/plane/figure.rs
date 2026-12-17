@@ -1630,4 +1630,53 @@ mod tests {
         );
         assert_eq!(figure.hand.size(), 0.0);
     }
+
+    #[test]
+    fn the_splash_begins_as_the_logo_and_a_skip_levels_the_bar() {
+        assert_eq!(Figure::splash().pose, Pose::Logo);
+        let mut figure = Figure::splash();
+        let start = Instant::now();
+        let quiet = Facts::quiet();
+        for ms in (0..=300).step_by(20) {
+            let now = start + std::time::Duration::from_millis(ms);
+            figure.step(now, &quiet, None, 1.0, Pose::Splash);
+        }
+        assert!(figure.rest > 0.0, "the bar still tilts");
+        figure.skip();
+        assert_eq!(figure.rest, 0.0);
+        assert!(figure.hand.splash_at().is_none(), "the splash is over");
+    }
+
+    #[test]
+    fn the_landing_flash_fades_back_in_its_own_time() {
+        let mut scene = derive(None);
+        (scene.bar, scene.hand_ceiling) = ([60, 50, 70], 200.0);
+        let mut figure = Figure::new();
+        figure.flash = Some(FLASH_SECS + FLASH_BACK_SECS / 2.0);
+        let bar = luma(scene.bar);
+        let lit = luma(figure.bar_colour(&scene));
+        assert!(
+            bar + 3.0 * FLASH_Y < scene.hand_ceiling,
+            "no ceiling in the way"
+        );
+        assert!((lit - (bar + FLASH_Y / 2.0)).abs() < 1.0, "{bar} {lit}");
+    }
+
+    #[test]
+    fn after_the_flash_a_known_hit_colours_the_bar_again() {
+        let scene = derive(None);
+        let mut figure = Figure::new();
+        figure.flash = Some(2.0);
+        figure.hit = Some(Hit {
+            age: 0.0,
+            strength: 1.0,
+            share: 1.0,
+            side: 0.0,
+            touched: true,
+            one: true,
+            known: true,
+        });
+        assert_ne!(scene.known, scene.bar);
+        assert_eq!(figure.bar_colour(&scene), scene.known);
+    }
 }

@@ -292,4 +292,14 @@ mod tests {
         assert!((fa.h - fb.h).abs() < 0.01);
         assert!((long.front() - short.front()).abs() < 0.01);
     }
+
+    #[test]
+    fn the_stage_is_half_way_down_half_way_through() {
+        let drift = Layout::at(0.0);
+        let splash = Splash {
+            u: (LIFTS + ENDS) / 2.0,
+        };
+        let half = START_PLANE + (drift.plane() - START_PLANE) * smooth(0.5);
+        assert!((splash.layout(drift).plane() - half).abs() < 1e-3);
+    }
 }

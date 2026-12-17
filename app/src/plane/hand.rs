@@ -1289,4 +1289,18 @@ mod tests {
         let landing = hand.step(1.5, &no_facts(), None, true).expect("a landing");
         assert!(near(landing.age, 0.4, 0.01), "{landing:?}");
     }
+
+    #[test]
+    fn in_the_splash_the_hand_keeps_its_short_span() {
+        let mut hand = Hand::splash();
+        let quiet = Facts::quiet();
+        for _ in 0..30 {
+            hand.step(0.02, &quiet, None, true);
+        }
+        assert!(
+            (hand.span - SPAN_SPLASH).abs() < (hand.span - SPAN_WAITING).abs(),
+            "{}",
+            hand.span
+        );
+    }
 }

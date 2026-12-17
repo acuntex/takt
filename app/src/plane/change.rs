@@ -1205,4 +1205,18 @@ mod tests {
         let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
         assert!(swap.words && swap.cover && change.settled());
     }
+
+    #[test]
+    fn an_empty_screen_during_the_splash_keeps_holding_the_stage() {
+        let mut change = Change::new();
+        change.hold(splash_gate(0.5));
+        change.leave();
+        let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
+        assert_eq!(
+            swap,
+            Swap::default(),
+            "nothing stands before the splash ends"
+        );
+        assert_eq!((change.cover(), change.title()), (None, None));
+    }
 }

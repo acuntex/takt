@@ -2281,4 +2281,19 @@ mod tests {
             assert_eq!(mode.link(), link, "{mode:?}");
         }
     }
+
+    #[test]
+    fn the_music_is_taken_a_lead_ahead() {
+        let now = Instant::now();
+        let mut screen = Screen::new();
+        let loud = r#"{"loudness":[{"in_ms":60,"level":50000}]}"#;
+        let batch = crate::viz::Batch::parse(loud, now).unwrap();
+        screen.apply(Event::Viz(Box::new(batch)), now);
+        heard(&mut screen, now, true);
+        let at = now + Duration::from_millis(80);
+        assert!(
+            heard(&mut screen, at, true).loudness > 0.0,
+            "heard when due"
+        );
+    }
 }

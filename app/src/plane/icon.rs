@@ -87,4 +87,17 @@ mod tests {
             * step;
         assert!(wide >= STEM_LEAST, "{wide}");
     }
+
+    #[test]
+    fn the_logo_sits_in_the_middle_at_seventy_per_cent() {
+        let side = 80.0;
+        let field = place(side);
+        let (left, top, right, bottom) = logo_box();
+        let x = |v: f32| field.x + (v - AXIS) * field.unit;
+        let y = |v: f32| field.plane + (v - PLANE) * field.unit;
+        assert!(((x(left) + x(right)) / 2.0 - side / 2.0).abs() < 1e-3);
+        assert!(((y(top) + y(bottom)) / 2.0 - side / 2.0).abs() < 1e-3);
+        let widest = (x(right) - x(left)).max(y(bottom) - y(top));
+        assert!((widest - SHARE * side).abs() < 1e-3, "{widest}");
+    }
 }

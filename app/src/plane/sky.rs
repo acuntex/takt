@@ -831,4 +831,23 @@ mod tests {
         assert!(0 < some && some < all, "{some} of {all}");
         assert_eq!(all, discs(4000.0));
     }
+
+    #[test]
+    fn only_the_dots_inside_the_front_are_open() {
+        let sky = Sky::resting([200, 200, 200]);
+        let centre = (REST.x(CENTRE), REST.plane());
+        let front = 500.0;
+        let inside = sky
+            .dots
+            .iter()
+            .filter(|d| (d.x - centre.0).hypot(d.y - centre.1) <= front)
+            .count();
+        let drawn = |front: f32| {
+            let mut batch = Batch::default();
+            sky.draw_ring(&mut batch, REST, None, front);
+            batch.vertices().len()
+        };
+        assert!(inside > 0 && inside < sky.dots.len());
+        assert_eq!(drawn(front) * sky.dots.len(), drawn(f32::INFINITY) * inside);
+    }
 }

@@ -18,6 +18,11 @@ exclude_globs = [
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
 # and column; an edit above it makes it stale, and the mutant comes back as a survivor.
 exclude_re = [
+  # Both compare a moving amount with a bound it crosses between two frames: `age < LAND_ONE_SECS`
+  # in the figure's head and a dot's distance `> front` in the splash's opening sky differ from
+  # `<=`/`>=` only at the one exact f32 where they are equal, which no frame lands on.
+  '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::head',
+  '^src/plane/sky\.rs:\d+:\d+: replace > with >= in Sky::draw_ring',
   # `diff < EPSILON` against `<=`: they differ only for a difference of exactly one machine epsilon,
   # which no target the app sets can produce.
   '^src/anim\.rs:112:33: replace < with <= in Tween::set',
