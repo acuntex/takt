@@ -51,8 +51,9 @@ pub struct Playing {
 }
 
 impl Playing {
-    fn seekable(&self) -> bool {
-        self.active && self.position_ms.is_some() && self.duration_ms.is_some()
+    /// Whether the track can be sought: it plays or pauses, with a place and a length.
+    pub fn seekable(&self) -> bool {
+        self.active && self.position_ms.is_some() && self.duration_ms.is_some_and(|d| d > 0)
     }
 }
 
@@ -181,13 +182,6 @@ impl Dock {
     /// The last command sent and when.
     pub fn last_sent(&self) -> Option<(Transport, Instant)> {
         self.last_sent
-    }
-
-    /// Raises the dock, as a key does.
-    #[cfg(test)]
-    pub fn raise(&mut self, now: Instant) {
-        self.visible = true;
-        self.last_input = now;
     }
 
     /// The control a command is pending on, and since when.
@@ -464,6 +458,19 @@ mod tests {
     }
 
     #[test]
+    fn a_track_of_no_length_cannot_be_sought() {
+        let (mut dock, now) = (Dock::new(), Instant::now());
+        let none = Playing {
+            duration_ms: Some(0),
+            ..playing()
+        };
+        dock.key(Key::Down, &none, now);
+        dock.key(Key::Up, &none, now);
+        assert_eq!(dock.focus(), Focus::Play, "Up has nowhere to go");
+        assert!(!none.seekable());
+    }
+
+    #[test]
     fn a_sent_command_is_remembered_with_its_time() {
         let (mut dock, t0) = (Dock::new(), Instant::now());
         assert_eq!(dock.last_sent(), None);
@@ -530,7 +537,7 @@ mod tests {
     fn a_sent_pause_shows_at_once_and_pulses_until_the_status_follows() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         dock.sent(Transport::Pause, now);
-        dock.raise(now);
+        open(&mut dock, now);
         assert!(dock.visible());
         assert_eq!(dock.pending().map(|p| p.0), Some(Focus::Play));
         // The status still says playing: the screen shows paused already.
@@ -600,7 +607,7 @@ mod tests {
     fn the_dock_stays_up_while_a_command_is_pending() {
         let (mut dock, now) = (Dock::new(), Instant::now());
         dock.sent(Transport::Play, now);
-        dock.raise(now);
+        open(&mut dock, now);
         assert_eq!(dock.tick(ms(now, 6_500)), Do::Nothing);
         assert!(dock.visible(), "past the idle time, still pending");
         dock.settle(true, ms(now, 6_600));

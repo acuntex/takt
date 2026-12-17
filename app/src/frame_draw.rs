@@ -202,7 +202,7 @@ fn draw_dock(
             amount,
             now,
             active: moment.view.mode.has_track(),
-            seekable: playing.position_ms.is_some() && playing.duration_ms.is_some(),
+            seekable: playing.seekable(),
             focus: dock.focus(),
             pressed: dock.pressed(),
             playing: playing.playing,

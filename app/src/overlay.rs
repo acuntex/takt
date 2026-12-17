@@ -326,7 +326,7 @@ mod tests {
                         open.push(Thing::Hint);
                     }
                     if controls {
-                        w.dock.raise(w.now);
+                        w.dock.key(Key::Down, &TRACK, w.now);
                     }
                     if settings {
                         w.settings.open(w.now);

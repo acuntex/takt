@@ -1,8 +1,9 @@
 //! The TV volume chip: when it shows. Pure; the drawing is `volume_draw`.
 //!
 //! The chip appears for 1.5 s after each volume or mute change the daemon reports; it comes in
-//! over 250 ms and leaves over 200 ms (S 8.3). The first report after the app starts or the link comes back only records the
-//! level: nothing changed, so nothing shows. The app never changes the volume.
+//! over 250 ms and leaves over 200 ms (S 8.3). The first report after the app starts or the link
+//! comes back only records the level: nothing changed, so nothing shows. The app never changes the
+//! volume.
 
 use std::time::{Duration, Instant};
 
