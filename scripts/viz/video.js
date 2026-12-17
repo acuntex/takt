@@ -94,16 +94,16 @@ async function connect() {
   };
 }
 
-async function nobodyElsePlays(ma, ownId) {
-  const busy = song.busyPlayer(await ma("players/all"), ownId);
+async function nobodyElsePlays(ma, clientId) {
+  const players = await ma("players/all");
+  const busy = song.busyPlayer(players, song.ownPlayer(players, clientId)?.player_id);
   if (busy) throw new Error(`"${busy}" is playing; stop it yourself and start again`);
 }
 
 // Our player in Music Assistant, once it is there; a new identity waits for its approval.
 async function player(ma, clientId, daemon) {
   for (let second = 0; second < 120; second++) {
-    const players = await ma("players/all");
-    const own = players.find((p) => p.player_id === clientId || p.name === PLAYER_NAME);
+    const own = song.ownPlayer(await ma("players/all"), clientId);
     if (own && own.available) return own.player_id;
     if (daemon.exitCode !== null) throw new Error("the daemon ended (see daemon.log)");
     if (second === 10) console.log(`waiting for the player: approve "${PLAYER_NAME}" in MA`);
@@ -120,16 +120,13 @@ async function status() {
 const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 
 // Plays the track once on our player and records it into `dir`.
-async function take(ma, playerId, uri, dir) {
-  fs.rmSync(dir, { recursive: true, force: true });
-  // The player process of the last take has ended with its stream; the folder is its VIZ_OUT.
-  fs.mkdirSync(dir, { recursive: true });
+async function take(ma, { playerId, clientId }, uri, dir) {
   const recorder = start(process.execPath, [path.join(__dirname, "record.js"), dir], {
     env: { ...process.env, TAKT_DAEMON: DAEMON },
     stdio: "inherit",
   });
   await sleep(1000);
-  await nobodyElsePlays(ma, playerId);
+  await nobodyElsePlays(ma, clientId);
   await ma("player_queues/play_media", { queue_id: playerId, media: uri, option: "replace" });
   const chunks = path.join(dir, "chunks.jsonl");
   const began = Date.now();
@@ -179,10 +176,11 @@ async function render(dir, fps, out) {
   );
   const seconds = (ms) => ((ms - first) / 1000).toFixed(3);
   const log = fs.openSync(path.join(dir, "render.log"), "w");
+  const part = out.replace(/\.mp4$/, ".part.mp4");
   const app = start(path.join(root, "app/target/release/takt-app"), [], {
     env: {
-      SDL_VIDEODRIVER: "offscreen",
       ...env,
+      SDL_VIDEODRIVER: "offscreen",
       TAKT_SESSION: dir,
       TAKT_SESSION_AT: seconds(fromMs),
       TAKT_SESSION_TO: seconds(toMs),
@@ -200,7 +198,7 @@ async function render(dir, fps, out) {
     ["-loglevel", "error", "-stats", "-y", ...input, "-framerate", String(fps), "-i", "-"].concat(
       sound,
       video,
-      ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", out]
+      ["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", part]
     ),
     { stdio: ["pipe", "inherit", "inherit"] }
   );
@@ -209,9 +207,9 @@ async function render(dir, fps, out) {
   app.stdout.pipe(ffmpeg.stdin);
   ffmpeg.done.then((code) => code !== 0 && app.kill());
   const ended = await Promise.all([app.done, ffmpeg.done]);
-  // Half a video is no video, and would stand in the next run's way.
-  if (ended.some((code) => code !== 0)) fs.rmSync(out, { force: true });
+  if (ended.some((code) => code !== 0)) fs.rmSync(part, { force: true });
   assert.deepStrictEqual(ended, [0, 0], `render failed (app, ffmpeg: ${ended}; see render.log)`);
+  fs.renameSync(part, out);
 }
 
 async function main() {
@@ -228,20 +226,11 @@ async function main() {
   const ma = await connect();
   await nobodyElsePlays(ma, clientId);
 
-  const work = path.join(folder, ".work");
+  // A folder of its own: another run may record while this one renders.
+  fs.mkdirSync(folder, { recursive: true });
+  const work = fs.mkdtempSync(path.join(folder, ".work-"));
   const dir = path.join(work, "take");
-  fs.rmSync(work, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-  const log = fs.openSync(path.join(work, "daemon.log"), "w");
-  const daemon = start(path.join(root, "daemon/target/release/takt"), [], {
-    env: {
-      ...process.env,
-      PATH: `${path.join(__dirname, "shim")}${path.delimiter}${process.env.PATH}`,
-      TAKT_CONFIG: file,
-      VIZ_OUT: dir,
-    },
-    stdio: ["ignore", log, log],
-  });
+  const log = fs.openSync(path.join(work, "daemon.log"), "a");
   let playerId = null;
   const stop = async () => {
     if (playerId) await ma("player_queues/stop", { queue_id: playerId }).catch(() => {});
@@ -249,13 +238,32 @@ async function main() {
   };
   for (const signal of ["SIGINT", "SIGTERM"])
     process.on(signal, () => stop().finally(() => process.exit(1)));
-  try {
+  // A daemon for each take: it keeps the last title until the next one's metadata is there.
+  const record = async () => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir);
+    const daemon = start(path.join(root, "daemon/target/release/takt"), [], {
+      env: {
+        ...process.env,
+        PATH: `${path.join(__dirname, "shim")}${path.delimiter}${process.env.PATH}`,
+        TAKT_CONFIG: file,
+        VIZ_OUT: dir,
+      },
+      stdio: ["ignore", log, log],
+    });
     playerId = await player(ma, clientId, daemon);
-    await take(ma, playerId, asked.uri, dir);
+    await take(ma, { playerId, clientId }, asked.uri, dir);
+    // Stopped by the take: from here on the queue may be another run's.
+    playerId = null;
+    daemon.kill();
+    await daemon.done;
+  };
+  try {
+    await record();
     const beats = () => song.hasBeats(readJsonl(path.join(dir, "events.jsonl")));
     if (!beats()) {
       console.log("no beats yet (a first play): playing the track once more");
-      await take(ma, playerId, asked.uri, dir);
+      await record();
       if (!beats()) console.log("still no beats: the video shows the screen without them");
     }
     const track = song.playingTrack(readJsonl(path.join(dir, "events.jsonl"))) || {};
@@ -264,7 +272,6 @@ async function main() {
       song.freeName(path.join(folder, song.fileName(track.artist, track.title)), fs.existsSync);
     const out = path.resolve(asked.out || named());
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    daemon.kill();
     console.log("rendering");
     await render(dir, asked.fps, out);
     fs.rmSync(work, { recursive: true, force: true });

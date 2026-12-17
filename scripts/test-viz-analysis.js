@@ -13,7 +13,7 @@ const { analyze, maxOf } = require("./viz/analyze.js");
 const { informationGain } = require("./viz/pulse.js");
 const song = require("./viz/song.js");
 const { busyPlayer, fileName, freeName, hasBeats, parseArgs, playingTrack } = song;
-const { soundtrack, videoCodec, videoWindow } = song;
+const { ownPlayer, soundtrack, videoCodec, videoWindow } = song;
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -227,6 +227,15 @@ players[1].state = "playing";
 assert.strictEqual(busyPlayer(players, "own"), "Living room");
 players[1] = { player_id: "tv", name: "Living room", playback_state: "playing" };
 assert.strictEqual(busyPlayer(players, "own"), "Living room");
+
+// Our player is the one with our key, whatever Music Assistant names or numbers it.
+const known = (player_id, uuid) => ({
+  player_id,
+  name: "Takt video",
+  device_info: { identifiers: { uuid } },
+});
+assert.strictEqual(ownPlayer([known("pl1", "old"), known("pl2", "key")], "key").player_id, "pl2");
+assert.strictEqual(ownPlayer([known("pl1", "old"), { player_id: "tv" }], "key"), null);
 
 // record.js saves the cover of each artwork revision beside the events, named by its format.
 async function recorder() {

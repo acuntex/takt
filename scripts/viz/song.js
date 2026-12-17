@@ -121,6 +121,11 @@ function videoCodec(nvenc) {
   return ["-c:v", ...encoder, "-pix_fmt", "yuv420p"];
 }
 
+// Music Assistant numbers a player itself; the daemon's key is among its identifiers.
+function ownPlayer(players, clientId) {
+  return players.find((p) => p.device_info?.identifiers?.uuid === clientId) || null;
+}
+
 // The name of another player that is playing: a streaming service allows one stream at a time.
 function busyPlayer(players, ownId) {
   const busy = players.find(
@@ -135,6 +140,7 @@ module.exports = {
   fileName,
   freeName,
   hasBeats,
+  ownPlayer,
   parseArgs,
   playingTrack,
   soundtrack,

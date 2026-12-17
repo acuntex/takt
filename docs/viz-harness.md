@@ -259,7 +259,7 @@ encodes (NVENC) where ffmpeg can use it, otherwise libx264 does.
 - Recording takes as long as the track, rendering about three times as long at 60 fps on a desktop
   GPU.
 - The video lands in `~/Videos/takt/` unless `--out` says otherwise; never under `/tmp`. The work
-  folder `~/Videos/takt/.work` is removed afterwards, and kept when something fails.
+  folder `~/Videos/takt/.work-*` of the run is removed afterwards, and kept when something fails.
 - The video shows real covers and titles and holds copyrighted audio: it is for private use and
   never goes into the repository.
 
