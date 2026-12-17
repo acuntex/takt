@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use crate::bar::{Place, W_GUESSED};
+use crate::bar::{Place, GUESS, W_GUESSED};
 use crate::music::Facts;
 
 pub type Point = (f32, f32);
@@ -25,8 +25,22 @@ pub const TOP: f32 = -27.0;
 /// The hand's radius.
 pub const RADIUS: f32 = 5.5;
 
-/// Where the four beats land: down, in, out, up.
-const FOUR: [f32; 4] = [AXIS, 32.0, 74.0, 63.0];
+/// Where the beats of a bar land, for bars of one to seven beats: one, two (down, up), three (down,
+/// out, up), four (down, in, out, up), five (four and an extra beat), six (down, in, in, out, out,
+/// up) and seven (six and an extra beat).
+const FOUR: &[f32] = &[AXIS, 32.0, 74.0, 63.0];
+const SIX: &[f32] = &[AXIS, 41.0, 32.0, 68.0, 77.0, 59.0];
+const PATTERNS: [&[f32]; 7] = [
+    &[AXIS],
+    &[AXIS, 66.0],
+    &[AXIS, 74.0, 63.0],
+    FOUR,
+    FOUR,
+    SIX,
+    SIX,
+];
+/// Beats beyond a pattern alternate between its last place and this much further out.
+const EXTRA: f32 = 11.0;
 /// The share of a beat that the rebound takes; the fall has the rest.
 const REBOUND: f32 = 0.46;
 /// How sharply the hand leaves and meets the plane, and how it falls into the one.
@@ -144,16 +158,23 @@ pub struct Hand {
     way: VecDeque<(f64, Point, bool)>,
 }
 
-/// Where beat `beat` of the bar (from 1) lands when the bar is fully trusted. A beat beyond the
-/// pattern stays at its last place.
-fn slot(beat: u32) -> f32 {
-    FOUR[(beat.max(1) as usize - 1).min(FOUR.len() - 1)]
+/// Where beat `beat` (from 1) of a bar in the pattern of `count` lands when the bar is fully
+/// trusted.
+fn slot(count: u32, beat: u32) -> f32 {
+    let xs = PATTERNS[count.clamp(1, PATTERNS.len() as u32) as usize - 1];
+    let (beat, last) = (beat.max(1) as usize, xs[xs.len() - 1]);
+    match beat.checked_sub(xs.len()) {
+        None => xs[beat - 1],
+        Some(beyond) if beyond % 2 == 1 => last + EXTRA,
+        Some(_) => last,
+    }
 }
 
-/// How far the nearest other landing of the pattern lies from that of beat `beat`.
-pub fn neighbour(beat: u32, w: f32) -> f32 {
-    let x = slot(beat);
-    let others = FOUR.iter().filter(|other| **other != x);
+/// How far the nearest other landing of the bar so far lies from that of beat `beat`.
+pub fn neighbour(count: u32, beat: u32, w: f32) -> f32 {
+    let x = slot(count, beat);
+    let others = (1..=count.max(beat)).map(|other| slot(count, other));
+    let others = others.filter(|other| *other != x);
     others.fold(f32::INFINITY, |least, other| least.min((other - x).abs())) * w
 }
 
@@ -441,13 +462,15 @@ impl Hand {
 
 /// The way that begins with a beat landed at `from`.
 fn flight(from: f32, strength: f32, place: Option<Place>, energy: f32) -> Flight {
-    let (beat, w, last) = place.map_or((1, W_GUESSED, false), |p| (p.beat, p.w, p.last));
+    let (beat, count, w, last) = place.map_or((1, GUESS, W_GUESSED, false), |p| {
+        (p.beat, p.count, p.w, p.last)
+    });
     Flight {
         from,
         to: if last {
             AXIS
         } else {
-            AXIS + (slot(beat + 1) - AXIS) * w
+            AXIS + (slot(count, beat + 1) - AXIS) * w
         },
         last,
         w,
@@ -504,7 +527,8 @@ mod tests {
     struct Play {
         beats: Vec<f32>,
         heard: f32,
-        ones: Option<usize>,
+        /// Which beats are flagged as ones; those past its end are not.
+        ones: Vec<bool>,
         hand: Hand,
         bar: Bar,
         t: f32,
@@ -515,9 +539,9 @@ mod tests {
     impl Play {
         fn new(beats: Vec<f32>) -> Self {
             Self {
+                ones: (0..beats.len()).map(|i| i.is_multiple_of(4)).collect(),
                 beats,
                 heard: 0.0,
-                ones: Some(4),
                 hand: Hand::new(),
                 bar: Bar::new(),
                 t: 0.0,
@@ -526,7 +550,7 @@ mod tests {
         }
 
         fn facts(&self) -> Facts {
-            let one = |i: usize| self.ones.is_some_and(|n| i.is_multiple_of(n));
+            let one = |i: usize| self.ones.get(i).copied().unwrap_or(false);
             if self.t < self.heard {
                 return no_facts();
             }
@@ -614,7 +638,7 @@ mod tests {
             (3, 0.7, 0.5, 0.8, 0.9, 50.000, -10.352),
         ];
         for (beat, u, w, size, lift, x, y) in points {
-            let opened = |beat: u32| AXIS + (slot(beat) - AXIS) * w;
+            let opened = |beat: u32| AXIS + (slot(4, beat) - AXIS) * w;
             let flight = Flight {
                 from: opened(beat + 1),
                 to: if beat == 3 { AXIS } else { opened(beat + 2) },
@@ -688,7 +712,7 @@ mod tests {
             }
         }
         assert_eq!(xs.len(), 20);
-        assert_eq!(xs[16..], FOUR, "the metre is set");
+        assert_eq!(xs[16..], *FOUR, "the metre is set");
         assert!(near(xs[1], 41.0, 0.01), "half open at first: {xs:?}");
     }
 
@@ -952,7 +976,7 @@ mod tests {
             .take_while(|s| s.age < 1.2)
             .all(|s| !s.known));
         let mut guessed = Play::new(steady(2.0, 0.5, 16));
-        guessed.ones = None;
+        guessed.ones.clear();
         while guessed.t < 8.0 {
             guessed.step(0.02, true);
             assert!(guessed.hand.trail().all(|s| !s.known));
@@ -1005,5 +1029,93 @@ mod tests {
             "{}",
             play.hand.span()
         );
+    }
+
+    #[test]
+    fn the_patterns_are_those_of_the_design() {
+        let table: [&[f32]; 7] = [
+            &[50.0],
+            &[50.0, 66.0],
+            &[50.0, 74.0, 63.0],
+            &[50.0, 32.0, 74.0, 63.0],
+            &[50.0, 32.0, 74.0, 63.0, 74.0],
+            &[50.0, 41.0, 32.0, 68.0, 77.0, 59.0],
+            &[50.0, 41.0, 32.0, 68.0, 77.0, 59.0, 70.0],
+        ];
+        let places =
+            |count: u32, beats: u32| (1..=beats).map(|b| slot(count, b)).collect::<Vec<_>>();
+        for (count, xs) in (1..).zip(table) {
+            assert_eq!(places(count, count), *xs, "{count}");
+        }
+        assert_eq!(places(3, 5), [50.0, 74.0, 63.0, 74.0, 63.0], "a long three");
+        assert_eq!(places(2, 4), [50.0, 66.0, 77.0, 66.0], "a long two");
+    }
+
+    #[test]
+    fn the_nearest_neighbour_is_of_the_bar_s_pattern() {
+        assert_eq!(neighbour(6, 1, 1.0), 9.0);
+        assert_eq!(neighbour(4, 2, 1.0), 18.0);
+        assert_eq!(neighbour(3, 2, 0.5), 5.5);
+        assert_eq!(neighbour(4, 5, 1.0), 11.0);
+    }
+
+    #[test]
+    fn every_sequence_of_the_bar_is_flown_without_a_jump() {
+        for (name, ones) in crate::bar::tests::SEQUENCES {
+            for bpm in [60.0, 100.0, 170.0] {
+                for dt in [1.0 / 50.0, 1.0 / 60.0] {
+                    let period = 60.0 / bpm;
+                    let n = ones.len();
+                    let mut play = Play::new(steady(2.0, period, n + 2));
+                    play.ones = ones.chars().map(|c| c != '.').collect();
+                    let mut landed = Vec::new();
+                    let mut after_last = false;
+                    // Until two beats have sounded the hand takes the beat for 0.5 s, and its
+                    // limit with it: it may hurry then, but never jump.
+                    let mut first = 0.0_f32;
+                    while play.t < 2.0 + (n as f32 + 0.5) * period {
+                        let landing = play.step(dt, true);
+                        let flight = match play.hand.state {
+                            State::Beat { flight, u } => Some((flight, u)),
+                            _ => None,
+                        };
+                        if let Some(l) = landing {
+                            let what = format!("{name} {bpm} {dt}: beat {}", landed.len());
+                            assert!(l.touched, "{what}");
+                            if after_last {
+                                assert_eq!(l.x, AXIS, "{what}");
+                            }
+                            landed.push(play.t - l.age);
+                            if landed.len() == 2 {
+                                first = play.worst;
+                                play.worst = 0.0;
+                            }
+                            after_last = flight.is_some_and(|(f, _)| f.last);
+                        }
+                        if let Some((f, u)) = flight.filter(|(f, u)| f.last && *u >= REBOUND) {
+                            assert_eq!(play.hand.at().0, AXIS, "{name} {bpm} {f:?} {u}");
+                        }
+                    }
+                    let beats = &play.beats[..landed.len()];
+                    assert_eq!(landed.len(), n + 1, "{name} {bpm} {dt}");
+                    assert!(landed.iter().zip(beats).all(|(a, b)| near(*a, *b, 1e-4)));
+                    assert!(first <= 1.001, "{name} {bpm} {dt}: {first}");
+                    assert!(play.worst < 0.99, "{name} {bpm} {dt}: {}", play.worst);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_beats_down_out_up() {
+        let mut play = Play::new(steady(2.0, 0.5, 20));
+        play.ones = (0..20).map(|i| i % 3 == 0).collect();
+        let mut xs = Vec::new();
+        while play.t < 11.4 {
+            if let Some(l) = play.step(0.02, true) {
+                xs.push(l.x);
+            }
+        }
+        assert_eq!(xs[12..18], [50.0, 74.0, 63.0, 50.0, 74.0, 63.0], "{xs:?}");
     }
 }

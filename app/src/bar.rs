@@ -188,7 +188,7 @@ impl Bar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::music::{Beat, FPeak, Next, Source};
     use crate::react::BANDS;
@@ -270,6 +270,9 @@ mod tests {
                     });
                 }
             )*
+
+            /// Every row's name and its flagged ones, for other tests that play them.
+            pub(crate) const SEQUENCES: &[(&str, &str)] = &[$((stringify!($name), $ones)),*];
         };
     }
 
