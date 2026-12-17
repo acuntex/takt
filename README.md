@@ -116,8 +116,7 @@ technical preview, so expect rough edges.
 Takt is German for beat, bar and time; the T of the logo is the plane of the beat and the fall of
 the one. I built it in the evenings around November 2026 because I wanted the TV in my living room
 to be a proper Music Assistant player: no phone in the middle, no cast target, no browser tab that
-has to stay awake. It was also something to do while waiting for Grand Theft Auto VI; Takt has no
-affiliation with Rockstar Games or Take-Two and contains none of their assets, fonts, logos or code.
+has to stay awake.
 
 ## Credits and license
 
