@@ -22,6 +22,8 @@ pub const SPLASH: [u8; 3] = [8, 8, 12];
 pub const NIGHT: [u8; 3] = [6, 13, 39];
 /// The brand's dark ground, when the server sends no colours.
 pub const BRAND_BG: [u8; 3] = [37, 16, 58];
+/// The Plane screen's brand ground: what its colour rule starts from when a track has no palette.
+pub const BRAND_DUSK: [u8; 3] = [30, 20, 46];
 /// The brand's primary, when the server sends no colours.
 pub const BRAND_PRI: [u8; 3] = [65, 95, 206];
 
