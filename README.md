@@ -47,10 +47,10 @@ There is no web view and no browser engine.
 
 Measured on the author's webOS 4 TV while music plays:
 
-|        | TV screen (`takt-app`)               | Daemon (`takt`)         |
-| ------ | ------------------------------------ | ----------------------- |
-| Memory | about 50–55 MB over an hour of music | _measurement to follow_ |
-| CPU    | _measurement to follow_              | _measurement to follow_ |
+|        | TV screen (`takt-app`)  | Daemon (`takt`)         |
+| ------ | ----------------------- | ----------------------- |
+| Memory | about 50–55 MB          | _measurement to follow_ |
+| CPU    | _measurement to follow_ | _measurement to follow_ |
 
 The screen holds 50 frames per second, the panel's rate.
 
