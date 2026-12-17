@@ -306,8 +306,9 @@ impl Figure {
     }
 
     /// On to `now`, the moment of `facts`; `place` is that of their newest beat. `gain` is the beat
-    /// reaction's share of every amount; at 0 the figure rests. Says where the hand landed, if a
-    /// beat landed in this step.
+    /// reaction's share of every amount; at 0 the figure rests. The hand's flight and breath are not
+    /// amounts but where the beat is: they stay whole at any share above 0 (the maintainer,
+    /// 2026-12-17). Says where the hand landed, if a beat landed in this step.
     pub fn step(
         &mut self,
         now: Instant,

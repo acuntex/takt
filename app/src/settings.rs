@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::anim::{Curve, Presence, Tween};
 use crate::event::Key;
+use crate::plane::controls;
 use crate::react::Intensity;
 
 /// A row of the panel. Not all are focus targets.
@@ -55,9 +56,6 @@ const CLOSE_AFTER: Duration = Duration::from_secs(180);
 const LAYER_DIM: f32 = 0.45;
 const DIM_MS: f32 = 1400.0;
 const WAKE_MS: f32 = 600.0;
-/// The About sheet moves in and out like every layer (design S 8.3).
-const ABOUT_IN_MS: f32 = 250.0;
-const ABOUT_OUT_MS: f32 = 200.0;
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// are all here; the About card is a layer of its own on top (see [`Settings::about_amount`]).
@@ -298,7 +296,12 @@ impl Settings {
     fn show_about(&mut self, up: bool, now: Instant) {
         self.about = up;
         let presence = self.about_presence.get_or_insert_with(|| {
-            Presence::new((ABOUT_IN_MS, Curve::Out), (ABOUT_OUT_MS, Curve::Out), now)
+            // It moves in and out like every layer (design S 8.3).
+            Presence::new(
+                (controls::IN_MS, Curve::Out),
+                (controls::OUT_MS, Curve::CoverOut),
+                now,
+            )
         });
         presence.set(up, now);
     }

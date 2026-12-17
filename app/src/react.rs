@@ -49,7 +49,8 @@ impl Intensity {
             .find(|i| i.name() == name)
     }
 
-    /// The share of every amount.
+    /// The share of every amount. The hand's flight and breath show where the beat is and stay
+    /// whole above `Off` (see `Figure::step`).
     pub fn gain(self) -> f32 {
         match self {
             Intensity::Off => 0.0,

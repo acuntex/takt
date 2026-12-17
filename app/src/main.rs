@@ -69,12 +69,10 @@ const DAEMON: &str = "127.0.0.1:3927";
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a hidden window looks for events: nothing is drawn meanwhile.
 const HIDDEN_POLL: Duration = Duration::from_millis(100);
-/// The controls' slide in and out (S 8.3).
-const DOCK_IN_MS: f32 = plane::controls::IN_MS;
-const DOCK_OUT_MS: f32 = plane::controls::OUT_MS;
-/// The settings sheet moving in and out, like every layer (S 8.3).
-const SETTINGS_IN_MS: f32 = plane::controls::IN_MS;
-const SETTINGS_OUT_MS: f32 = plane::controls::OUT_MS;
+/// Every layer moves in and out in these times (S 8.3): the controls, the settings sheet and the
+/// restart hint's buttons.
+const LAYER_IN: (f32, anim::Curve) = (plane::controls::IN_MS, anim::Curve::Out);
+const LAYER_OUT: (f32, anim::Curve) = (plane::controls::OUT_MS, anim::Curve::CoverOut);
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 /// `SDL_GLattr` red, green, blue and alpha sizes.
@@ -292,19 +290,11 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut control = Control::spawn(daemon.clone());
     let mut volume = volume::Chip::new(Instant::now());
     let mut settings = Settings::default();
-    let mut settings_presence = anim::Presence::new(
-        (SETTINGS_IN_MS, anim::Curve::Out),
-        (SETTINGS_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut settings_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     let mut pin_answer: PinAnswer = None;
     let mut screen = Screen::new();
     let mut dock = Dock::new();
-    let mut dock_presence = anim::Presence::new(
-        (DOCK_IN_MS, anim::Curve::Out),
-        (DOCK_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut dock_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     let mut last_track = 0;
     let mut art = Art::default();
     // Logged once: when the first words stand on the screen.
@@ -337,11 +327,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     // The Channel setup and the restart hint: the first run of the setup is the hint's first tick.
     let mut hint = restart::Hint::new(Instant::now());
     let mut luna = luna::Real::new();
-    let mut hint_presence = anim::Presence::new(
-        (HINT_IN_MS, anim::Curve::Out),
-        (HINT_OUT_MS, anim::Curve::CoverOut),
-        Instant::now(),
-    );
+    let mut hint_presence = anim::Presence::new(LAYER_IN, LAYER_OUT, Instant::now());
     loop {
         let started = Instant::now();
         while let Ok(event) = events.try_recv() {
@@ -615,10 +601,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
         std::thread::sleep(FRAME.saturating_sub(started.elapsed()));
     }
 }
-
-/// The restart hint's buttons fade in over this long, and out over the other.
-const HINT_IN_MS: f32 = 400.0;
-const HINT_OUT_MS: f32 = 250.0;
 
 /// Carries out what the layers left to do (see `overlay`); true when the app should end.
 fn carry_out(
