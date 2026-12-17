@@ -669,6 +669,31 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_prepared_only_while_the_stage_is_stepped() {
+        for (splash, first_ms) in [(true, 5_000.0), (false, 0.0)] {
+            let player = Player::open(&fixture(), base()).expect("the fixture");
+            let span = Span {
+                from: 5.0,
+                to: 6.0,
+                fps: 30,
+            };
+            let mut session = Session::new(player, span, splash);
+            let (mut steps, mut prepared) = (Vec::new(), Vec::new());
+            for (ms, _) in span.steps() {
+                steps.push(ms);
+                session
+                    .advance(ms, |_, _| {
+                        prepared.push(ms);
+                        Ok(())
+                    })
+                    .expect("a view");
+            }
+            steps.retain(|ms| *ms >= first_ms);
+            assert_eq!(prepared, steps, "splash {splash}");
+        }
+    }
+
+    #[test]
     fn a_revision_without_a_cover_has_none() {
         let status = |t: u32, revision: u32| {
             format!(
