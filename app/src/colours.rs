@@ -32,7 +32,3 @@ pub const BRAND_PRI: [u8; 3] = [65, 95, 206];
 pub const ROOM_NIGHT: [f32; 3] = [6.0, 13.0, 39.0];
 pub const ROOM_VIOLET: [f32; 3] = [53.0, 0.0, 86.0];
 pub const ROOM_INDIGO: [f32; 3] = [65.0, 95.0, 206.0];
-
-/// The ends of the test gradient of the TV check, #0b0d12 and #17161c, from 0 to 255.
-pub const GRADIENT_FROM: [f32; 3] = [11.0, 13.0, 18.0];
-pub const GRADIENT_TO: [f32; 3] = [23.0, 22.0, 28.0];

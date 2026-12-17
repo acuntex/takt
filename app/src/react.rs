@@ -176,6 +176,12 @@ struct Beat {
     fired: bool,
 }
 
+/// The quiet passage gate: loudness below 0.12 gives 0, above 0.55 gives 1, a smoothstep between.
+pub fn gate(loudness: f32) -> f32 {
+    let t = ((loudness - 0.12) / (0.55 - 0.12)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// A type that has sent nothing for this long is at rest: its target goes to zero.
 const STALE: Duration = Duration::from_millis(300);
 /// A frame that comes late counts as at most this long, so a stall does not jump a value.
@@ -561,7 +567,7 @@ impl Engine {
             light_level: light_level * gain,
             lamp: lamp * gain,
             sway: (self.sway(now) * beat_ramp + pulse_sway) * self.settle.value(now),
-            gate: crate::stage::gate(loudness),
+            gate: gate(loudness),
             lively,
             on,
             ring_ms: self.last_ring(beat_ramp, o_gain * o_set, pulse_beat).0,
@@ -904,6 +910,19 @@ fn nod_at(ms: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gate_near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn the_gate_is_shut_in_a_quiet_passage_and_open_in_a_loud_one() {
+        assert_eq!(gate(0.0), 0.0);
+        assert_eq!(gate(0.12), 0.0);
+        assert!(gate_near(gate(0.335), 0.5));
+        assert_eq!(gate(0.55), 1.0);
+        assert_eq!(gate(2.0), 1.0);
+    }
 
     fn at(t0: Instant, ms: u64) -> Instant {
         t0 + Duration::from_millis(ms)

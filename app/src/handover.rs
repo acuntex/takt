@@ -39,23 +39,10 @@ const LIGHT_MS: f32 = 500.0;
 const LIGHT_FROM: f32 = 20.0;
 const LIGHT_TO: f32 = 240.0;
 const LIGHT_ALPHA: f32 = 0.6;
-/// The cover rises between these times.
-const COVER_START: f32 = 150.0;
-const COVER_MS: f32 = 700.0;
-/// The tilt the cover starts with, in degrees.
-pub const COVER_TILT: f32 = 0.75;
 /// Text line `i` starts at `TEXT_START + TEXT_STEP * i` and takes `TEXT_MS`.
 const TEXT_START: f32 = 300.0;
 const TEXT_STEP: f32 = 60.0;
 const TEXT_MS: f32 = 500.0;
-/// The progress line draws between these times, then its fill comes in.
-const LINE_START: f32 = 500.0;
-const LINE_MS: f32 = 400.0;
-const FILL_START: f32 = 800.0;
-const FILL_MS: f32 = 200.0;
-/// The reactions come in over this stretch.
-const REACT_START: f32 = 700.0;
-const REACT_MS: f32 = 300.0;
 
 /// How far a part that starts at `start` and takes `ms` has gone at `h`, 0 to 1.
 fn span(h: f32, start: f32, ms: f32) -> f32 {
@@ -72,31 +59,12 @@ pub fn exhale(h: f32) -> f32 {
     1.04 - 0.04 * Curve::Expo.at(span(h, 0.0, BLOOM_MS))
 }
 
-/// How far the bloom has gone, 0 to 1: the paused dim rises with it.
-pub fn bloom(h: f32) -> f32 {
-    Curve::Expo.at(span(h, 0.0, BLOOM_MS))
-}
-
 /// The dot's light: radius in px and alpha.
 pub fn dot_light(h: f32) -> (f32, f32) {
     let t = Curve::Out.at(span(h, 0.0, LIGHT_MS));
     (
         LIGHT_FROM + (LIGHT_TO - LIGHT_FROM) * t,
         LIGHT_ALPHA * (1.0 - t),
-    )
-}
-
-/// The cover's pose and tilt (degrees, clockwise).
-pub fn cover(h: f32) -> (Pose, f32) {
-    let t = Curve::Expo.at(span(h, COVER_START, COVER_MS));
-    (
-        Pose {
-            dx: 0.0,
-            dy: 40.0 * (1.0 - t),
-            scale: 0.96 + 0.04 * t,
-            alpha: t,
-        },
-        COVER_TILT * (1.0 - t),
     )
 }
 
@@ -109,19 +77,6 @@ pub fn text(index: usize, h: f32) -> Pose {
         scale: 1.0,
         alpha: t,
     }
-}
-
-/// The progress line: how much of its length is drawn, and how visible the fill is.
-pub fn progress(h: f32) -> (f32, f32) {
-    (
-        Curve::Out.at(span(h, LINE_START, LINE_MS)),
-        span(h, FILL_START, FILL_MS),
-    )
-}
-
-/// The gain of the reactions (ring, sheen, sway, nod): 0 until they start, then 1.
-pub fn reactions(h: f32) -> f32 {
-    Curve::InOut.at(span(h, REACT_START, REACT_MS))
 }
 
 // The conducting before the scene is ready: from the landing the dot goes on round the figure
@@ -231,59 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn every_layer_is_continuous_from_its_start_to_rest() {
-        smooth("bloom", bloom_radius, 12.0);
-        smooth("exhale", exhale, 0.002);
-        smooth("light radius", |h| dot_light(h).0, 3.0);
-        smooth("light alpha", |h| dot_light(h).1, 0.006);
-        smooth("cover alpha", |h| cover(h).0.alpha, 0.025);
-        smooth("cover dy", |h| cover(h).0.dy, 1.0);
-        smooth("cover scale", |h| cover(h).0.scale, 0.001);
-        smooth("tilt", |h| cover(h).1, 0.02);
-        for i in 0..4 {
-            smooth("text alpha", move |h| text(i, h).alpha, 0.02);
-            smooth("text dy", move |h| text(i, h).dy, 0.4);
-        }
-        smooth("line", |h| progress(h).0, 0.02);
-        smooth("fill", |h| progress(h).1, 0.01);
-        smooth("reactions", reactions, 0.012);
-    }
-
-    #[test]
-    fn every_layer_starts_at_its_start_value_and_ends_at_rest() {
-        assert_eq!(bloom_radius(0.0), 0.0);
-        assert_eq!(exhale(0.0), 1.04);
-        assert_eq!(dot_light(0.0), (LIGHT_FROM, LIGHT_ALPHA));
-        let (pose, tilt) = cover(0.0);
-        assert_eq!(
-            (pose.alpha, pose.dy, pose.scale, tilt),
-            (0.0, 40.0, 0.96, COVER_TILT)
-        );
-        for i in 0..4 {
-            assert_eq!(text(i, 0.0).alpha, 0.0);
-            assert_eq!(text(i, DONE_MS), Pose::REST);
-        }
-        assert_eq!(progress(0.0), (0.0, 0.0));
-        assert_eq!(reactions(0.0), 0.0);
-        let end = DONE_MS;
-        assert!((exhale(end) - 1.0).abs() < 1e-6);
-        assert_eq!(dot_light(end).1, 0.0);
-        assert_eq!(cover(end), (Pose::REST, 0.0));
-        assert_eq!(progress(end), (1.0, 1.0));
-        assert_eq!(reactions(end), 1.0);
-    }
-
-    #[test]
-    fn nothing_is_visible_before_its_start() {
-        assert_eq!(cover(COVER_START).0.alpha, 0.0);
-        assert_eq!(text(0, TEXT_START).alpha, 0.0);
-        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP).alpha, 0.0);
-        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP - 1.0).alpha, 0.0);
-        assert_eq!(progress(LINE_START), (0.0, 0.0));
-        assert_eq!(reactions(REACT_START), 0.0);
-    }
-
-    #[test]
     fn the_bloom_covers_the_screen_by_800_ms() {
         let corners = [(0.0, 0.0), (1920.0, 0.0), (0.0, 1080.0), (1920.0, 1080.0)];
         let far = corners
@@ -294,16 +196,6 @@ mod tests {
         assert!(bloom_radius(BLOOM_MS) >= BLOOM_RADIUS - 0.5);
         // Nothing is revealed before the bloom starts.
         assert_eq!(revealed_radius(0.0), 0.0);
-    }
-
-    #[test]
-    fn the_whole_hand_over_is_done_within_a_second() {
-        // The last thing to settle is the reactions' gain.
-        const { assert!(REACT_START + REACT_MS <= DONE_MS) };
-        const { assert!(TEXT_START + TEXT_STEP * 3.0 + TEXT_MS <= DONE_MS) };
-        const { assert!(FILL_START + FILL_MS <= DONE_MS) };
-        const { assert!(COVER_START + COVER_MS <= DONE_MS) };
-        const { assert!(intro::FLIGHT_MS <= DONE_MS) };
     }
 
     #[test]
@@ -346,15 +238,53 @@ mod tests {
         assert!(breath(beat_time(10)) > 0.29 && breath(beat_time(10) + 1000.0) < 0.01);
     }
 
-    fn close(got: f32, want: f32) -> bool {
-        (got - want).abs() < 1e-3
+    #[test]
+    fn the_whole_hand_over_is_done_within_a_second() {
+        const { assert!(TEXT_START + TEXT_STEP * 3.0 + TEXT_MS <= DONE_MS) };
+        const { assert!(intro::FLIGHT_MS <= DONE_MS) };
     }
 
     #[test]
-    fn the_bloom_runs_from_0_to_1_with_its_radius() {
-        assert_eq!(bloom(0.0), 0.0);
-        assert!(bloom(BLOOM_MS) > 0.99);
-        assert!(close(bloom(200.0), bloom_radius(200.0) / BLOOM_RADIUS));
+    fn nothing_is_visible_before_its_start() {
+        assert_eq!(text(0, TEXT_START).alpha, 0.0);
+        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP).alpha, 0.0);
+        assert_eq!(text(3, TEXT_START + 3.0 * TEXT_STEP - 1.0).alpha, 0.0);
+    }
+
+    #[test]
+    fn every_layer_starts_at_its_start_value_and_ends_at_rest() {
+        assert_eq!(bloom_radius(0.0), 0.0);
+        assert_eq!(exhale(0.0), 1.04);
+        assert_eq!(dot_light(0.0), (LIGHT_FROM, LIGHT_ALPHA));
+        for i in 0..4 {
+            assert_eq!(text(i, 0.0).alpha, 0.0);
+            let rest = Pose {
+                dx: 0.0,
+                dy: 0.0,
+                scale: 1.0,
+                alpha: 1.0,
+            };
+            assert_eq!(text(i, DONE_MS), rest);
+        }
+        let end = DONE_MS;
+        assert!((exhale(end) - 1.0).abs() < 1e-6);
+        assert_eq!(dot_light(end).1, 0.0);
+    }
+
+    #[test]
+    fn every_layer_is_continuous_from_its_start_to_rest() {
+        smooth("bloom", bloom_radius, 12.0);
+        smooth("exhale", exhale, 0.002);
+        smooth("light radius", |h| dot_light(h).0, 3.0);
+        smooth("light alpha", |h| dot_light(h).1, 0.006);
+        for i in 0..4 {
+            smooth("text alpha", move |h| text(i, h).alpha, 0.02);
+            smooth("text dy", move |h| text(i, h).dy, 0.4);
+        }
+    }
+
+    fn close(got: f32, want: f32) -> bool {
+        (got - want).abs() < 1e-3
     }
 
     #[test]

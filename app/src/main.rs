@@ -32,14 +32,12 @@ mod intro;
 mod label;
 mod layers;
 mod luna;
-mod memo;
 mod motion;
 mod music;
 mod onsets;
 mod overlay;
 mod palette;
 mod pixels;
-mod plan;
 mod plane;
 mod prep;
 mod progress;
@@ -54,10 +52,8 @@ mod session;
 mod session_draw;
 mod settings;
 mod settings_draw;
-mod shadow;
 mod shapes;
 mod sheet_draw;
-mod stage;
 mod status;
 mod still;
 mod tempo;
@@ -284,19 +280,14 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     unsafe { (sdl.SDL_GL_SwapWindow)(window) };
     let launched = LAUNCHED.get().map_or(0, |at| at.elapsed().as_millis());
     log_line(&format!("first frame at {launched} ms"));
-    // A flat test pattern instead of the screen, to judge the display chain: the env var, or on
-    // the TV (where an app gets no environment) the existence of this file.
-    let gradient = std::env::var_os("TAKT_GRADIENT_TEST").is_some()
-        || std::path::Path::new("/tmp/takt-gradient-test").exists();
-    let gradient_art = gradient.then(|| renderer.upload(&art::gradient_strip(12)));
     let fonts = Fonts::open(sdl, ttf)?;
     if let Some((still, share)) = still.as_ref().and_then(|s| Some((s, s.circle()?))) {
         sheet_draw::circle(&renderer, &fonts, share)?;
         return pixels::save_png(&renderer.read_frame(), &still.path);
     }
     if let (Some(still), Some((dir, span))) = (&still, session) {
-        // No connection, no Luna call, no intro and no test pattern: only the recording.
-        let mut art = Art::new(figure, None);
+        // No connection, no Luna call, no intro: only the recording.
+        let mut art = Art::new(figure);
         return session_draw::shoot(&renderer, &fonts, &mut art, still, &dir, span);
     }
     let daemon = std::env::var("TAKT_DAEMON").unwrap_or_else(|_| DAEMON.to_owned());
@@ -319,13 +310,13 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     );
     let mut last_track = 0;
     let mut stage = Stage::default();
-    // The intro plays on the first frame's picture; real screens wait for it. A screenshot or the
-    // test pattern shows its own picture at once.
-    let played = still.is_none() && !gradient;
+    // The intro plays on the first frame's picture; real screens wait for it. A screenshot shows
+    // its own picture at once.
+    let played = still.is_none();
     if played && play_intro(&sdl, window, &renderer, &figure, Instant::now()) {
         return Ok(());
     }
-    let mut art = Art::new(figure, gradient_art);
+    let mut art = Art::new(figure);
     // The landed figure keeps conducting until the first screen is ready; then the dot turns the
     // room on (see `handover`) and the figure flies into its place.
     let mut beats_heard = false;
@@ -341,7 +332,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
     let mut heard = false;
     let cursor = ffi::webos_cursor();
     let mut idle = idle::Idle::new(Instant::now());
-    let fixed = scene::Fixed::new();
     // Its own fonts: the thread that makes the pictures of a track needs them too.
     let prep = prep::Worker::spawn(
         move || Fonts::open(sdl, ttf),
@@ -550,11 +540,7 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             // An empty screen after this one starts afresh.
             stage.forget();
         } else {
-            stage.update(
-                &view,
-                || Scene::build(&renderer, &fonts, &fixed, &view),
-                started,
-            )?;
+            stage.update(&view, || Scene::build(&renderer, &fonts, &view), started)?;
         }
         stage.advance(started);
         let reaction = screen.react(started, view.playing, stage.in_transition());
@@ -574,7 +560,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
             };
             let (dock_amount, behind) =
                 still.pose(at, &view, &playing, &mut dock, &mut settings, &mut idle);
-            stage.hold_figure(still.flight_ms.is_some_and(|ms| ms < intro::FLIGHT_MS));
             if let Some(ms) = still.flight_ms {
                 stage.start_hand_over(at - Duration::from_secs_f32(ms / 1000.0));
             }
@@ -663,8 +648,6 @@ fn show(sdl: ffi::Sdl, ttf: ffi::Ttf, gl: ffi::Gl, window: *mut c_void) -> Resul
                 hand = Hand::Done;
             }
         }
-        stage.hold_figure(matches!(hand, Hand::Running(begins, _)
-            if started.saturating_duration_since(begins).as_secs_f32() * 1000.0 < intro::FLIGHT_MS));
         // The restart hint's buttons come in softly and leave shorter.
         hint_presence.set(hint.visible(), started);
         let hint_amount = hint_presence.value(started);

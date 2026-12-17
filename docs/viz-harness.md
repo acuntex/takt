@@ -318,29 +318,22 @@ The script prints both hashes. `TAKT_APP_BIN` names another binary.
 ## What a layer costs in frames
 
 The file `/tmp/takt-layers` on the TV (or the variable `TAKT_LAYERS`) lists layers to leave out at
-the next start of the app: `room`, `lights`, `vignette`, `shadow`, `cover`, `ring`, `sheen`,
-`texts`, `figure`, `caption`, `progress`, `brand`, `floor`, `title`, `sky`. The playing screen (the
-new stage) draws only `sky`, `cover`, `title`, `floor`, `texts` and `figure`; the others belong to
-the empty screens. Without it every layer is drawn. `scripts/tv/layer-costs.sh` plays one track per
-variant (`TRACK` is a Music Assistant URI; the environment is that of `scenario.js`) and prints the
-last frame lines of each; without arguments it takes every name from the table in
-`app/src/layers.rs`. `draw` in the frame line is the time up to the swap: when it sits at the
-panel's period (20 ms at 50 Hz) the app waits for a buffer, so the frame cost is in the GPU or the
-compositor and not in the app's CPU.
+the next start of the app: `room`, `brand`, `cover`, `title`, `floor`, `texts`, `figure`, `sky`. The
+playing screen (the new stage) draws `sky`, `cover`, `title`, `floor`, `texts` and `figure`; `room`
+and `brand` belong to the empty screens. Without it every layer is drawn.
+`scripts/tv/layer-costs.sh` plays one track per variant (`TRACK` is a Music Assistant URI; the
+environment is that of `scenario.js`) and prints the last frame lines of each; without arguments it
+takes every name from the table in `app/src/layers.rs`. `draw` in the frame line is the time up to
+the swap: when it sits at the panel's period (20 ms at 50 Hz) the app waits for a buffer, so the
+frame cost is in the GPU or the compositor and not in the app's CPU.
 
-The room was the layer that cost: with it left out the playing screen ran at the panel's 50 Hz, with
-it in about 34 fps. It is now worked out at half the frame's size (960x540) into a texture and
-stretched by one quad, and only when something it is made of changes (the picture, the look, the
-lights, the veil). The dither's blocks are the texels of that field; the quad adds no noise
-(`TAKT_DITHER`: `block`, the default, `pixel` or `off`, see below). `TAKT_ROOM_RES=480` (or the file
-`/tmp/takt-room-res`) makes the field a quarter of the frame, the fallback if half does not keep the
-budget (`draw` p95 about 21 ms, 240 frames per 5 s or more).
+## The empty screens' room
 
-## What the dither does to a gradient
-
-The room's noise is laid in its field, before the field rounds to 8 bits: noise added to a value
-that is already rounded blurs the edge of a step but cannot dither the gradient between two levels.
-`TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV) picks how:
+The empty screens draw Takt's own room through a pass of its own: worked out at half the frame's
+size (960x540) into a texture and stretched by one quad, and only when its picture or its dim (the
+idle veil) changes. Its noise is laid in that field, before the field rounds to 8 bits, so that the
+gradient does not step in whole levels. `TAKT_DITHER` (or the file `/tmp/takt-dither` on the TV)
+picks how:
 
 | Mode    | Noise (triangular)   | Field                                     |
 | ------- | -------------------- | ----------------------------------------- |
@@ -349,96 +342,5 @@ that is already rounded blurs the edge of a step but cannot dither the gradient 
 | `off`   | none                 | half the frame                            |
 
 `pixel` is for comparison only: its field has four times the texels of the default.
-
-A host with GL measures the modes on the gradient test (a dark ramp through the room's pass over the
-top half of the frame). The app needs a daemon to reach its screen; the fake one will do:
-
-```sh
-(cd app && cargo build --release --locked)
-node scripts/app-fake-daemon.js empty 39511 &
-for mode in off pixel block; do
-  TAKT_DAEMON=127.0.0.1:39511 TAKT_GRADIENT_TEST=1 TAKT_DITHER=$mode \
-    TAKT_SHOT=/path/$mode.png ./app/target/release/takt-app
-done
-python3 scripts/dither-ramp.py /path/off.png /path/pixel.png /path/block.png
-```
-
-`scripts/dither-ramp.py` prints, per shot, the RMS distance in levels between the mean of every
-column of the dithered half and the ideal ramp (the strip as the GPU stretches it, then the floor).
-The ideal is worked out in the script from the same formulas as the shader, so a mode whose noise
-does not match its constants in `app/src/dither.rs` shows here. Measured on a desktop GPU:
-
-| Mode    | All channels |
-| ------- | ------------ |
-| `off`   | 0.269        |
-| `pixel` | 0.054        |
-| `block` | 0.073        |
-
-Rounding alone is about 0.29 (a uniform error of one level); a mode near that value does not dither.
-Before the noise moved into the field, `pixel` measured 0.275.
-
-## What a panel may do to the dither
-
-The framebuffer is not what the eye gets: a TV works on the picture after the app, and a stage that
-rounds again can bring back the steps the dither removed. `scripts/viz/panel-model.py` passes the
-same gradient shots through four models of such a stage and prints the ripple that is left:
-
-```sh
-python3 scripts/viz/panel-model.py /path/off.png /path/pixel.png /path/block.png
-```
-
-| Stage     | Stands for                                                                |
-| --------- | ------------------------------------------------------------------------- |
-| `none`    | the shot as it is                                                         |
-| `limited` | a second rounding: full to limited range (16 to 235) and back             |
-| `smooth`  | a noise filter: the mean of a 9x9 box, which takes the grain, then rounds |
-| `quant4`  | fewer bits near black: rounded to steps of 4 levels (6 bits)              |
-
-The ripple is the distance in levels between the mean of every column of the dithered half and the
-ideal ramp, as a moving mean over 16 columns (a contour is wide, the grain is not), peak to peak,
-for the worst channel. Measured on a desktop GPU:
-
-| Mode    | `none` | `limited` | `smooth` | `quant4` |
-| ------- | ------ | --------- | -------- | -------- |
-| `off`   | 0.93   | 1.91      | 0.93     | 3.92     |
-| `pixel` | 0.09   | 0.90      | 0.77     | 2.34     |
-| `block` | 0.16   | 0.83      | 0.61     | 1.73     |
-
-The bar of a stage is its `off` value: what that stage leaves of a gradient with no dither at all. A
-mode near the `off` value of a column shows contours after that stage. The stages are models, not
-measurements of a TV; which one a panel resembles shows only on the panel.
-
-### What one panel did
-
-Seen once, on the maintainer's webOS 4 TV, from the seat. These are observations of one panel, not
-measurements, and nothing in the harness reproduces them:
-
-- The app's frame is not the cause: read back on the TV's GPU, the gradient test measures the same
-  as on the host, and the idle room is the host's picture in about 95 % of its pixels (the app's own
-  shot on each).
-- The panel shows 8 bits: the grey test strip without dither has the steps of the frame, and with
-  the dither it is nearly smooth.
-- The room's dark violet still shows contour lines, at rest and worse while the lights pulse with
-  the music, when the lines move. No picture mode or picture option of the TV changes that.
-- A ramp in the room's violet shows steps with the dither where the grey one does not. The likely
-  reason, not measured: the noise is the same for red, green and blue, so it is noise in brightness
-  only, and a stage that works on colour separately gets no dither there. The models above look at
-  one channel at a time and cannot show this.
-
-What was tried on the room, none of it in the code:
-
-| Change                                             | Seen on the panel                           |
-| -------------------------------------------------- | ------------------------------------------- |
-| Noise of 3 levels in blocks                        | weaker lines, grain too coarse              |
-| Noise per pixel (`pixel`)                          | no difference                               |
-| An ordered pattern in place of the random noise    | the lines came back                         |
-| A room picture of 960x540 in place of 480x270      | a little better                             |
-| A noise of its own per colour, standing            | clearly weaker at rest, more flicker played |
-| ... new noise every frame                          | smoother, but it flickers                   |
-| ... the same noise, its sign turned every frame    | better, and calm                            |
-| ... with the 960x540 picture and 3 levels of noise | weaker again, calm; the moving lines stay   |
-| ... with 5 levels                                  | as with 3                                   |
-
-The best of these weakens the contours and does not remove them. By the code, the room rounds to 8
-bits twice: its picture, then its field, and the dither is built for the second. That a TV rounds a
-third time after the frame is assumed from what the panel showed.
+`TAKT_ROOM_RES=480` (or the file `/tmp/takt-room-res`) makes the field a quarter of the frame. The
+pass and both switches go when the empty screens get the new look.
