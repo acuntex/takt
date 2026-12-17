@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use super::colours::{Scene, Scenes};
 use super::hand::{neighbour, smooth, Hand, Landing, Point, AXIS, CROSSING, RADIUS};
+use super::splash;
 use crate::bar::Place;
 use crate::batch::{Batch, Ink};
 use crate::colours::{CREAM, NEON};
 use crate::music::Facts;
-use crate::palette::mix;
+use crate::palette::{luma, mix, set_luma};
 use crate::viz::Band;
 
 type Rgb = [u8; 3];
@@ -24,6 +25,13 @@ const BAR: f32 = 30.0;
 const FOOT: f32 = 86.0;
 /// The stem's upper end lies this far under the crossing, so that its round cap stays in the bar.
 const STEM_IN: f32 = STROKE / 2.0;
+
+/// What the logo covers in figure units: left, top, right, bottom (the bar tilted, no hand).
+pub fn logo_box() -> (f32, f32, f32, f32) {
+    let (sin, cos) = REST_TILT.to_radians().sin_cos();
+    let (half, lift) = (BAR * cos + STROKE, BAR * sin.abs() + STROKE);
+    (AXIS - half, CROSSING.1 - lift, AXIS + half, FOOT + STROKE)
+}
 
 /// The logo's and the rest pose's tilt in degrees (the right end higher), and the way there.
 const REST_TILT: f32 = -8.0;
@@ -49,6 +57,10 @@ const SOFT: f32 = 0.4;
 /// A known one lights the whole bar this long, and it takes this long back to its colour.
 const FLASH_SECS: f32 = 0.12;
 const FLASH_BACK_SECS: f32 = 0.25;
+/// The splash's landing lights the bar by this much brightness instead (the landing boost).
+const FLASH_Y: f32 = 15.0;
+/// The splash's landing: a one of middle strength, at full share (1.3 x 0.7 at `SQUASH_ONE`).
+const SPLASH_STRENGTH: f32 = 0.5;
 
 /// How much wider and flatter the landing presses the hand at middle strength, and how long: on
 /// beat one and on the others.
@@ -103,6 +115,8 @@ pub enum Pose {
     Rest,
     /// The logo in the brand's colours.
     Logo,
+    /// The start: from the logo up, the landing and up again (see `splash`).
+    Splash,
 }
 
 /// Where the figure stands on the screen, in pixels: its axis, its plane and one unit.
@@ -188,6 +202,8 @@ pub struct Figure {
     earning: bool,
     energy: f32,
     breath: f32,
+    /// Seconds since the splash's landing.
+    flash: Option<f32>,
     last: Option<Instant>,
 }
 
@@ -248,7 +264,25 @@ impl Figure {
             earning: false,
             energy: 0.0,
             breath: 0.0,
+            flash: None,
             last: None,
+        }
+    }
+
+    /// The logo, about to fly the splash.
+    pub fn splash() -> Self {
+        Self {
+            pose: Pose::Logo,
+            hand: Hand::splash(),
+            ..Self::new()
+        }
+    }
+
+    /// A splash on its way ends at once.
+    pub fn skip(&mut self) {
+        self.hand.skip();
+        if self.pose == Pose::Splash {
+            self.rest = 0.0;
         }
     }
 
@@ -282,12 +316,14 @@ impl Figure {
             pose
         };
         let live = self.pose == Pose::Live;
-        let way = if live { -dt } else { dt };
+        let splashing = self.pose == Pose::Splash;
+        let way = if live || splashing { -dt } else { dt };
         self.rest = (self.rest + way / REST_SECS).clamp(0.0, 1.0);
         self.energy = facts.energy;
         for age in [
             self.hit.as_mut().map(|hit| &mut hit.age),
             self.kick.as_mut().map(|kick| &mut kick.age),
+            self.flash.as_mut(),
             Some(&mut self.heard),
         ]
         .into_iter()
@@ -299,9 +335,24 @@ impl Figure {
             mark.age += dt;
         }
 
-        let landing = self.hand.step(dt, facts, place, live);
+        let landing = self.hand.step(dt, facts, place, live || splashing);
+        if let (true, Some(u)) = (splashing, self.hand.splash_at()) {
+            // The bar levels on the splash's own clock.
+            self.rest = 1.0 - (u / splash::LEVELS).min(1.0);
+        }
         let share = if facts.gate { gain } else { 0.0 };
-        if let Some(landing) = landing {
+        if let (true, Some(landing)) = (splashing, landing) {
+            self.hit = Some(Hit {
+                age: landing.age,
+                strength: SPLASH_STRENGTH,
+                share: 1.0,
+                side: 0.0,
+                touched: true,
+                one: true,
+                known: false,
+            });
+            self.flash = Some(landing.age);
+        } else if let Some(landing) = landing {
             self.land(landing, facts, place, share);
         } else if !self.hand.conducting() {
             self.marks.clear();
@@ -440,12 +491,14 @@ impl Figure {
     }
 
     fn bar_colour(&self, scene: &Scene) -> Rgb {
+        let back = |age: f32| ((age - FLASH_SECS) / FLASH_BACK_SECS).clamp(0.0, 1.0);
+        if let Some(age) = self.flash.filter(|age| back(*age) < 1.0) {
+            let lit = (luma(scene.bar) + FLASH_Y * (1.0 - back(age))).min(scene.hand_ceiling);
+            return set_luma(scene.bar, lit);
+        }
         match self.hit.filter(|hit| hit.known) {
-            Some(hit) => {
-                let back = (hit.age - FLASH_SECS) / FLASH_BACK_SECS;
-                mix(scene.known, scene.t, back.clamp(0.0, 1.0))
-            }
-            None => scene.t,
+            Some(hit) => mix(scene.known, scene.bar, back(hit.age)),
+            None => scene.bar,
         }
     }
 
@@ -476,7 +529,9 @@ impl Figure {
         let radius = self.radius(field);
         let at = self.hand.at();
         let falls = self.hand.trail().next().is_some_and(|s| s.known);
-        let hit = self.hit.filter(|_| self.hand.conducting());
+        let hit = self.hit.filter(|_| {
+            self.hand.conducting() || self.flash.is_some_and(|age| age < LAND_ONE_SECS)
+        });
         let down = |secs: f32| hit.filter(|hit| hit.touched && hit.age < secs);
         let lit = down(LIGHT_SECS);
         let ink = coat.ink(|scene| {
@@ -529,8 +584,11 @@ mod tests {
     use crate::batch::tests::{coverage, top};
     use crate::draw::tint;
     use crate::music::{Beat, FPeak, Hit as Heard, Next, Source};
+    use crate::palette::luma;
     use crate::plane::colours::derive;
+    use crate::plane::colours::without_track;
     use crate::plane::hand::ICTUS;
+    use crate::plane::splash;
     use crate::react::BANDS;
     use std::time::Duration;
 
@@ -1482,5 +1540,143 @@ mod tests {
                 assert!(near, "{name}: too wide at {:?}", place(cell));
             }
         }
+    }
+
+    /// A figure in the splash, stepped in 20 ms frames with nothing heard to `until` seconds, in the
+    /// pose `pose_at` gives for each time.
+    fn splashed(until: f32, pose_at: impl Fn(f32) -> Pose) -> Figure {
+        let mut figure = Figure::splash();
+        let base = Instant::now();
+        let mut frame = 0_u32;
+        loop {
+            let t = frame as f32 * 0.02;
+            if t > until + 1e-4 {
+                return figure;
+            }
+            let now = base + Duration::from_secs_f32(t);
+            figure.step(now, &Facts::quiet(), None, 1.0, pose_at(t));
+            frame += 1;
+        }
+    }
+
+    fn drawn_in(figure: &Figure, scene: &Scene) -> Batch {
+        let mut batch = Batch::default();
+        figure.draw(&mut batch, FIELD, scene);
+        batch
+    }
+
+    #[test]
+    fn the_splash_begins_as_the_logo() {
+        let brand = without_track();
+        assert_eq!(
+            drawn_in(&Figure::splash(), &brand).vertices(),
+            drawn_in(&Figure::logo(), &brand).vertices()
+        );
+        let first = splashed(0.0, |_| Pose::Splash);
+        assert_eq!(
+            drawn_in(&first, &brand).vertices(),
+            drawn_in(&Figure::logo(), &brand).vertices()
+        );
+    }
+
+    #[test]
+    fn the_bar_stays_neon_and_flashes_brighter() {
+        let brand = without_track();
+        let at = |u: f32| splashed(u, |_| Pose::Splash);
+        assert_eq!(at(0.5).bar_colour(&brand), NEON);
+        let flash = at(splash::LANDS + FLASH_SECS / 2.0).bar_colour(&brand);
+        assert!(
+            (luma(flash) - luma(NEON) - FLASH_Y).abs() < 1.0,
+            "{flash:?}"
+        );
+        let back = at(splash::LANDS + FLASH_SECS + FLASH_BACK_SECS + 0.02);
+        assert_eq!(back.bar_colour(&brand), NEON);
+        let batch = drawn_in(&at(1.5), &brand);
+        assert_eq!(on_top(&batch, (AXIS, 80.0)), Some(solid(CREAM)));
+        assert_eq!(at(0.5).bar_colour(&scene()), scene().t);
+    }
+
+    #[test]
+    fn the_bar_levels_in_its_time() {
+        assert_eq!(Figure::splash().tee().0, REST_TILT);
+        assert!(splashed(splash::LEVELS, |_| Pose::Splash).tee().0.abs() < 1e-3);
+        let landed = splashed(splash::LANDS + 0.04, |_| Pose::Splash);
+        assert!(landed.tee().1.abs() > 0.1, "{:?}", landed.tee());
+    }
+
+    #[test]
+    fn the_landing_presses_the_hand() {
+        let wide = (AXIS + 1.2 * RADIUS, ICTUS + 0.2 * RADIUS);
+        let pressed = splashed(splash::LANDS + 0.02, |_| Pose::Splash);
+        assert!(on_top(&drawn_in(&pressed, &without_track()), wide).is_some());
+        let round = splashed(splash::LIFTS - 0.02, |_| Pose::Splash);
+        assert_eq!(on_top(&drawn_in(&round, &without_track()), wide), None);
+    }
+
+    #[test]
+    fn into_an_empty_screen_the_logo_returns_from_the_landing() {
+        let pose = |t: f32| {
+            if t < splash::LANDS {
+                Pose::Splash
+            } else {
+                Pose::Logo
+            }
+        };
+        let figure = splashed(splash::LANDS + REST_SECS + 0.04, pose);
+        assert!(
+            (figure.tee().0 - REST_TILT).abs() < 1e-3,
+            "{:?}",
+            figure.tee()
+        );
+        assert_eq!(figure.hand.size(), 0.0);
+    }
+
+    #[test]
+    fn the_splash_begins_as_the_logo_and_a_skip_levels_the_bar() {
+        assert_eq!(Figure::splash().pose, Pose::Logo);
+        let mut figure = Figure::splash();
+        let start = Instant::now();
+        let quiet = Facts::quiet();
+        for ms in (0..=300).step_by(20) {
+            let now = start + std::time::Duration::from_millis(ms);
+            figure.step(now, &quiet, None, 1.0, Pose::Splash);
+        }
+        assert!(figure.rest > 0.0, "the bar still tilts");
+        figure.skip();
+        assert_eq!(figure.rest, 0.0);
+        assert!(figure.hand.splash_at().is_none(), "the splash is over");
+    }
+
+    #[test]
+    fn the_landing_flash_fades_back_in_its_own_time() {
+        let mut scene = derive(None);
+        (scene.bar, scene.hand_ceiling) = ([60, 50, 70], 200.0);
+        let mut figure = Figure::new();
+        figure.flash = Some(FLASH_SECS + FLASH_BACK_SECS / 2.0);
+        let bar = luma(scene.bar);
+        let lit = luma(figure.bar_colour(&scene));
+        assert!(
+            bar + 3.0 * FLASH_Y < scene.hand_ceiling,
+            "no ceiling in the way"
+        );
+        assert!((lit - (bar + FLASH_Y / 2.0)).abs() < 1.0, "{bar} {lit}");
+    }
+
+    #[test]
+    fn after_the_flash_a_known_hit_colours_the_bar_again() {
+        let scene = derive(None);
+        let mut figure = Figure::new();
+        figure.flash = Some(2.0);
+        figure.hit = Some(Hit {
+            age: 0.0,
+            strength: 1.0,
+            share: 1.0,
+            side: 0.0,
+            touched: true,
+            one: true,
+            known: true,
+        });
+        assert_ne!(scene.known, scene.bar);
+        assert_eq!(figure.bar_colour(&scene), scene.known);
     }
 }

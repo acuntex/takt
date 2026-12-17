@@ -18,43 +18,34 @@ exclude_globs = [
 # A mutant that cannot change behaviour is exempted here with its reason. The pattern names the line
 # and column; an edit above it makes it stale, and the mutant comes back as a survivor.
 exclude_re = [
-  # `gains.beat_ramp < beat_ramp.value` against `<=`: when they are equal the else branch restarts
-  # the tween at the same value, which is what the glide's own no-op would leave.
-  '^src/react\.rs:\d+:28: replace < with <= in Engine::step',
+  # The logo's box in `icon::place` is symmetric about the axis and wider than tall: the x offset
+  # `(left + right) / 2 - AXIS` is 0, so its sign and `* unit` against `/ unit` change nothing, and
+  # `bottom - top` against `/` only competes in a `max` the width wins either way.
+  '^src/plane/icon\.rs:17:57: replace - with / in place',
+  '^src/plane/icon\.rs:19:23: replace - with \+ in place',
+  '^src/plane/icon\.rs:19:55: replace \* with / in place',
+  # Both compare a moving amount with a bound it crosses between two frames: `age < LAND_ONE_SECS`
+  # in the figure's head and a dot's distance `> front` in the splash's opening sky differ from
+  # `<=`/`>=` only at the one exact f32 where they are equal, which no frame lands on.
+  '^src/plane/figure\.rs:\d+:\d+: replace < with <= in Figure::head',
+  '^src/plane/sky\.rs:\d+:\d+: replace > with >= in Sky::draw_ring',
+  # The splash's hand path is continuous at each of its four seams (`u < RISE`, `HANG`, `LANDS`,
+  # `LIFTS`): both sides give the same point there, so `<` and `<=` draw the same.
+  '^src/plane/splash\.rs:\d+:\d+: replace < with <= in path',
   # `diff < EPSILON` against `<=`: they differ only for a difference of exactly one machine epsilon,
   # which no target the app sets can produce.
-  '^src/anim\.rs:87:33: replace < with <= in Tween::set',
-  # `Label::set` and `set_face` rasterise through SDL_ttf and upload to GL, which needs a window and a
-  # context; what decides whether they run at all (`Label::stale`) is tested on its own.
-  '^src/label\.rs:\d+:\d+: .*Label::set',
-  # `target > value` against `>=`: they differ only when the two are equal, where the step is zero.
-  '^src/react\.rs:\d+:29: replace > with >= in Follow::step',
-  # The pieces of the nod curve meet at their borders (0 at -120 ms, -0.28 at -50 ms, 1 at 35 ms), and
-  # `smooth` clamps below zero, so `<` against `<=` or `==` gives the same value everywhere.
-  '^src/react\.rs:\d+:11: replace < with (<=|==) in nod_at',
-  '^src/react\.rs:\d+:18: replace < with <= in nod_at',
+  '^src/anim\.rs:112:33: replace < with <= in Tween::set',
   # The bisection of the Bezier curve compares `axis(mid) < x`; at equality both branches move one
   # bound onto the same midpoint, so the result differs by at most 2^-24 in `t`, below what an f32
   # eased value or a pixel can show.
-  '^src/motion\.rs:\d+:\d+: replace < with <= in Bezier::at',
+  '^src/anim\.rs:\d+:\d+: replace < with <= in Bezier::at',
+  # `Label::set` and `set_face` rasterise through SDL_ttf and upload to GL, which needs a window and a
+  # context; what decides whether they run at all (`Label::stale`) is tested on its own.
+  '^src/label\.rs:\d+:\d+: .*Label::set',
   # The binary search in `ellipsize` ends only if `low` and `high` close in: with `<` turned into `<=`,
   # or its midpoint or step changed, the loop never ends (the run reports a timeout), so no test can
   # pin it.
   '^src/wrap\.rs:\d+:\d+: replace (< with <=|\+ with \*|- with [+/]) in ellipsize',
-  # `len > 0.0` against `>=` in `Path::at`: a zero-length pair has the same point at both ends, so the
-  # dot sits on `a` whatever `t` is (0, or 1 from the NaN that `0 / 0` gives); no input tells them apart.
-  '^src/figure\.rs:\d+:32: replace > with >= in Path::at',
-  # `ms < 35.0` against `<=` in `pop`: at exactly 35 ms the rise and the fall both give `peak`, so the
-  # curve is continuous there.
-  '^src/figure\.rs:\d+:18: replace < with <= in pop',
-  # `ms < RISE_MS` and `ms < LAND_MS` against `<=` in `phase`: the pieces meet at their borders (3.0 at
-  # 375 ms and 8.0 at 1500 ms, exactly, in f32), so both sides give the same value there.
-  '^src/intro\.rs:\d+:18: replace < with <= in phase',
-  # `(count - 1) as f32 + share` in `Engine::sway`: with `-` turned into `+`, or the `+` into `-`, the
-  # angle moves by a whole turn (2 pi) or is mirrored around a multiple of pi, and `cos` gives the same
-  # value for both; only f32 rounding (about 1e-7 degrees) differs.
-  '^src/react\.rs:\d+:28: replace - with \+ in Engine::sway',
-  '^src/react\.rs:\d+:40: replace \+ with - in Engine::sway',
   # `target > value` in the dancer's `follow` picks the time constant: at `target == value` the step
   # is 0 whichever is used. In `nearest_start` a tie of two f32 distances would pick the earlier or
   # the later of two path seconds that sit on the same point.
@@ -63,12 +54,6 @@ exclude_re = [
   # `target > self.c` in `Confidence::step` picks the follower's time constant: at `target == c` the
   # step `(target - c) * ...` is 0 whichever constant is used.
   '^src/onsets\.rs:\d+:\d+: replace > with >= in Confidence::step',
-  # An onset is dropped at `> 100 ms` late, not `>= 100 ms`: they differ at exactly 100.0 ms of f32
-  # time, which no clock produces twice. Likewise `< NOD_OVER_MS` only bounds how long a fired onset
-  # is kept (its nod is under 1e-4 long before), and `ms < 35.0` in `onset_nod_at` meets the next
-  # branch at 1.0 either way.
-  '^src/react\.rs:\d+:\d+: replace > with >= in Engine::fire_onsets',
-  '^src/react\.rs:\d+:\d+: replace < with <= in (Engine::fire_onsets|onset_nod_at)',
   # `>= 0.0` against `> 0.0` in the batch's `inside`: it differs only for a point exactly on an edge of
   # a candidate ear. On the diagonal, that point's own edges run outside the otherwise empty triangle,
   # so the ear lies inside the polygon and cutting it first or later fills the same area; on an outer
@@ -123,13 +108,13 @@ exclude_re = [
   # `flown - age` in `Hand::step`: a beat that sounds at this very moment has the age 0, and with `/`
   # the hand would fly for ever (the run reports a timeout), so no test can pin it.
   '^src/plane/hand\.rs:\d+:28: replace - with / in Hand::step',
-  # The stage's drawing (`Stage::draw`, `draw_track`, `draw_cover`, `write_texts`, `draw_texts`,
-  # `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
+  # The stage's drawing (`Stage::draw`, `draw_splash`, `draw_track`, `draw_cover`, `write_texts`,
+  # `draw_texts`, `draw_mark`, `put`, `Text`, `Stage::take`) uploads and draws through the GL renderer, which needs a
   # window and a context; what it draws is decided by tested functions (`Change`, `Stage::wants` and
   # `accepts`, `Stage::change`, `moves`, `title` and `circle`, `lay_sky`,
   # `floor::rects`, `title::baselines`, `texts::places`, `texts::bars` and `dot`, `Dim::step`).
   # `Label::size` is only ever set by `Label::set`, exempted above.
-  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
+  '^src/plane/stage\.rs:\d+:\d+: .*\b(Text::of|Text::draw|Text::width|Stage::take|Stage::draw|Stage::draw_splash|Stage::draw_track|Stage::draw_cover|write_texts|draw_texts|draw_mark|put)\b',
   '^src/label\.rs:\d+:\d+: replace Label::size',
   # `SIZES.len() - 1` against `/` in `title::fit`: the loop then also tries the smallest size, where
   # it returns exactly what the code after the loop gives for a title that fits, and skips the rest.

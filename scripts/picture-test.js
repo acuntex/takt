@@ -29,7 +29,7 @@ const STILLS = {
   "session-20.5": session(20.5),
   "session-22.9": session(22.9),
   shapes: { TAKT_SHOT_SHAPES: "1" },
-  intro: { TAKT_SHOT_INTRO_MS: "600" },
+  splash: { TAKT_SHOT_SPLASH_MS: "1500" },
   // Nothing listens on that port: the screen without a daemon, with the card over it.
   about: { TAKT_SETTINGS: "about", TAKT_DAEMON: "127.0.0.1:9" },
 };

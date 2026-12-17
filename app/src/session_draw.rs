@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::dock::{Dock, Playing};
 use crate::draw::Renderer;
-use crate::frame_draw::{Art, Moment, Opening};
+use crate::frame_draw::{Art, Moment};
 use crate::pixels;
 use crate::plane::stage::{make, Stage as Plane};
 use crate::session::{Player, Span};
@@ -41,7 +41,7 @@ pub fn shoot(
         if let Some(content) = plane.wants(&view) {
             plane.take(renderer, make(fonts, content)?);
         }
-        let reaction = player.react(now, view.playing, false);
+        player.listen(now, view.playing);
         plane.step(now, &view, player.facts());
         let Some(n) = frame else {
             continue;
@@ -56,9 +56,6 @@ pub fn shoot(
             now,
             view: &view,
             playing: &playing,
-            reaction: &reaction,
-            opening: Opening::Done,
-            beats_heard: false,
             dock: (&dock, 0.0),
             settings: (&settings, 0.0),
             hint: None,

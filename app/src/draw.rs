@@ -117,7 +117,7 @@ void main() {
 ));
 
 /// A rectangle in screen pixels, from the top left.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,

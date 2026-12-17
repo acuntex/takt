@@ -3,8 +3,10 @@
 //! on the TV.
 //!
 //! - `TAKT_SHOT=<path>`: save one frame there and end.
-//! - `TAKT_SHOT_INTRO_MS=<ms>`: the intro at that time on a fixed clock, without waiting.
-//! - `TAKT_SHOT_FLIGHT_MS=<ms>`: the intro's flight that long after the landing.
+//! - `TAKT_SHOT_SPLASH_MS=<ms>`: the splash at that time on a fixed clock, without waiting (it
+//!   ends at 1800).
+//! - `TAKT_SHOT_ICON=<side>`: the app icon of that side, drawn 4 times as large in the top left
+//!   (`scripts/app-splash.py --square` makes the icon of it).
 //! - `TAKT_SHOT_MIN_MS=<ms>`: hold the still back that long; a change before it does not count.
 //! - `TAKT_SHOT_AFTER_MS=<ms>`: the animations that far in.
 //! - `TAKT_SHOT_QUIET_S=<s>`: the screen that many seconds without input; a pause of 600 s or
@@ -42,8 +44,8 @@ use crate::{dock_draw, restart, screen};
 /// What the `TAKT_*` switches ask for. Read once at the start.
 pub struct Still {
     pub path: PathBuf,
-    pub intro_ms: Option<f32>,
-    pub flight_ms: Option<f32>,
+    pub splash_ms: Option<f32>,
+    pub icon: Option<f32>,
     min_ms: u64,
     after_ms: u64,
     quiet_s: Option<f32>,
@@ -80,8 +82,8 @@ impl Still {
         let float = |name: &str| get(name).and_then(|v| v.parse::<f32>().ok());
         Some(Self {
             path,
-            intro_ms: float("TAKT_SHOT_INTRO_MS"),
-            flight_ms: float("TAKT_SHOT_FLIGHT_MS"),
+            splash_ms: float("TAKT_SHOT_SPLASH_MS"),
+            icon: float("TAKT_SHOT_ICON"),
             min_ms: number("TAKT_SHOT_MIN_MS").unwrap_or(0),
             after_ms: number("TAKT_SHOT_AFTER_MS").unwrap_or(0),
             quiet_s: float("TAKT_SHOT_QUIET_S"),

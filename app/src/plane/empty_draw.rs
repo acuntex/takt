@@ -1,16 +1,18 @@
 //! Draws a screen without a track on the stage: the resting sky with its ring, the floor, the
 //! title with its hint and identity below the plane, the running dots, the key hints and the logo.
 
-use super::colours::without_track;
+use super::colours::{without_track, Scenes};
 use super::figure::Figure;
 use super::layout::Layout;
 use super::legend::{self, Cap};
 use super::sky::Sky;
+use super::splash::Splash;
 use super::stage::Words;
 use super::{cover, empty, floor, title};
 use crate::batch::Batch;
 use crate::colours::{BRAND_DUSK, CREAM, EMPTY_DOTS, NEON, SAND};
 use crate::draw::{tint, Rect, Renderer};
+use crate::draw::{HEIGHT, WIDTH};
 use crate::label::Label;
 use crate::layers::Layer;
 use crate::palette::{mix, scale};
@@ -26,10 +28,18 @@ const LEGEND: f32 = 0.55;
 /// What the screens without a track keep from frame to frame.
 pub(super) struct EmptyScreen {
     sky: Sky,
-    logo: Figure,
     /// The words on the caps and beside them.
     keys: [(Label, Label); 3],
     batch: Batch,
+}
+
+/// What one frame of the splash shows.
+pub(super) struct SplashFrame<'a> {
+    pub layout: Layout,
+    pub splash: &'a Splash,
+    pub figure: &'a Figure,
+    /// Outside and inside the circle of a track's colours.
+    pub scenes: Scenes<'a>,
 }
 
 /// What one frame of an empty screen shows.
@@ -40,8 +50,8 @@ pub(super) struct Frame<'a> {
     pub seconds: f32,
     /// The words' pictures, once they are made.
     pub words: Option<&'a Words>,
-    /// Whether the logo is drawn (not while the intro's figure flies to it).
-    pub figure: bool,
+    /// The stage's figure, in the logo's pose.
+    pub figure: &'a Figure,
     /// Whether the key hints show (not under the controls or Settings).
     pub hints: bool,
 }
@@ -50,7 +60,6 @@ impl EmptyScreen {
     pub fn new() -> Self {
         Self {
             sky: Sky::resting(EMPTY_DOTS),
-            logo: Figure::logo(),
             keys: std::array::from_fn(|_| (Label::new(), Label::new())),
             batch: Batch::default(),
         }
@@ -69,11 +78,11 @@ impl EmptyScreen {
         if renderer.layer(Layer::Sky) {
             self.batch.clear();
             let ring = words.ring.then(|| empty::ring(frame.seconds));
-            self.sky.draw_ring(&mut self.batch, layout, ring);
-            if frame.figure {
-                self.logo
-                    .cut_out(&mut self.batch, layout.figure(), &colours);
-            }
+            self.sky
+                .draw_ring(&mut self.batch, layout, ring, f32::INFINITY);
+            frame
+                .figure
+                .cut_out(&mut self.batch, layout.figure(), &colours);
             renderer.batch(&self.batch);
             if let Some((texture, left, top)) = frame.words.and_then(|w| w.cut_out.as_ref()) {
                 let rect = Rect {
@@ -97,12 +106,52 @@ impl EmptyScreen {
         if frame.hints {
             self.legends(renderer, fonts, frame.kind)?;
         }
-        if frame.figure && renderer.layer(Layer::Figure) {
+        if renderer.layer(Layer::Figure) {
             self.batch.clear();
-            self.logo.draw(&mut self.batch, layout.figure(), &colours);
+            frame
+                .figure
+                .draw(&mut self.batch, layout.figure(), &colours);
             renderer.batch(&self.batch);
         }
         Ok(())
+    }
+
+    /// The splash: the dark, the resting dots as far as its front, the neon line, the floor as far
+    /// as it has dropped in, and the figure. Colours by the circle the renderer holds.
+    pub fn draw_splash(&mut self, renderer: &Renderer, frame: &SplashFrame) {
+        let (layout, scenes) = (frame.layout, frame.scenes);
+        renderer.clear(scenes.old.sky);
+        if renderer.layer(Layer::Sky) {
+            self.batch.clear();
+            let screen = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: WIDTH as f32,
+                h: HEIGHT as f32,
+            };
+            self.batch.rect(screen, 0.0, scenes.ink(|s| s.sky));
+            let front = frame.splash.front();
+            self.sky.draw_ring(&mut self.batch, layout, None, front);
+            frame
+                .figure
+                .cut_out(&mut self.batch, layout.figure(), scenes);
+            renderer.batch(&self.batch);
+        }
+        if renderer.layer(Layer::Floor) {
+            self.batch.clear();
+            if let Some(floor) = frame.splash.floor(layout) {
+                self.batch.rect(floor, 0.0, scenes.ink(|s| s.floor));
+            }
+            if let Some(line) = frame.splash.line(layout) {
+                self.batch.rect(line, 0.0, tint(NEON, 1.0));
+            }
+            renderer.batch(&self.batch);
+        }
+        if renderer.layer(Layer::Figure) {
+            self.batch.clear();
+            frame.figure.draw(&mut self.batch, layout.figure(), scenes);
+            renderer.batch(&self.batch);
+        }
     }
 
     fn words(&mut self, renderer: &Renderer, frame: &Frame, shown: &Words, dots: bool) {

@@ -202,11 +202,15 @@ impl Sky {
         }
     }
 
-    /// Puts the resting dots into `batch`, grown where the slow ring of radius `ring` stands.
-    pub fn draw_ring(&self, batch: &mut Batch, layout: Layout, ring: Option<f32>) {
+    /// Puts the resting dots into `batch`, grown where the slow ring of radius `ring` stands; those
+    /// farther than `front` from the figure's axis on the plane are not open yet.
+    pub fn draw_ring(&self, batch: &mut Batch, layout: Layout, ring: Option<f32>, front: f32) {
         let centre = (layout.x(CENTRE), layout.plane());
         for dot in &self.dots {
             let at = (dot.x + layout.dx, dot.y + layout.dy);
+            if (at.0 - centre.0).hypot(at.1 - centre.1) > front {
+                continue;
+            }
             let grown = ring.map_or(0.0, |ring| {
                 empty::swell((at.0 - centre.0).hypot(at.1 - centre.1), ring)
             });
@@ -325,7 +329,7 @@ mod tests {
         assert!(sky.dots.iter().all(|d| d.radius == R_REST));
         let widest = |ring| {
             let mut batch = Batch::default();
-            sky.draw_ring(&mut batch, REST, ring);
+            sky.draw_ring(&mut batch, REST, ring, f32::INFINITY);
             batch
                 .vertices()
                 .iter()
@@ -347,10 +351,10 @@ mod tests {
                 // Just inside its edge with the ring's whole growth, and only then.
                 let probe = (at.0 + dot.radius + 3.5, at.1);
                 let mut batch = Batch::default();
-                sky.draw_ring(&mut batch, layout, Some(ring + 0.01));
+                sky.draw_ring(&mut batch, layout, Some(ring + 0.01), f32::INFINITY);
                 assert!(top(&batch, probe).is_some(), "{at:?}");
                 batch.clear();
-                sky.draw_ring(&mut batch, layout, None);
+                sky.draw_ring(&mut batch, layout, None, f32::INFINITY);
                 assert!(top(&batch, probe).is_none(), "{at:?}");
             }
         }
@@ -812,5 +816,38 @@ mod tests {
         let mut rest = Batch::default();
         sky.draw(&mut rest, REST, &Swell::new(), 1.0, Side::Both);
         assert_ne!(rest.vertices()[0].pos, batch.vertices()[0].pos);
+    }
+
+    #[test]
+    fn the_front_leaves_out_the_dots_beyond_it() {
+        let sky = Sky::resting([40, 28, 62]);
+        let discs = |front: f32| {
+            let mut batch = Batch::default();
+            sky.draw_ring(&mut batch, REST, None, front);
+            batch.vertices().len()
+        };
+        let (none, some, all) = (discs(0.0), discs(300.0), discs(f32::INFINITY));
+        assert_eq!(none, 0);
+        assert!(0 < some && some < all, "{some} of {all}");
+        assert_eq!(all, discs(4000.0));
+    }
+
+    #[test]
+    fn only_the_dots_inside_the_front_are_open() {
+        let sky = Sky::resting([200, 200, 200]);
+        let centre = (REST.x(CENTRE), REST.plane());
+        let front = 500.0;
+        let inside = sky
+            .dots
+            .iter()
+            .filter(|d| (d.x - centre.0).hypot(d.y - centre.1) <= front)
+            .count();
+        let drawn = |front: f32| {
+            let mut batch = Batch::default();
+            sky.draw_ring(&mut batch, REST, None, front);
+            batch.vertices().len()
+        };
+        assert!(inside > 0 && inside < sky.dots.len());
+        assert_eq!(drawn(front) * sky.dots.len(), drawn(f32::INFINITY) * inside);
     }
 }

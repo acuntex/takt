@@ -29,11 +29,6 @@ impl Loudness {
         }
     }
 
-    /// Back to the start, as on a reconnect. A track change does not call it.
-    pub fn reset(&mut self) {
-        *self = Self::new();
-    }
-
     pub fn bounds(&self) -> (f32, f32) {
         (self.lo, self.hi)
     }
@@ -97,10 +92,6 @@ impl Quiet {
         }
         self.on
     }
-
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 const BAND_TAU: f32 = 120.0;
@@ -131,10 +122,6 @@ impl Bands {
             *m = target(band);
         }
         Self { mean }
-    }
-
-    pub fn reset(&mut self) {
-        *self = Self::new();
     }
 
     /// Takes one spectrum frame (0 to 1 per band) that lasted `dt` seconds.
@@ -235,15 +222,6 @@ mod tests {
         run(&mut cal, 0.6, 2000.0);
         let (lo, hi) = cal.bounds();
         assert!(hi - lo >= MIN_SPAN - 1e-6, "{lo} {hi}");
-    }
-
-    #[test]
-    fn a_reset_goes_back_to_the_start() {
-        let mut cal = Loudness::new();
-        run(&mut cal, 0.9, 60.0);
-        assert_ne!(cal.bounds(), (0.46, 0.80));
-        cal.reset();
-        assert_eq!(cal.bounds(), (0.46, 0.80));
     }
 
     fn quiet_run(q: &mut Quiet, x: f32, secs: f32) {
@@ -448,25 +426,6 @@ mod tests {
             q.step(SILENCE, (0.05, 0.30), 0.01);
         }
         assert!(!q.is_quiet());
-    }
-
-    #[test]
-    fn a_reset_clears_the_quiet_state() {
-        let mut q = Quiet::default();
-        quiet_run(&mut q, 0.30, 1.2);
-        assert!(q.is_quiet());
-        q.reset();
-        assert_eq!(q, Quiet::default());
-        assert!(!q.is_quiet());
-    }
-
-    #[test]
-    fn a_reset_gives_the_bands_their_targets_back() {
-        let mut bands = Bands::new();
-        bands.step(&[1.0; BANDS], 100.0);
-        assert_ne!(bands, Bands::new());
-        bands.reset();
-        assert_eq!(bands, Bands::new());
     }
 
     #[test]

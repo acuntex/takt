@@ -5,13 +5,13 @@
 
 use std::time::Instant;
 
-use super::change::{Art, Change, Target};
-use super::colours::{self, without_track, Scene, Scenes};
+use super::change::{Art, Change, Gate, Target};
+use super::colours::{self, Scene, Scenes};
 use super::cover::{Groove, Moves};
 use super::cutout::{self, CutOut};
 use super::dim::{Dim, Light};
 use super::empty;
-use super::empty_draw::{self, EmptyScreen};
+use super::empty_draw::{self, EmptyScreen, SplashFrame};
 use super::figure::{Figure, Pose};
 use super::floor::Kicks;
 use super::hand::Landing;
@@ -20,6 +20,7 @@ use super::layout::{Layout, CENTRE, PLANE};
 use super::legend::Visit;
 use super::mist::{Burst, Mist};
 use super::sky::{Side, Sky, Zones};
+use super::splash::Splash;
 use super::texts::Mark;
 use super::title::{self, Fitted};
 use super::wave::Swell;
@@ -38,10 +39,6 @@ use crate::react::BANDS;
 use crate::screen::{Cover, Empty, Mode, View};
 use crate::text::{Face, Fonts};
 use crate::wrap;
-
-/// Where the intro's figure lands (left, top, side), the colours it settles into and the alpha its
-/// stroke ends at.
-pub type FigureTarget = ((f32, f32, f32), [u8; 3], [u8; 3], f32);
 
 /// An empty screen and what is known for its words.
 #[derive(Clone, Debug, PartialEq)]
@@ -346,6 +343,8 @@ pub struct Stage {
     origin: Instant,
     /// Since then, at this frame.
     seconds: f32,
+    /// The start's splash, until it is over.
+    splash: Option<Splash>,
     visit: Visit,
     empty: EmptyScreen,
     layout: Layout,
@@ -397,6 +396,7 @@ impl Stage {
         Self {
             origin,
             seconds: 0.0,
+            splash: None,
             visit: Visit::default(),
             empty: EmptyScreen::new(),
             layout: Layout::at(0.0),
@@ -435,6 +435,33 @@ impl Stage {
             floor: Batch::default(),
             front: Batch::default(),
             fog: Batch::default(),
+        }
+    }
+
+    /// A stage that begins with the splash.
+    pub fn with_splash(origin: Instant) -> Self {
+        Self {
+            splash: Some(Splash::new()),
+            figure: Figure::splash(),
+            ..Self::new(origin)
+        }
+    }
+
+    /// Whether the splash is still on.
+    pub fn splashing(&self) -> bool {
+        self.splash.is_some()
+    }
+
+    /// Ends the splash at once, in the state it ends in: the logo on a screen without a track.
+    pub fn skip(&mut self, view: &View) {
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        splash.skip();
+        if idle(view).is_some() {
+            self.figure = Figure::logo();
+        } else {
+            self.figure.skip();
         }
     }
 
@@ -564,15 +591,29 @@ impl Stage {
         });
         self.last = Some(now);
         self.seconds = now.saturating_duration_since(self.origin).as_secs_f32();
-        self.layout = Layout::at(self.seconds);
+        let drift = Layout::at(self.seconds);
+        let gate = self.splash.as_mut().map_or(Gate::OPEN, |splash| {
+            splash.step(dt);
+            Gate {
+                colour: splash.landed(),
+                rise: splash.over(),
+            }
+        });
+        self.layout = self.splash.map_or(drift, |splash| splash.layout(drift));
+        self.change.hold(gate);
         self.change(dt, view);
         self.mode = held_mode(self.change.settled(), self.mode, view.mode);
         // Nothing plays on an empty screen, whatever is left of the music's facts.
         let facts = facts.filter(|_| idle(view).is_none());
         let gain = view.beat_reaction.gain();
-        let mut landing = None;
+        let figure_pose = figure_pose(self.splash, idle(view).is_some(), self.mode);
+        let quiet = Facts::quiet();
+        let (heard, at) = facts.as_ref().map_or((&quiet, None), |(f, p)| (f, *p));
+        let landing = self.figure.step(now, heard, at, gain, figure_pose);
+        if self.splash.is_some_and(|splash| splash.over()) {
+            self.splash = None;
+        }
         if let Some((facts, place)) = &facts {
-            landing = self.figure.step(now, facts, *place, gain, pose(self.mode));
             let playing = matches!(self.mode, Mode::Playing);
             self.moves = self.groove.step(dt, facts, *place, gain, playing);
             self.tick = title::tick(facts, Groove::locked(facts, playing), gain);
@@ -646,33 +687,22 @@ impl Stage {
         }
     }
 
-    /// Where the old intro's figure lands: the new figure's logo square, in its colours.
-    pub fn flight_target(&self, view: &View) -> FigureTarget {
-        let field = self.layout.figure();
-        let side = 100.0 * field.unit;
-        let scene = match view.mode {
-            Mode::Brand(_) => without_track(),
-            Mode::Playing | Mode::Paused | Mode::Offline => view.scene,
-        };
-        let left = field.x - side / 2.0;
-        let top = field.plane - 25.0 * field.unit;
-        ((left, top, side), scene.t, scene.hand_low, 1.0)
-    }
-
-    /// The frame. `figure` false leaves the figure out (the old intro's flight is on its way);
-    /// `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
+    /// The frame. `hints` false leaves out an empty screen's key hints (the controls or Settings are up).
     pub fn draw(
         &mut self,
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
-        figure: bool,
         hints: bool,
     ) -> Result<(), String> {
         let kind = match view.mode {
             Mode::Brand(kind) => Some(kind),
             _ => None,
         };
+        if self.splash.is_some() {
+            self.draw_splash(renderer);
+            return Ok(());
+        }
         // Told of every frame, so that a screen that comes back shows its hints again.
         let fresh = self.visit.shows(kind, self.seconds);
         if let Some(kind) = kind {
@@ -685,16 +715,37 @@ impl Stage {
                     .as_ref()
                     .filter(|i| i.0.kind == kind)
                     .map(|i| &i.1),
-                figure,
+                figure: &self.figure,
                 hints: hints && fresh,
             };
             return self.empty.draw(renderer, fonts, &frame);
         }
         renderer.set_circle(self.circle());
-        let drawn = self.draw_track(renderer, fonts, view, figure);
+        let drawn = self.draw_track(renderer, fonts, view);
         renderer.set_circle(Circle::default());
         renderer.set_veil(0.0);
         drawn
+    }
+
+    /// The splash's frame; it needs no fonts, so it is also the first frame of all.
+    pub fn draw_splash(&mut self, renderer: &Renderer) {
+        let Some(splash) = &self.splash else {
+            return;
+        };
+        let (old, new) = self.change.scenes();
+        let (old, new) = (*old, *new);
+        let frame = SplashFrame {
+            layout: self.layout,
+            splash,
+            figure: &self.figure,
+            scenes: Scenes {
+                old: &old,
+                new: &new,
+            },
+        };
+        renderer.set_circle(self.circle());
+        self.empty.draw_splash(renderer, &frame);
+        renderer.set_circle(Circle::default());
     }
 
     /// The frame of a track, back to front.
@@ -703,7 +754,6 @@ impl Stage {
         renderer: &Renderer,
         fonts: &Fonts,
         view: &View,
-        figure: bool,
     ) -> Result<(), String> {
         let (old, new) = self.change.scenes();
         let (old, new) = (*old, *new);
@@ -728,7 +778,7 @@ impl Stage {
             renderer.batch(&self.back);
         }
         if renderer.layer(Layer::Sky) {
-            self.lay_sky(scenes, figure);
+            self.lay_sky(scenes);
             renderer.batch(&self.sky);
             if let Some((words, down)) = self.title() {
                 if let Some((texture, left, top)) = &words.cut_out {
@@ -824,7 +874,7 @@ impl Stage {
             }
         }
         dim(light.figure);
-        if figure && renderer.layer(Layer::Figure) {
+        if renderer.layer(Layer::Figure) {
             self.front.clear();
             self.figure.draw(&mut self.front, layout.figure(), scenes);
             renderer.batch(&self.front);
@@ -839,7 +889,7 @@ impl Stage {
 
     /// Puts the sky's dots into its batch, and over them the cut-outs around the cover and, where
     /// it is drawn, the figure.
-    fn lay_sky(&mut self, scenes: Scenes, figure: bool) {
+    fn lay_sky(&mut self, scenes: Scenes) {
         self.sky.clear();
         let (layout, grow) = (self.layout, self.change.dots());
         match &self.shown.dots {
@@ -870,10 +920,7 @@ impl Stage {
         if let Some(moves) = self.moves() {
             cover::cut_out(&mut self.sky, layout, &moves, scenes.ink(|s| s.sky));
         }
-        if figure {
-            let field = layout.figure();
-            self.figure.cut_out(&mut self.sky, field, scenes);
-        }
+        self.figure.cut_out(&mut self.sky, layout.figure(), scenes);
     }
 
     /// The cover, or the sleeve with its initials.
@@ -1040,11 +1087,21 @@ fn burst(landing: Option<Landing>, facts: &Facts) -> Option<Burst> {
     })
 }
 
+/// The figure's pose: in the splash it flies it, on a screen without a track only up to the
+/// landing; otherwise the mode's.
+fn figure_pose(splash: Option<Splash>, empty: bool, mode: Mode) -> Pose {
+    match splash {
+        Some(splash) if !(splash.over() || empty && splash.landed()) => Pose::Splash,
+        _ => pose(mode),
+    }
+}
+
 /// The figure conducts while a track plays and rests otherwise.
 fn pose(mode: Mode) -> Pose {
     match mode {
         Mode::Playing => Pose::Live,
-        Mode::Paused | Mode::Offline | Mode::Brand(_) => Pose::Rest,
+        Mode::Paused | Mode::Offline => Pose::Rest,
+        Mode::Brand(_) => Pose::Logo,
     }
 }
 
@@ -1088,6 +1145,7 @@ fn put(
 
 #[cfg(test)]
 mod tests {
+    use super::super::colours::without_track;
     use super::*;
     use crate::screen::Screen;
     use std::sync::Arc;
@@ -1257,13 +1315,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flight_to_an_empty_screen_lands_in_the_brand_s_colours() {
-        let stage = Stage::new(Instant::now());
-        let (_, t, hand, _) = stage.flight_target(&empty_view(Empty::Nothing));
-        assert_eq!((t, hand), (crate::colours::CREAM, crate::colours::NEON));
-    }
-
-    #[test]
     fn a_palette_or_state_change_wants_no_new_plan() {
         let mut stage = Stage::new(Instant::now());
         let playing = view(Mode::Playing);
@@ -1353,22 +1404,6 @@ mod tests {
     }
 
     #[test]
-    fn the_flight_lands_on_the_figure_s_logo_square() {
-        let stage = Stage::new(Instant::now());
-        let v = view(Mode::Playing);
-        let ((left, top, side), t, hand, alpha) = stage.flight_target(&v);
-        let field = Layout::at(0.0).figure();
-        assert!(
-            (left + side / 2.0 - field.x).abs() < 1e-3,
-            "centred on the axis"
-        );
-        // The bar's top edge, 25 of the logo's 100 units, lies on the plane.
-        assert!((top + side * 0.25 - field.plane).abs() < 1e-3);
-        assert!((side - 100.0 * field.unit).abs() < 1e-3);
-        assert_eq!((t, hand, alpha), (v.scene.t, v.scene.hand_low, 1.0));
-    }
-
-    #[test]
     fn a_recorded_session_has_a_stage_with_known_beats() {
         use crate::session::Player;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/session");
@@ -1379,7 +1414,7 @@ mod tests {
         for ms in (0..21_000_u32).step_by(20) {
             let now = player.at(f64::from(ms));
             let v = player.view(now).unwrap();
-            player.react(now, v.playing, false);
+            player.listen(now, v.playing);
             stage.step(now, &v, player.facts());
             view = Some(v);
         }
@@ -1406,7 +1441,7 @@ mod tests {
                 let now = player.at(f64::from(ms));
                 let mut v = player.view(now).unwrap();
                 v.beat_reaction = reaction;
-                player.react(now, v.playing, false);
+                player.listen(now, v.playing);
                 stage.step(now, &v, player.facts());
                 kicked |= stage.kicks.level() > 0.0;
                 lit |= stage.reacting.line.is_some();
@@ -1732,10 +1767,19 @@ mod tests {
         let mut v = view(Mode::Playing);
         v.cover = cover_image();
         let mut empty = Stage::new(Instant::now());
-        empty.lay_sky((&v.scene).into(), false);
-        assert!(empty.sky.vertices().is_empty(), "no cover yet, no dots");
+        empty.lay_sky((&v.scene).into());
+        let mut figure = Batch::default();
+        let scene = Scenes::from(&v.scene);
+        empty
+            .figure
+            .cut_out(&mut figure, empty.layout.figure(), scene);
+        assert_eq!(
+            empty.sky.vertices(),
+            figure.vertices(),
+            "no cover yet, no dots"
+        );
         let (mut stage, _) = standing(&v);
-        stage.lay_sky((&v.scene).into(), false);
+        stage.lay_sky((&v.scene).into());
         let Some(Dots::Cover(sky)) = &stage.shown.dots else {
             panic!("the cover's dots");
         };
@@ -1759,22 +1803,22 @@ mod tests {
             dots(&new, Side::New),
         );
         let after = dots(&new, Side::Both);
-        stage.lay_sky((&old).into(), false);
+        stage.lay_sky((&old).into());
         assert_eq!(stage.sky.vertices()[..alone.len()], alone);
         let both = Scenes {
             old: &old,
             new: &new,
         };
-        stage.lay_sky(both, false);
+        stage.lay_sky(both);
         let n = outside.len();
         assert_eq!(stage.sky.vertices()[..n], outside);
         assert_eq!(stage.sky.vertices()[n..n + inside.len()], inside);
-        stage.lay_sky((&new).into(), false);
+        stage.lay_sky((&new).into());
         assert_eq!(stage.sky.vertices()[..after.len()], after);
         // Marked, to see that the next frame does not make them again.
         let marked = Sky::sleeve(&zones, sleeve_colours(&old));
         stage.sleeves[0].as_mut().unwrap().1 = marked;
-        stage.lay_sky((&new).into(), false);
+        stage.lay_sky((&new).into());
         assert_eq!(stage.sky.vertices()[..alone.len()], alone);
     }
 
@@ -1841,7 +1885,7 @@ mod tests {
         let free = |at, sky: &Batch| top(sky, at).is_none_or(|c| c == [r, g, b, 255]);
         for (dx, dy) in [(0.0, 0.0), (32.0, 12.0), (-32.0, -12.0), (32.0, -12.0)] {
             stage.layout = Layout { dx, dy };
-            stage.lay_sky((&v.scene).into(), true);
+            stage.lay_sky((&v.scene).into());
             let cover = cover::rect(stage.layout);
             for i in 0..=80 {
                 let along = i as f32 * 7.0;
@@ -1870,9 +1914,126 @@ mod tests {
             }
             assert!(seen > 20, "the figure rises above the plane");
         }
-        // Without the figure its place has dots.
-        let with = stage.sky.vertices().len();
-        stage.lay_sky((&v.scene).into(), false);
-        assert!(stage.sky.vertices().len() < with);
+    }
+
+    #[test]
+    fn frame_zero_is_the_logo_alone() {
+        use super::super::figure::Field;
+        use super::super::splash::START_PLANE;
+        let now = Instant::now();
+        let mut stage = Stage::with_splash(now);
+        stage.step(now, &empty_view(Empty::Waiting), None);
+        assert!(stage.splashing());
+        let field = Field {
+            x: CENTRE,
+            plane: START_PLANE,
+            ..Layout::at(0.0).figure()
+        };
+        assert_eq!(stage.layout().figure(), field);
+        let drawn = |figure: &Figure| {
+            let mut batch = Batch::default();
+            figure.draw(&mut batch, field, &without_track());
+            batch.vertices().to_vec()
+        };
+        assert_eq!(drawn(&stage.figure), drawn(&Figure::logo()));
+        let splash = stage.splash.expect("a splash");
+        assert!(splash.line(stage.layout()).is_none() && splash.floor(stage.layout()).is_none());
+        assert_eq!(splash.front(), 0.0);
+    }
+
+    #[test]
+    fn the_splash_holds_the_track_until_it_ends() {
+        use super::super::splash::ENDS;
+        let mut v = view(Mode::Playing);
+        v.cover = cover_image();
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let end = (ENDS * 1000.0) as u64;
+        let now = run(&mut stage, &v, start, end - 20);
+        assert!(stage.splashing());
+        assert!(!stage.change.texts() && stage.change.cover().is_none());
+        run(&mut stage, &v, now, 100);
+        assert!(!stage.splashing());
+        assert!(stage.change.texts() && stage.change.cover().is_some());
+    }
+
+    #[test]
+    fn a_skip_cuts_to_the_end() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let nothing = empty_view(Empty::Nothing);
+        let now = run(&mut stage, &nothing, start, 200);
+        stage.skip(&nothing);
+        run(&mut stage, &nothing, now, 20);
+        assert!(!stage.splashing());
+        assert_eq!(stage.layout().plane(), Layout::at(0.22).plane());
+        let mut a = Batch::default();
+        stage
+            .figure
+            .draw(&mut a, stage.layout().figure(), &without_track());
+        let mut b = Batch::default();
+        Figure::logo().draw(&mut b, stage.layout().figure(), &without_track());
+        assert_eq!(a.vertices(), b.vertices(), "the logo at once");
+    }
+
+    #[test]
+    fn the_splash_plays_once() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let nothing = empty_view(Empty::Nothing);
+        let now = run(&mut stage, &nothing, start, 2_000);
+        assert!(!stage.splashing());
+        stage.touch();
+        run(&mut stage, &nothing, now + Duration::from_secs(10), 100);
+        assert!(!stage.splashing());
+    }
+
+    #[test]
+    fn the_figure_flies_the_splash_until_it_ends_or_lands_on_an_empty_screen() {
+        use super::super::splash::{ENDS, LANDS};
+        let at = |u: f32| {
+            let mut splash = Splash::new();
+            splash.step(u);
+            Some(splash)
+        };
+        let early = (LANDS / 2.0, true);
+        let landed = ((LANDS + ENDS) / 2.0, true);
+        let over = (ENDS + 0.1, false);
+        let cases = [
+            (early, true, Pose::Splash),
+            ((early.0, false), false, Pose::Splash),
+            (landed, true, Pose::Logo),
+            ((landed.0, false), false, Pose::Splash),
+            (over, false, Pose::Live),
+        ];
+        for ((u, _), empty, want) in cases {
+            let mode = if empty {
+                Mode::Brand(Empty::Nothing)
+            } else {
+                Mode::Playing
+            };
+            assert_eq!(figure_pose(at(u), empty, mode), want, "{u} {empty}");
+        }
+        assert_eq!(figure_pose(None, false, Mode::Paused), Pose::Rest);
+    }
+
+    #[test]
+    fn the_splash_stage_s_figure_flies_the_splash() {
+        let start = Instant::now();
+        let mut stage = Stage::with_splash(start);
+        let mut figure = Figure::splash();
+        let nothing = empty_view(Empty::Nothing);
+        let quiet = Facts::quiet();
+        for ms in (0..=600).step_by(20) {
+            let now = start + Duration::from_millis(ms);
+            stage.step(now, &nothing, None);
+            figure.step(now, &quiet, None, 1.0, Pose::Splash);
+        }
+        let drawn = |figure: &Figure| {
+            let mut batch = Batch::default();
+            figure.draw(&mut batch, Layout::at(0.0).figure(), &without_track());
+            batch.vertices().to_vec()
+        };
+        assert_eq!(drawn(&stage.figure), drawn(&figure));
     }
 }

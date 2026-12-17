@@ -60,6 +60,20 @@ impl Target {
     }
 }
 
+/// What a splash lets through: new colours, and anything rising onto the stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gate {
+    pub colour: bool,
+    pub rise: bool,
+}
+
+impl Gate {
+    pub const OPEN: Self = Self {
+        colour: true,
+        rise: true,
+    };
+}
+
 /// Which of the pictures made go on the stage now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Swap {
@@ -151,6 +165,9 @@ pub struct Change {
     scene: Scene,
     /// The colours on their way and for how long.
     coming: Option<(Scene, f32)>,
+    gate: Gate,
+    /// A splash held the empty stage: the first track rises instead of standing at once.
+    held: bool,
 }
 
 impl Change {
@@ -168,7 +185,15 @@ impl Change {
             texts: Texts::Gone,
             scene: without_track(),
             coming: None,
+            gate: Gate::OPEN,
+            held: false,
         }
+    }
+
+    /// What may happen from this step on.
+    pub fn hold(&mut self, gate: Gate) {
+        self.gate = gate;
+        self.held |= !gate.rise;
     }
 
     /// On by `dt` seconds towards `target`; `made` is the track and the art of the pictures that
@@ -177,8 +202,23 @@ impl Change {
         let made = made.filter(|(track, _)| *track == target.track);
         let art = made.and_then(|(_, art)| art);
         let ready = art.filter(|_| target.art == art);
+        if self.track.is_none() {
+            if !self.held {
+                return self.begin(target, made.is_some(), ready);
+            }
+            if !self.gate.rise {
+                // Nothing stands yet; the colours may change already.
+                self.advance(dt);
+                if self.gate.colour && self.coming.is_none() && self.scene != target.scene {
+                    self.coming = Some((target.scene, 0.0));
+                }
+                return Swap::default();
+            }
+            // Everything rises from the empty floor, as after a track change.
+            self.track = Some(target.track);
+        }
         let Some(track) = self.track else {
-            return self.begin(target, made.is_some(), ready);
+            return Swap::default();
         };
         self.advance(dt);
         if track != target.track {
@@ -225,7 +265,8 @@ impl Change {
             self.dots_of = self.art;
             swap.dots = true;
         }
-        if self.coming.is_none() && self.scene != target.scene && self.may_colour(ready) {
+        let colour = self.gate.colour && self.may_colour(ready);
+        if self.coming.is_none() && self.scene != target.scene && colour {
             self.coming = Some((target.scene, 0.0));
         }
         swap
@@ -252,6 +293,8 @@ impl Change {
             texts: Texts::Shown,
             scene: target.scene,
             coming: None,
+            gate: self.gate,
+            held: false,
         };
         Swap {
             words: all,
@@ -294,7 +337,12 @@ impl Change {
 
     /// Nothing stands on the stage any more: an empty screen shows.
     pub fn leave(&mut self) {
-        *self = Self::new();
+        // A splash on its way keeps holding the stage.
+        *self = Self {
+            gate: self.gate,
+            held: self.held && !self.gate.rise,
+            ..Self::new()
+        };
     }
 
     /// How far the cover is sunk, 0 to 1; `None` when it is not seen.
@@ -361,6 +409,7 @@ mod tests {
     use crate::client::Event;
     use crate::pixels::Rgba;
     use crate::plane::colours::derive;
+    use crate::plane::splash;
     use crate::screen::{Screen, ART_HOLD};
     use crate::status::{Colors, State, Status};
     use std::sync::Arc;
@@ -1064,5 +1113,110 @@ mod tests {
         }
         assert_eq!(rig.counts(), [1; 4], "{:?}", rig.log);
         rig.ends_on_the_target();
+    }
+
+    /// The gate of a splash at `t` seconds: no colours before the landing, nothing up before its
+    /// end.
+    fn splash_gate(t: f32) -> Gate {
+        Gate {
+            colour: t >= splash::LANDS,
+            rise: t >= splash::ENDS,
+        }
+    }
+
+    #[test]
+    fn a_track_during_the_splash_rises_when_it_ends() {
+        let mut change = Change::new();
+        let made = Some((1, Some(Art::Image(1))));
+        let (mut circle, mut cover, mut title) = (None, None, None);
+        for frame in 1..200 {
+            let t = frame as f32 * FRAME_S;
+            change.hold(splash_gate(t));
+            let swap = change.step(FRAME_S, &target(GREEN), made);
+            if t < splash::ENDS {
+                assert_eq!((change.cover(), change.title()), (None, None), "{t}");
+                assert!(!change.texts() && swap == Swap::default(), "{t}");
+            }
+            if t < splash::LANDS {
+                assert_eq!(change.radius(), 0.0, "{t}");
+                assert_eq!(change.scenes(), (&without_track(), &without_track()), "{t}");
+            }
+            if circle.is_none() && *change.scenes().1 == scene(GREEN) {
+                circle = Some(t);
+                assert_eq!(*change.scenes().0, without_track());
+            }
+            if cover.is_none() && change.cover().is_some() {
+                cover = Some(t);
+                assert!(change.texts(), "the texts come with the cover");
+            }
+            if title.is_none() && change.title().is_some() {
+                title = Some(t);
+            }
+        }
+        let first = |at: f32| {
+            let frames = (1..).map(|frame| frame as f32 * FRAME_S);
+            frames.into_iter().find(|t| *t >= at).unwrap_or(at)
+        };
+        assert!(
+            near(circle.expect("a circle"), first(splash::LANDS)),
+            "{circle:?}"
+        );
+        assert!(
+            near(cover.expect("a cover"), first(splash::ENDS)),
+            "{cover:?}"
+        );
+        let later = title.expect("a title") - cover.expect("a cover");
+        assert!((later - TITLE_LATER).abs() <= FRAME_S + 1e-3, "{later}");
+        assert!(change.settled());
+        assert_eq!(change.scenes(), (&scene(GREEN), &scene(GREEN)));
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_palette_after_the_landing_runs_its_circle_at_once() {
+        let mut change = Change::new();
+        let made = Some((1, Some(Art::Image(1))));
+        let plain = Target {
+            scene: without_track(),
+            ..target(GREEN)
+        };
+        let mut t = 0.0;
+        for frame in 1..70 {
+            t = frame as f32 * FRAME_S;
+            change.hold(splash_gate(t));
+            change.step(FRAME_S, &plain, made);
+            assert_eq!(change.radius(), 0.0);
+        }
+        change.hold(splash_gate(t + FRAME_S));
+        change.step(FRAME_S, &target(GREEN), made);
+        assert_eq!(*change.scenes().1, scene(GREEN));
+    }
+
+    #[test]
+    fn a_track_after_the_splash_stands_at_once() {
+        let mut change = Change::new();
+        change.hold(splash_gate(0.0));
+        change.leave();
+        change.hold(Gate::OPEN);
+        change.leave();
+        let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
+        assert!(swap.words && swap.cover && change.settled());
+    }
+
+    #[test]
+    fn an_empty_screen_during_the_splash_keeps_holding_the_stage() {
+        let mut change = Change::new();
+        change.hold(splash_gate(0.5));
+        change.leave();
+        let swap = change.step(0.02, &target(GREEN), Some((1, Some(Art::Image(1)))));
+        assert_eq!(
+            swap,
+            Swap::default(),
+            "nothing stands before the splash ends"
+        );
+        assert_eq!((change.cover(), change.title()), (None, None));
     }
 }

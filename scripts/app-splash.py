@@ -5,10 +5,15 @@ frame are the same picture by construction.
 Usage (needs a host with GL; <repo> is the repository root):
 
     cd app && cargo build --release --locked
-    TAKT_SHOT=/path/intro-0ms.png TAKT_SHOT_INTRO_MS=0 ./target/release/takt-app
-    python3 scripts/app-splash.py /path/intro-0ms.png packaging/splash.png
+    TAKT_SHOT=/path/splash-0ms.png TAKT_SHOT_SPLASH_MS=0 ./target/release/takt-app
+    python3 scripts/app-splash.py /path/splash-0ms.png packaging/splash.png
 
-The picture is the shot with its alpha dropped: 1920 x 1080 RGB.
+The picture is the shot with its alpha dropped: 1920 x 1080 RGB. With `--square <side>` the shot is
+one of `TAKT_SHOT_ICON=<side>`, and the icon is its top-left square of 4 x <side>, each 4 x 4 block
+averaged into one pixel:
+
+    TAKT_SHOT=/path/icon-80.png TAKT_SHOT_ICON=80 ./target/release/takt-app
+    python3 scripts/app-splash.py /path/icon-80.png packaging/icon.png --square 80
 """
 import struct
 import sys
@@ -65,10 +70,34 @@ def write_png(path, width, height, rows):
     open(path, "wb").write(png)
 
 
+SUPERSAMPLE = 4
+
+
+def square(rows, channels, side):
+    """The top-left square of SUPERSAMPLE x side, box-filtered down to side x side RGB."""
+    n = SUPERSAMPLE
+    out = []
+    for y in range(side):
+        line = bytearray()
+        for x in range(side):
+            for c in range(3):
+                total = sum(
+                    rows[y * n + j][(x * n + i) * channels + c] for j in range(n) for i in range(n)
+                )
+                line.append((total + n * n // 2) // (n * n))
+        out.append(line)
+    return out
+
+
 def main():
     source, target = sys.argv[1], sys.argv[2]
     width, height, channels, rows = read_png(source)
     assert (width, height) == (1920, 1080), "the shot must be 1920 x 1080"
+    if len(sys.argv) == 5 and sys.argv[3] == "--square":
+        side = int(sys.argv[4])
+        assert 0 < side * SUPERSAMPLE <= height, "the square must fit in the shot"
+        write_png(target, side, side, square(rows, channels, side))
+        return
     rgb = []
     for row in rows:
         out = bytearray()

@@ -2,8 +2,7 @@
 // Host harness: runs a scripted session on the TV and reports what the daemon sent and the app did,
 // so a behaviour can be reproduced and measured without anyone at the TV. It restarts the app,
 // starts music through Music Assistant, skips, waits for a title, records the daemon's /events, and
-// ends with one report: the plays (scripts/viz/plays.js), the jumps of the dot and the tilt
-// (replay of the recording through the app's engine), the app's frame log and its trace lines.
+// ends with one report: the plays (scripts/viz/plays.js), the app's frame log and its trace lines.
 //
 //   TAKT_TV_OK=1 TV_HOST=<tv-ip> MA_WS_URL=ws://<music-assistant-host>:8095/ws \
 //   MA_TOKEN_FILE=<token-file> MA_QUEUE=<queue-id> \
@@ -133,24 +132,6 @@ const steps = {
     console.log(
       execFileSync("node", [path.join(here, "../viz/plays.js"), dir], { encoding: "utf8" })
     );
-    try {
-      const out = execFileSync(
-        "cargo",
-        ["test", "--locked", "--release", "a_recording_is_replayed", "--", "--nocapture"],
-        {
-          cwd: path.join(root, "app"),
-          env: { ...process.env, TAKT_VIZ_RECORDING: path.join(dir, "events.jsonl") },
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }
-      );
-      const lines = out.split("\n").filter((l) => /^(STEPS|JUMP)/.test(l));
-      console.log(
-        "the engine on this recording (largest frame steps, then jumps):\n" + lines.join("\n")
-      );
-    } catch (e) {
-      console.log("(the replay did not run: " + String(e.message).split("\n")[0] + ")");
-    }
     const log = ssh(`tail -n +${appLogFrom + 1} /tmp/takt-app.log`).split("\n");
     const trace = log.filter((l) =>
       /beat [0-9]+ since|clear after|title changed|artwork|early/.test(l)

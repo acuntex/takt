@@ -75,6 +75,8 @@ pub struct Scene {
     pub ridge: Rgb,
     /// The figure's T.
     pub t: Rgb,
+    /// The T's bar: the T's colour; without a track the logo's neon.
+    pub bar: Rgb,
     /// The hand at low and at high energy.
     pub hand_low: Rgb,
     pub hand_high: Rgb,
@@ -135,6 +137,7 @@ pub fn derive(raw: Option<&Colors>) -> Scene {
         floor_played: set_luma(ground, FLOOR_PLAYED_Y),
         ridge: set_luma(ground, RIDGE_Y),
         t: figure.t,
+        bar: figure.t,
         hand_low: figure.hand_low,
         hand_high: figure.hand_high,
         hand_ceiling: figure.hand_ceiling,
@@ -157,6 +160,7 @@ pub fn without_track() -> Scene {
         floor_played: BRAND_DUSK,
         ridge: BRAND_DUSK,
         t: CREAM,
+        bar: NEON,
         hand_low: NEON,
         hand_high: NEON,
         hand_ceiling: NO_CEILING,

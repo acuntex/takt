@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use crate::bar::Place;
 use crate::client::Event;
 use crate::music::Facts;
-use crate::react::Reaction;
 use crate::screen::{Screen, View};
 use crate::status::Status;
 use crate::{pixels, progress, viz};
@@ -29,7 +28,7 @@ pub struct Line {
 }
 
 /// The lines of a recording, in their order. A line that is no JSON object with a `t` and a
-/// `name` is skipped. The only reader of the format: `replay::load_lines` uses it too.
+/// `name` is skipped. The only reader of the format.
 pub fn lines(text: &str) -> Vec<Line> {
     let mut first = None;
     text.lines()
@@ -205,12 +204,12 @@ impl Player {
         Ok(view)
     }
 
-    /// The reaction, once the stage has been updated (`moving` while it changes).
-    pub fn react(&mut self, now: Instant, playing: bool, moving: bool) -> Reaction {
-        self.screen.react(now, playing, moving)
+    /// Takes what is due of the music at `now`.
+    pub fn listen(&mut self, now: Instant, playing: bool) {
+        self.screen.listen(now, playing);
     }
 
-    /// What is known about the music since the last `react`, and the place of its newest beat.
+    /// What is known about the music since the last `listen`, and the place of its newest beat.
     pub fn facts(&self) -> Option<(Facts, Option<Place>)> {
         self.screen.facts()
     }
@@ -319,7 +318,7 @@ mod tests {
         for (ms, _) in span.steps() {
             let now = player.at(ms);
             let view = player.view(now).expect("a view");
-            player.react(now, view.playing, false);
+            player.listen(now, view.playing);
         }
         player.facts().expect("facts")
     }
@@ -534,34 +533,32 @@ mod tests {
             to: 24.0,
             fps: 60,
         };
-        let (mut sway, mut lamp) = ([0.0_f32; 2], [0.0_f32; 2]);
-        let (mut views, mut fired, mut last_ring) = (Vec::new(), Vec::new(), f32::MAX);
+        let (mut views, mut fired, mut last_id) = (Vec::new(), Vec::new(), None);
         for (ms, _) in span.steps() {
             let now = player.at(ms);
             let view = player.view(now).expect("a view");
-            let r = player.react(now, view.playing, false);
-            let window = |at: f64| (at - 500.0..=at + 500.0).contains(&ms);
-            for (i, at) in [5_000.0, 10_000.0].into_iter().enumerate() {
-                if window(at) {
-                    sway[i] = sway[i].max(r.sway.abs());
-                    lamp[i] = lamp[i].max(r.lamp);
-                }
-            }
+            player.listen(now, view.playing);
+            let facts = player.facts().expect("facts").0;
             if [5_000.0, 10_000.0, 13_900.0, 14_200.0].contains(&ms) {
-                views.push((ms, view.title.clone(), view.cover_id));
+                views.push((ms, view.title.clone(), view.cover_id, facts.source));
             }
-            // A ring that is younger than the last one: a beat fired that long ago.
-            if (20_000.0..=24_000.0).contains(&ms) && r.ring_ms < last_ring {
-                fired.push(ms - f64::from(r.ring_ms));
+            // A beat that is new: it sounded that long ago.
+            let newest = facts.beats[0].filter(|beat| Some(beat.id) != last_id);
+            if let (Some(beat), true) = (newest, (20_000.0..=24_000.0).contains(&ms)) {
+                fired.push(ms - f64::from(beat.age) * 1000.0);
             }
-            last_ring = r.ring_ms;
+            last_id = facts.beats[0].map(|beat| beat.id);
         }
-        // At 5 s the first track, no beats from the server and a loose pulse that moves nothing.
-        assert_eq!(views[0].1, "Neon Harbour");
-        assert!(lamp[0] < 0.01 && sway[0] < 0.01, "{lamp:?} {sway:?}");
-        // At 10 s the locked pulse sways the cover, still without beats.
-        assert_eq!(views[1].1, "Neon Harbour");
-        assert!(lamp[1] < 0.01 && sway[1] > 0.1, "{lamp:?} {sway:?}");
+        // At 5 s the first track, no beats from the server and a loose pulse.
+        assert_eq!(
+            (views[0].1.as_str(), views[0].3),
+            ("Neon Harbour", Source::Onsets)
+        );
+        // At 10 s the locked pulse, still without beats.
+        assert_eq!(
+            (views[1].1.as_str(), views[1].3),
+            ("Neon Harbour", Source::Pulse)
+        );
         assert_eq!(views[2].1, "Neon Harbour");
         assert_eq!(views[3].1, "Salt and Static");
         assert_ne!(views[2].2, views[3].2, "another cover");
@@ -592,12 +589,9 @@ mod tests {
             let (a, b) = (one.at(ms), two.at(ms));
             let (view_a, view_b) = (one.view(a).expect("a view"), two.view(b).expect("a view"));
             assert_eq!(seen(&view_a), seen(&view_b), "{ms}");
-            let moving = (14_000.0..15_000.0).contains(&ms);
-            let (r_a, r_b) = (
-                one.react(a, view_a.playing, moving),
-                two.react(b, view_b.playing, moving),
-            );
-            assert_eq!(r_a, r_b, "{ms}");
+            one.listen(a, view_a.playing);
+            two.listen(b, view_b.playing);
+            assert_eq!(one.facts(), two.facts(), "{ms}");
             playing |= view_a.playing;
         }
         assert!(playing, "something played");
