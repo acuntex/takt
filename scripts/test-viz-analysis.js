@@ -11,6 +11,8 @@ const path = require("path");
 const sleep = require("timers/promises").setTimeout;
 const { analyze, maxOf } = require("./viz/analyze.js");
 const { informationGain } = require("./viz/pulse.js");
+const song = require("./viz/song.js");
+const { busyPlayer, fileName, hasBeats, parseArgs, soundtrack, videoWindow } = song;
 
 const RATE = 48000;
 const BPS = RATE * 4; // s16le stereo
@@ -119,6 +121,90 @@ assert.ok(informationGain(even) < 0.1, `even ${informationGain(even)}`);
 assert.ok(Math.abs(informationGain([0, 0, 0.25, 0.25]) - (MAX - 1)) < 1e-9);
 assert.ok(Math.abs(informationGain([0.5, 0.5, -0.5, -0.5]) - (MAX - 1)) < 1e-9);
 assert.strictEqual(informationGain([]), null);
+// scripts/viz/song.js: the decisions of scripts/viz/video.js.
+assert.deepStrictEqual(parseArgs(["library://track/1"]), {
+  uri: "library://track/1",
+  fps: 60,
+  out: null,
+});
+const asked = parseArgs(["--fps", "30", "x://y", "--out", "/srv/v.mp4"]);
+assert.deepStrictEqual(asked, { uri: "x://y", fps: 30, out: "/srv/v.mp4" });
+for (const bad of [
+  [],
+  ["x://y", "--fps", "0"],
+  ["x://y", "--fps"],
+  ["x://y", "--out", "/tmp/v.mp4"],
+  ["x://y", "--out", path.join(os.tmpdir(), "v.mp4")],
+  ["x://y", "--out", "/srv/v.mkv"],
+  ["x://y", "z://w"],
+  ["x://y", "--loud"],
+])
+  assert.throws(() => parseArgs(bad), Error, bad.join(" "));
+assert.strictEqual(fileName("AC/DC", 'Who? "Me"'), "AC_DC - Who_ _Me_.mp4");
+
+// A sound track: 100 ms chunks of audio whose every frame holds `value`, the player taking the
+// first at `start` ms, `jitter` added in turns to the stamps.
+function played(chunks, pcm, start, count, value, jitter = 0) {
+  for (let i = 1; i <= count; i++) {
+    const part = Buffer.alloc(19200);
+    for (let at = 0; at < part.length; at += 2) part.writeInt16LE(value, at);
+    pcm.push(part);
+    const bytes = pcm.length * 19200;
+    chunks.push({ t: start + i * 100 + (i % 2 ? jitter : -jitter), bytes });
+  }
+}
+const chunked = [];
+const parts = [];
+played(chunked, parts, 5000, 10, 1000, 5); // one second from 5 s
+played(chunked, parts, 8000, 10, 2000, 5); // and another after two seconds of nothing
+const audio = Buffer.concat(parts);
+// The value at `ms` of a sound track that starts at `from`.
+const at = (track, from, ms) => track.readInt16LE(Math.round((ms - from) * 48) * 4);
+const track = soundtrack(audio, chunked, 4000, 10000, 50);
+assert.strictEqual(track.length, 6000 * 192);
+for (const [ms, value] of [
+  [5040, 0],
+  [5057, 1000],
+  [6043, 1000],
+  [6057, 0],
+  [8043, 0],
+  [8057, 2000],
+  [9043, 2000],
+  [9057, 0],
+])
+  assert.strictEqual(at(track, 4000, ms), value, `${ms} ms`);
+// No click inside a run, whatever the stamps' jitter.
+for (let ms = 5060; ms < 6040; ms++) assert.strictEqual(at(track, 4000, ms), 1000, `${ms} ms`);
+// What is heard before the video starts is cut.
+assert.strictEqual(at(soundtrack(audio, chunked, 8500, 9000, 0), 8500, 8500), 2000);
+
+const status = (t, state) => ({ t, name: "status", data: { state } });
+// The video starts when the music is both reported and heard, and ends with the sound.
+const early = videoWindow([status(4000, "idle"), status(4500, "playing")], chunked, 0);
+assert.ok(Math.abs(early.fromMs - 5000) <= 5 && Math.abs(early.toMs - 9000) <= 5);
+assert.strictEqual(videoWindow([status(5600, "playing")], chunked, 0).fromMs, 5600);
+assert.throws(() => videoWindow([status(1, "idle")], chunked, 0), /playing/);
+assert.throws(() => videoWindow([status(1, "playing")], [], 0), /audio/);
+
+// The next title ends the video, whatever the player still takes of it.
+const titled = (t, title) => ({ t, name: "status", data: { state: "playing", title } });
+assert.strictEqual(videoWindow([titled(4500, "a"), titled(8500, "b")], chunked, 0).toMs, 8500);
+
+const viz = (data) => ({ t: 1, name: "viz", data });
+assert.strictEqual(hasBeats([viz({ stream: { beat: false }, beats: [] })]), false);
+assert.strictEqual(hasBeats([viz({ beats: [{ in_ms: 1 }] })]), true);
+
+// Only another player that is playing stands in the way.
+const players = [
+  { player_id: "own", name: "Takt video", state: "playing" },
+  { player_id: "tv", name: "Living room", state: "idle" },
+];
+assert.strictEqual(busyPlayer(players, "own"), null);
+players[1].state = "playing";
+assert.strictEqual(busyPlayer(players, "own"), "Living room");
+players[1] = { player_id: "tv", name: "Living room", playback_state: "playing" };
+assert.strictEqual(busyPlayer(players, "own"), "Living room");
+
 // record.js saves the cover of each artwork revision beside the events, named by its format.
 async function recorder() {
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
