@@ -44,8 +44,8 @@ pub enum Effect {
     Settings(Act),
 }
 
-/// A remote key. `quiet` is whether the screen is idle (a media key then does not raise the
-/// controls).
+/// A remote key. `quiet` is whether the screen rests after a long pause (a media key then does not
+/// raise the controls).
 #[allow(clippy::too_many_arguments)]
 pub fn key(
     key: Key,
@@ -62,7 +62,7 @@ pub fn key(
         effects.push(Effect::Media(transport));
         if playing.active {
             dock.sent(transport, now);
-            // Not over Settings, and not on a dimmed idle screen.
+            // Not over Settings, and not on a screen resting after a long pause.
             if !settings.is_open() && !quiet {
                 dock.raise(now);
             }
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_media_key_sends_its_command_and_shows_it_only_with_a_track() {
-        // (a track, Settings open, idle, raised)
+        // (a track, Settings open, resting, raised)
         for (track, settings, quiet, raised) in [
             (true, false, false, true),
             (false, false, false, false),

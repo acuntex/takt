@@ -13,7 +13,7 @@ use crate::react::Reaction;
 use crate::shapes::symbol_points;
 
 /// What every Taktfigur shows of its dot at a moment: where it is, how big, the ghosts behind it
-/// and the light's breath. All figures (status, idle, the splash's waiting and flying one) get
+/// and the light's breath. All figures (the splash's waiting and flying one) get
 /// it from here, so they behave alike: the music's beats move them all the same way, and a
 /// figure that has a motion of its own when no beat comes (the splash) names it as a fallback.
 pub struct Dot {

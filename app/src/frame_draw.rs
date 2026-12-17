@@ -17,7 +17,7 @@ use crate::settings::{self, Settings};
 use crate::settings_draw::{self, SettingsArt};
 use crate::text::Fonts;
 use crate::volume_draw::VolumeArt;
-use crate::{anim, figure, handover, idle, intro, plane, react, restart};
+use crate::{anim, figure, handover, intro, plane, react, restart};
 
 /// What is built when it is first shown. Owns the intro's figure too.
 pub struct Art {
@@ -52,7 +52,6 @@ pub struct Moment<'a> {
     pub view: &'a screen::View,
     pub playing: &'a Playing,
     pub stage: &'a Stage,
-    pub idle: &'a idle::Idle,
     pub reaction: &'a react::Reaction,
     pub opening: Opening,
     pub beats_heard: bool,
@@ -91,7 +90,6 @@ impl Art {
             now,
             view,
             stage,
-            idle,
             reaction,
             opening,
             beats_heard,
@@ -108,7 +106,7 @@ impl Art {
             if track {
                 plane.draw(renderer, fonts, view, !flying)?;
             } else {
-                draw_scene(stage, renderer, idle, view, behind, now);
+                draw_scene(stage, renderer, behind, now);
             }
             if let Opening::Flight { ms, at } = opening {
                 let target = if track {
@@ -134,7 +132,7 @@ impl Art {
                 .get_or_insert_with(|| VolumeArt::build(renderer));
             art.draw(renderer, fonts, shown, amount, &view.palette)?;
         }
-        draw_layer_dimmer(renderer, idle, view, settings.dim(now), now);
+        draw_layer_dimmer(renderer, settings.dim(now));
         Ok(())
     }
 
@@ -280,63 +278,30 @@ pub fn draw_intro(renderer: &Renderer, figure: &figure_draw::FigureArt, dot: (f3
     );
 }
 
-/// An empty screen with the idle look: its column shrunk and drifting along the dance path, and
-/// the screen dimmed to the idle level. `behind` is how far the Settings panel sits in front.
-fn draw_scene(
-    stage: &Stage,
-    renderer: &draw::Renderer,
-    idle: &idle::Idle,
-    view: &screen::View,
-    behind: f32,
-    now: Instant,
-) {
-    let look = idle.look(now, idle::Kind::of(view));
-    // The idle dimmer is a veil inside every draw of the scene (and in the room pass before its
-    // dither), not a black fill over the finished frame, which would round the frame again.
-    renderer.set_veil(look.overlay(0.0));
-    let block = (look != idle::Look::REST)
-        .then_some(draw::Block {
-            scale: look.scale,
-            dx: look.dx,
-            dy: look.dy,
-            alpha: look.alpha,
-        })
-        // Behind the Settings panel the cover and text group sits back: 0.94 and 0.22.
-        .or_else(|| {
-            (behind > 0.0).then_some(draw::Block {
-                scale: 1.0 - 0.06 * behind,
-                dx: 0.0,
-                dy: 0.0,
-                alpha: 1.0 - 0.78 * behind,
-            })
-        });
+/// An empty screen; `behind` is how far the Settings panel sits in front of it.
+fn draw_scene(stage: &Stage, renderer: &draw::Renderer, behind: f32, now: Instant) {
+    // Behind the Settings panel the cover and text group sits back: 0.94 and 0.22.
+    let block = (behind > 0.0).then_some(draw::Block {
+        scale: 1.0 - 0.06 * behind,
+        dx: 0.0,
+        dy: 0.0,
+        alpha: 1.0 - 0.78 * behind,
+    });
     stage.draw(renderer, now, block);
-    renderer.set_veil(0.0);
 }
 
-/// The layer's full-screen dimmer, above the panel: it adds only what idle's own dimmer has not
-/// darkened yet, so the hand-over to idle never dips.
-fn draw_layer_dimmer(
-    renderer: &Renderer,
-    idle: &idle::Idle,
-    view: &screen::View,
-    layer_dim: f32,
-    now: Instant,
-) {
+/// The layer's full-screen dimmer, above the panel.
+fn draw_layer_dimmer(renderer: &Renderer, layer_dim: f32) {
     if layer_dim <= 0.0 {
         return;
     }
-    let look = idle.look(now, idle::Kind::of(view));
-    let alpha = idle::extra_overlay(layer_dim, &look, 0.0);
-    if alpha > 0.0 {
-        let full = draw::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: draw::WIDTH as f32,
-            h: draw::HEIGHT as f32,
-        };
-        renderer.fill(full, [0.0, 0.0, 0.0, alpha]);
-    }
+    let full = draw::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: draw::WIDTH as f32,
+        h: draw::HEIGHT as f32,
+    };
+    renderer.fill(full, [0.0, 0.0, 0.0, layer_dim]);
 }
 
 /// Draws the Settings panel at `amount` (0 closed, 1 open).

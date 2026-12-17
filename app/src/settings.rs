@@ -58,9 +58,6 @@ const WAKE_MS: f32 = 600.0;
 /// The About card opens in 500 ms and closes at 0.7 times that.
 const ABOUT_IN_MS: f32 = 500.0;
 const ABOUT_OUT_MS: f32 = 350.0;
-/// After the layer closed itself, the dimmer stays this long while idle takes over, which is
-/// longer than idle needs to reach the same darkness.
-const HANDOVER: Duration = Duration::from_millis(1500);
 
 /// The rows the focus walks, top to bottom; the Server row is read-only and has none. Later pieces
 /// are all here; the About card is a layer of its own on top (see [`Settings::about_amount`]).
@@ -84,7 +81,7 @@ pub enum Act {
     ReadPin,
     /// Settings closed; the dock comes back with the Settings pill focused.
     Closed,
-    /// Settings closed itself after 3 minutes without input: no dock, the screen goes idle.
+    /// Settings closed itself after 3 minutes without input: no dock comes back.
     TimedOut,
     /// Open the TV keyboard (the name edit began).
     StartText,
@@ -129,8 +126,6 @@ pub struct Settings {
     saved_at: Option<Instant>,
     dimmed: bool,
     dimmer: Option<Tween>,
-    /// Until when the dimmer stays after a timeout, while idle takes over.
-    handover_until: Option<Instant>,
 }
 
 impl Settings {
@@ -233,10 +228,10 @@ impl Settings {
         };
         let quiet = now.saturating_duration_since(last);
         if quiet >= CLOSE_AFTER {
+            // From the full dim, also when no frame dimmed it (the app was hidden), it lifts.
             self.dim_to(now, LAYER_DIM, 0.0);
+            self.dim_to(now, 0.0, WAKE_MS);
             self.close(now);
-            self.dimmer = None;
-            self.handover_until = Some(now + HANDOVER);
             return Act::TimedOut;
         }
         if quiet >= DIM_AFTER && !self.dimmed {
@@ -247,12 +242,9 @@ impl Settings {
         Act::Nothing
     }
 
-    /// How dark the layer's full-screen dimmer is, 0 to 0.45 (the level idle dims to).
+    /// How dark the layer's full-screen dimmer is, 0 to 0.45.
     pub fn dim(&self, now: Instant) -> f32 {
-        if !self.open && self.handover_until.is_some_and(|until| now < until) {
-            return LAYER_DIM;
-        }
-        // Open, or just closed while the wake-up fade is still running: the tween decides.
+        // Open, or just closed while the dimmer still lifts: the tween decides.
         self.dimmer.as_ref().map_or(0.0, |d| d.value(now))
     }
 
@@ -444,7 +436,6 @@ impl Settings {
         self.last_input = Some(now);
         self.dimmed = false;
         self.dimmer = None;
-        self.handover_until = None;
         self.focus = 0;
         self.revealed = false;
     }
@@ -899,37 +890,40 @@ mod tests {
     }
 
     #[test]
-    fn the_hand_over_lasts_exactly_one_and_a_half_seconds() {
-        let t0 = Instant::now();
-        let mut s = opened_at(t0);
-        s.key_at(Key::Ok, t0);
-        s.pin_read("4821".into());
-        assert_eq!(s.update(secs(t0, 180)), Act::TimedOut);
-        let ms = |n| secs(t0, 180) + Duration::from_millis(n);
-        assert!((s.dim(ms(1_499)) - 0.45).abs() < 1e-4);
-        assert_eq!(s.dim(ms(1_500)), 0.0);
-    }
-
-    #[test]
-    fn after_3_minutes_it_closes_without_the_dock_and_hands_the_dimmer_over() {
+    fn after_3_minutes_it_closes_without_the_dock_and_the_dimmer_lifts() {
         let t0 = Instant::now();
         let mut s = opened_at(t0);
         s.key_at(Key::Ok, t0);
         s.pin_read("4821".into());
         s.update(secs(t0, 61));
-        assert_eq!(s.update(secs(t0, 180)), Act::TimedOut);
+        let end = secs(t0, 180);
+        assert_eq!(s.update(end), Act::TimedOut);
         assert!(!s.is_open());
         assert_eq!(s.shown_pin(), None);
-        assert!(
-            (s.dim(secs(t0, 181)) - 0.45).abs() < 1e-4,
-            "still dimmed while idle takes over"
-        );
-        assert_eq!(s.dim(secs(t0, 190)), 0.0, "the hand-over is over");
+        let ms = |n| end + Duration::from_millis(n);
+        assert!((s.dim(end) - LAYER_DIM).abs() < 1e-4, "no pop at the close");
+        let half = s.dim(ms(WAKE_MS as u64 / 2));
+        assert!(half > 0.0 && half < LAYER_DIM, "{half}");
+        assert_eq!(s.dim(ms(WAKE_MS as u64)), 0.0, "lifted");
         assert_eq!(
             s.update(secs(t0, 200)),
             Act::Nothing,
             "closed: nothing more"
         );
+    }
+
+    #[test]
+    fn a_timeout_without_a_dim_frame_lifts_from_the_full_dim() {
+        let t0 = Instant::now();
+        let mut s = opened_at(t0);
+        let end = secs(t0, 200);
+        assert_eq!(
+            s.update(end),
+            Act::TimedOut,
+            "e.g. the app was hidden meanwhile"
+        );
+        assert!((s.dim(end) - LAYER_DIM).abs() < 1e-4);
+        assert_eq!(s.dim(end + Duration::from_millis(WAKE_MS as u64)), 0.0);
     }
 
     #[test]

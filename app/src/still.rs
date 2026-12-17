@@ -8,7 +8,8 @@
 //! - `TAKT_SHOT_AT_MS=<ms>`: wait for a track change and show the frame that long into it.
 //! - `TAKT_SHOT_MIN_MS=<ms>`: hold the still back that long; a change before it does not count.
 //! - `TAKT_SHOT_AFTER_MS=<ms>`: the animations that far in (the empty screens fade in).
-//! - `TAKT_SHOT_IDLE_S=<s>`: the screen that many seconds without input (idle after 30 or 15).
+//! - `TAKT_SHOT_QUIET_S=<s>`: the screen that many seconds without input; a pause of 600 s or
+//!   more rests dimmed.
 //! - `TAKT_SHOT_RESTART=ready|failed`: the restart hint at once.
 //! - `TAKT_SHOT_SHAPES=1`: the sheet of flat shapes (`sheet_draw`) instead of the screen, to judge
 //!   their edges.
@@ -33,9 +34,10 @@ use std::time::{Duration, Instant};
 
 use crate::dock::{Do, Dock, Playing};
 use crate::event::Key;
+use crate::plane::stage::Stage;
 use crate::session::Span;
 use crate::settings::{Row, Settings, FOCUS_ORDER};
-use crate::{dock_draw, idle, restart, screen};
+use crate::{dock_draw, restart, screen};
 
 /// What the `TAKT_*` switches ask for. Read once at the start.
 pub struct Still {
@@ -45,7 +47,7 @@ pub struct Still {
     at_ms: Option<u64>,
     min_ms: u64,
     after_ms: u64,
-    idle_s: Option<f32>,
+    quiet_s: Option<f32>,
     restart: Option<String>,
     shapes: bool,
     circle: Option<f32>,
@@ -88,7 +90,7 @@ impl Still {
             at_ms: number("TAKT_SHOT_AT_MS"),
             min_ms: number("TAKT_SHOT_MIN_MS").unwrap_or(0),
             after_ms: number("TAKT_SHOT_AFTER_MS").unwrap_or(0),
-            idle_s: float("TAKT_SHOT_IDLE_S"),
+            quiet_s: float("TAKT_SHOT_QUIET_S"),
             restart: get("TAKT_SHOT_RESTART"),
             shapes: get("TAKT_SHOT_SHAPES").is_some(),
             circle: float("TAKT_SHOT_CIRCLE"),
@@ -216,7 +218,8 @@ impl Still {
         Some(at + Duration::from_millis(self.after_ms))
     }
 
-    /// Puts dock, Settings and idle into the wanted state; returns how far dock and Settings are open.
+    /// Puts dock, Settings and the stage's rest into the wanted state; returns how far dock and
+    /// Settings are open.
     pub fn pose(
         &self,
         at: Instant,
@@ -224,7 +227,7 @@ impl Still {
         playing: &Playing,
         dock: &mut Dock,
         settings: &mut Settings,
-        idle: &mut idle::Idle,
+        plane: &mut Stage,
     ) -> (f32, f32) {
         let mut dock_amount = 0.0;
         if let Some(focus) = &self.dock {
@@ -236,18 +239,9 @@ impl Still {
             dock.pointer_moved(dock_draw::hit(x, y), playing, at);
             dock_amount = 1.0;
         }
-        // TAKT_SHOT_IDLE_S=n shows the screen n seconds without input (idle after 30 or 15).
-        if let Some(secs) = self.idle_s {
-            let began = at - Duration::from_secs_f32(secs);
-            *idle = idle::Idle::new(began);
-            idle.update(at, idle::Kind::of(view));
-            // A still frame has no history: the block drifts for those seconds in 20 ms steps,
-            // and the last one ends at the time of the still.
-            let steps = (secs * 50.0).ceil() as u64;
-            for step in 1..steps {
-                idle.dance(began + Duration::from_millis(step * 20), 0.0, 0.5);
-            }
-            idle.dance(at, 0.0, 0.5);
+        // TAKT_SHOT_QUIET_S=n shows the screen n seconds without input.
+        if let Some(secs) = self.quiet_s {
+            plane.quiet_for(secs, view.mode);
         }
         if let Some(what) = &self.settings {
             settings.open(if what == "dim" {
@@ -317,6 +311,8 @@ fn show_dock_for_shot(dock: &mut Dock, focus: &str, playing: &Playing, now: Inst
 mod tests {
     use super::*;
     use crate::dock::Focus;
+    use crate::plane::stage::Stage;
+    use crate::screen::Mode;
 
     fn still(switches: &[(&str, &str)]) -> Option<Still> {
         let switches: Vec<(String, String)> = switches
@@ -355,21 +351,30 @@ mod tests {
         at: Instant,
         dock: Dock,
         settings: Settings,
-        idle: idle::Idle,
+        plane: Stage,
         amounts: (f32, f32),
     }
 
     fn posed(switches: &[(&str, &str)], playing: &Playing) -> Posed {
+        posed_in(
+            switches,
+            playing,
+            crate::screen::Screen::new().view(Instant::now()).mode,
+        )
+    }
+
+    fn posed_in(switches: &[(&str, &str)], playing: &Playing, mode: Mode) -> Posed {
         let at = Instant::now() + Duration::from_secs(100);
-        let view = crate::screen::Screen::new().view(at);
+        let mut view = crate::screen::Screen::new().view(at);
+        view.mode = mode;
         let (mut dock, mut settings) = (Dock::new(), Settings::default());
-        let mut idle = idle::Idle::new(at);
-        let amounts = shot(switches).pose(at, &view, playing, &mut dock, &mut settings, &mut idle);
+        let mut plane = Stage::new(at);
+        let amounts = shot(switches).pose(at, &view, playing, &mut dock, &mut settings, &mut plane);
         Posed {
             at,
             dock,
             settings,
-            idle,
+            plane,
             amounts,
         }
     }
@@ -568,29 +573,14 @@ mod tests {
     }
 
     #[test]
-    fn a_still_without_input_is_idle_and_has_drifted() {
-        let look = |secs| {
-            let Posed { at, idle, .. } = posed(&[("TAKT_SHOT_IDLE_S", secs)], &track());
-            let view = crate::screen::Screen::new().view(at);
-            (idle.is_idle(), idle.look(at, idle::Kind::of(&view)))
-        };
-        assert!(!posed(&[], &track()).idle.is_idle());
-        assert!(!look("5").0);
-        let (idle, early) = look("40");
-        assert!(idle);
-        let (_, late) = look("60");
-        assert_ne!((early.dx, early.dy), (late.dx, late.dy));
-        // The same place as after 40 s of frames, 20 ms apart.
-        let began = Instant::now();
-        let view = crate::screen::Screen::new().view(began);
-        let at = ms(began, 40_000);
-        let mut run = idle::Idle::new(began);
-        run.update(at, idle::Kind::of(&view));
-        for step in 1..=2_000 {
-            run.dance(ms(began, step * 20), 0.0, 0.5);
-        }
-        let want = run.look(at, idle::Kind::of(&view));
-        let off = (early.dx - want.dx).hypot(early.dy - want.dy);
-        assert!(off < 0.5, "{off} px beside the run of frames");
+    fn a_still_without_input_on_a_pause_is_asleep() {
+        use crate::plane::dim::LONG_PAUSE;
+        let asleep =
+            |switches: &[(&str, &str)], mode| posed_in(switches, &track(), mode).plane.asleep();
+        let ten = LONG_PAUSE.to_string();
+        assert!(asleep(&[("TAKT_SHOT_QUIET_S", &ten)], Mode::Paused));
+        assert!(!asleep(&[("TAKT_SHOT_QUIET_S", "5")], Mode::Paused));
+        assert!(!asleep(&[], Mode::Paused));
+        assert!(!asleep(&[("TAKT_SHOT_QUIET_S", &ten)], Mode::Playing));
     }
 }

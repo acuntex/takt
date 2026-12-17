@@ -7,7 +7,6 @@
 //! | Criterion                          | Music          | Click track | Fade      |
 //! | ---------------------------------- | -------------- | ----------- | --------- |
 //! | Quiet share of the time            | at most 10 %   | 0 %         | any       |
-//! | Dance energy at an end (0.02/0.98) | at most 15 %   | any         | any       |
 //! | Beats that pop (outside quiet)     | at least 90 %  | at least 90 % | any      |
 //! | Band gains                         | inside 0.6-1.6 | same        | same      |
 //! | Mean band gain on music            | 0.7 to 1.5     | any         | any       |
@@ -23,8 +22,6 @@
 
 use std::time::{Duration, Instant};
 
-use crate::calib;
-use crate::dance::Dancer;
 use crate::react::{Engine, Intensity, BANDS, LEAD};
 use crate::viz::{Batch, Clear, Data, Queue};
 
@@ -47,7 +44,6 @@ pub struct Report {
     pub quiet_share: f32,
     /// Whether the run ends quiet (the fade's tail).
     pub ends_quiet: bool,
-    pub flat_share: f32,
     pub beats: usize,
     pub pop_rate: f32,
     pub gain: (f32, f32),
@@ -85,7 +81,6 @@ pub fn failures(r: &Report, kind: Kind) -> Vec<String> {
     match kind {
         Kind::Music => {
             check(r.quiet_share <= 0.10, format!("quiet {:.3}", r.quiet_share));
-            check(r.flat_share <= 0.15, format!("flat {:.3}", r.flat_share));
         }
         Kind::Click => check(r.quiet_share == 0.0, format!("quiet {:.3}", r.quiet_share)),
         Kind::Fade => check(r.ends_quiet, "the tail did not go quiet".to_owned()),
@@ -123,12 +118,11 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
     let mut queue = Queue::default();
     // As the screen builds it (with the availability gates); the setting is the lively one.
     let mut engine = Engine::new(Intensity::Lively, base).with_availability(base);
-    let mut dancer = Dancer::new(0.0);
     let mut next = 0;
     let mut beats: Vec<f64> = Vec::new();
     let (mut active, mut ended) = (false, false);
 
-    let (mut steps, mut quiet, mut flat) = (0u32, 0u32, 0u32);
+    let (mut steps, mut quiet) = (0u32, 0u32);
     let mut gain = (f32::MAX, f32::MIN);
     let (mut gain_sum, mut gain_n) = ([0.0f64; BANDS], 0u32);
     let mut ring_trace: Vec<(f64, f32, bool)> = Vec::new();
@@ -232,15 +226,10 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
                 rise_pause = rise_pause.max(rise(base));
             }
         }
-        dancer.step(step_ms as f32 / 1000.0, calib::energy(r.loudness), 0.5);
         if active && !paused {
             steps += 1;
             if engine.is_quiet() {
                 quiet += 1;
-            }
-            let e = dancer.energy();
-            if e <= 0.02 || e >= 0.98 {
-                flat += 1;
             }
             ring_trace.push((t, r.ring, engine.is_quiet()));
         }
@@ -285,11 +274,6 @@ pub fn replay(events: &[Recorded], options: Options) -> Report {
             0.0
         },
         ends_quiet,
-        flat_share: if steps > 0 {
-            flat as f32 / steps as f32
-        } else {
-            0.0
-        },
         beats: counted,
         pop_rate: if counted > 0 {
             popped as f32 / counted as f32
