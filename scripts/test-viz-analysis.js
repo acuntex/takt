@@ -217,6 +217,9 @@ assert.strictEqual(hasBeats([viz({ beats: [{ in_ms: 1 }] })]), true);
 // The graphics card encodes where it can, the CPU where it cannot.
 assert.ok(videoCodec(true).includes("h264_nvenc"));
 assert.ok(videoCodec(false).includes("libx264"));
+// Small files: a song is about 100 MB (CRF 26) or 200 MB (NVENC cq 30) at 1080p60, not 750.
+assert.ok(videoCodec(false).join(" ").includes("-crf 26"));
+assert.ok(videoCodec(true).join(" ").includes("-cq 30"));
 
 // Rounded down: the app refuses an end past the recording's last line.
 assert.strictEqual(appSeconds(200123.6), "200.123");
