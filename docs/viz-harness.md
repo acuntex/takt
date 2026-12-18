@@ -249,7 +249,8 @@ outside the repository: real covers and titles never go into it.
 sound of the app's screen for any track of Music Assistant, on the host and without the TV. It opens
 with the splash and the app's own transition while the song already sounds. `MA_WS_URL` and
 `MA_TOKEN_FILE` as for `scripts/ma/ma.mjs`; `ffmpeg` and GStreamer are needed. An NVIDIA card
-encodes (NVENC) where ffmpeg can use it, otherwise libx264 does.
+encodes (NVENC) where ffmpeg can use it, otherwise libx264 does. A six-minute song at 60 fps is
+about 100 MB with libx264 (CRF 26) and about 200 MB with NVENC.
 
 - It builds the daemon and the app, starts the daemon with `scripts/viz/shim` and plays the track on
   the daemon's own player, "Takt video". Its identity is kept in
