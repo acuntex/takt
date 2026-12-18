@@ -116,8 +116,8 @@ function hasBeats(events) {
 // ffmpeg's H.264 encoder at a quality hard to tell from the frames.
 function videoCodec(nvenc) {
   const encoder = nvenc
-    ? ["h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"]
-    : ["libx264", "-crf", "18"];
+    ? ["h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "30", "-b:v", "0"]
+    : ["libx264", "-crf", "26"];
   // Players read HD video as BT.709; ffmpeg would convert with BT.601 and say nothing.
   const tags = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
   return ["-vf", `scale=out_color_matrix=bt709,${tags}`, "-c:v", ...encoder, "-pix_fmt", "yuv420p"];
