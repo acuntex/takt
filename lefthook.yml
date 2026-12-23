@@ -1,5 +1,6 @@
 # Local Git hooks (a convenience). CI enforces fmt, clippy, Prettier and the secret scan; shellcheck and
 # editorconfig run only here. Set up once: pnpm exec lefthook install
+# gitleaks and shellcheck come from mise.toml; without mise their commands fail on purpose.
 output:
   - failure
 
@@ -13,11 +14,14 @@ pre-commit:
       run: pnpm exec editorconfig-checker {staged_files}
       fail_text: "A file violates .editorconfig (see above)."
     gitleaks:
-      run: gitleaks git --staged --redact --no-banner
+      run: mise exec -- gitleaks git --staged --redact --no-banner
+      fail_text: "A secret was found (see above), or mise is missing (see CONTRIBUTING.md)."
     shellcheck:
       glob: "*.sh"
       # Info-level findings in the TV scripts flag deliberately single-quoted remote commands.
-      run: shellcheck --severity=warning {staged_files}
+      run: mise exec -- shellcheck --severity=warning {staged_files}
+      fail_text:
+        "shellcheck reports a problem (see above), or mise is missing (see CONTRIBUTING.md)."
     cargo-fmt:
       glob: "*.{rs,toml}"
       root: daemon/

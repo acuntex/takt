@@ -110,7 +110,7 @@ luna-send -n 1 luna://$APP_ID.service/start '{}' >/dev/null 2>&1 || true
 
 echo ">> waiting for the local API"
 for _ in $(seq 1 30); do
-  if tv 'curl -s --max-time 2 http://127.0.0.1:3927/api/status | head -c 60' 2>/dev/null | grep -q '"state"'; then
+  if grep -q '"state"' < <(tv 'curl -s --max-time 2 http://127.0.0.1:3927/api/status | head -c 60' 2>/dev/null); then
     echo ">> OK: $(tv 'curl -s --max-time 2 http://127.0.0.1:3927/api/status' 2>/dev/null | head -c 120)"
     break
   fi

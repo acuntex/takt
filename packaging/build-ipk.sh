@@ -135,7 +135,7 @@ install -m 0755 "$APP_BIN" "$APP_DIR/takt-app"
 strip_staged() {
   local file="$1"
   if command -v readelf >/dev/null 2>&1 &&
-    ! LC_ALL=C readelf -S "$file" | grep -q '\.symtab'; then
+    ! grep -q '\.symtab' < <(LC_ALL=C readelf -S "$file"); then
     echo ">> $(basename "$file") is already stripped" >&2
   elif command -v arm-linux-gnueabi-strip >/dev/null 2>&1; then
     arm-linux-gnueabi-strip --strip-unneeded "$file"

@@ -213,7 +213,8 @@ The maintainer reviews and merges.
 
 ## Local development and tools
 
-- Set up once per clone: `pnpm install --frozen-lockfile`, then `pnpm exec lefthook install`.
+- Set up once per clone: `pnpm install --frozen-lockfile`, `mise install --locked` (the `gitleaks`
+  and `shellcheck` of the hooks and CI, pinned in `mise.toml`), then `pnpm exec lefthook install`.
 - Missing tool: if a needed tool is missing (also when a command fails with "not found"), tell the
   user, offer the installation and install only after agreement. No silent installs, no `sudo`
   without asking, no pipe-to-shell installers.
